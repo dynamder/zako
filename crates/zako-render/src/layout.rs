@@ -318,3 +318,22 @@ mod tests {
         assert!(frame.cursor.is_some());
     }
 }
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    use zako_core::Editor;
+
+    #[test]
+    fn split_frame_has_two_windows() {
+        let mut editor = Editor::new((40, 12));
+        let first = editor.selected_window_id();
+        let second = editor.split_window(first, false).unwrap();
+        editor.ensure_point_visible(second);
+        let frame = build_frame(&editor, &Chrome::default());
+        assert_eq!(frame.windows.len(), 2);
+        assert!(frame.windows.iter().any(|window| window.selected));
+        assert_eq!(frame.windows[0].rect.y, 0);
+        assert!(frame.windows[1].rect.y > frame.windows[0].rect.y);
+    }
+}

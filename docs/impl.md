@@ -95,7 +95,7 @@ window → undo → files → modes → minibuffer → commands → command-loop
 
 ## 7. 实测
 
-- 全工作区 `cargo test --workspace --offline`：54 个 Rust 测试 + Scheme core-test 全过。
+- 全工作区 `cargo test --workspace --offline`：56 个 Rust 测试 + Scheme core-test 全过。
 - release（内嵌 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
 - 按键回放覆盖：CJK 输入、grapheme 删除、undo、M-x、minibuffer C-g、分屏、

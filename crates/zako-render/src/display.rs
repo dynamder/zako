@@ -143,3 +143,34 @@ impl Default for WindowDisplay {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn render_slot_is_latest_wins_and_wakes() {
+        let slot = RenderSlot::new();
+        assert!(slot.take().is_none());
+
+        let first = FrameDisplay::empty((10, 4));
+        slot.publish(Arc::new(first));
+        let second = FrameDisplay::empty((20, 6));
+        slot.publish(Arc::new(second));
+        let frame = slot.take().expect("latest frame");
+        assert_eq!(frame.size, (20, 6));
+        assert!(slot.take().is_none());
+
+        let waker = {
+            let slot = slot.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                slot.quit();
+            })
+        };
+        slot.wait_timeout(Duration::from_secs(2));
+        assert!(slot.is_quit());
+        waker.join().unwrap();
+    }
+}
