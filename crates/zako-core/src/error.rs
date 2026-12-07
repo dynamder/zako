@@ -1,0 +1,27 @@
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("no such buffer: {0}")]
+    NoSuchBuffer(u64),
+    #[error("no such window: {0}")]
+    NoSuchWindow(u64),
+    #[error("no such frame: {0}")]
+    NoSuchFrame(u64),
+    #[error("buffer is read-only")]
+    ReadOnly,
+    #[error("cannot kill the last buffer")]
+    LastBuffer,
+    #[error("position {pos} out of range (len {len})")]
+    OutOfRange { pos: usize, len: usize },
+    #[error("invalid range {start}..{end} (len {len})")]
+    BadRange { start: usize, end: usize, len: usize },
+    #[error("cannot delete the last window")]
+    LastWindow,
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("encoding: {0}")]
+    Encoding(String),
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;

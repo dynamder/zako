@@ -1,0 +1,13 @@
+[package]
+name = "zako-tui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "crossterm backend: terminal guard, input mapping, painting"
+
+[dependencies]
+zako-core = { workspace = true }
+zako-render = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+unicode-width = { workspace = true }

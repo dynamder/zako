@@ -1,0 +1,442 @@
+//! The editor owns all buffers, windows and the single v1 frame. It only ever
+//! lives on the owner thread; Rust-side native functions reach it through
+//! `Arc<parking_lot::Mutex<Editor>>`.
+
+use std::path::{Path, PathBuf};
+
+use slotmap::SlotMap;
+
+use crate::buffer::Buffer;
+use crate::error::{CoreError, Result};
+use crate::frame::Frame;
+use crate::ids::{BufferId, FrameId, WindowId};
+use crate::options::DisplayOptions;
+use crate::rect::Rect;
+use crate::window::Window;
+
+pub struct Editor {
+    pub buffers: SlotMap<BufferId, Buffer>,
+    pub windows: SlotMap<WindowId, Window>,
+    pub frames: SlotMap<FrameId, Frame>,
+    pub selected_frame: FrameId,
+    pub current_buffer: BufferId,
+    pub options: DisplayOptions,
+    pub size: (u16, u16),
+}
+
+impl Editor {
+    pub fn new(size: (u16, u16)) -> Self {
+        let mut buffers: SlotMap<BufferId, Buffer> = SlotMap::with_key();
+        let scratch = buffers.insert(Buffer::new("*scratch*"));
+
+        let mut windows: SlotMap<WindowId, Window> = SlotMap::with_key();
+        let area = frame_area(size);
+        let window = windows.insert(Window::new(scratch, area));
+
+        let mut frames: SlotMap<FrameId, Frame> = SlotMap::with_key();
+        let frame = frames.insert(Frame::new(window));
+
+        let mut editor = Self {
+            buffers,
+            windows,
+            frames,
+            selected_frame: frame,
+            current_buffer: scratch,
+            options: DisplayOptions::new(),
+            size,
+        };
+        editor.relayout();
+        editor
+    }
+
+    pub fn resize(&mut self, width: u16, height: u16) {
+        self.size = (width, height);
+        self.relayout();
+    }
+
+    pub fn relayout(&mut self) {
+        let area = frame_area(self.size);
+        let root = self.frames[self.selected_frame].root.clone();
+        root.assign_rects(area, &mut self.windows);
+        let max: Vec<(WindowId, usize)> = self
+            .windows
+            .iter()
+            .map(|(id, window)| {
+                let len = self
+                    .buffers
+                    .get(window.buffer)
+                    .map(|buffer| buffer.len())
+                    .unwrap_or(0);
+                (id, len)
+            })
+            .collect();
+        for (id, len) in max {
+            if let Some(window) = self.windows.get_mut(id) {
+                if window.start > len {
+                    window.start = len;
+                }
+            }
+        }
+    }
+
+    pub fn buffer(&self, id: BufferId) -> Result<&Buffer> {
+        self.buffers
+            .get(id)
+            .ok_or_else(|| CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)))
+    }
+
+    pub fn buffer_mut(&mut self, id: BufferId) -> Result<&mut Buffer> {
+        self.buffers
+            .get_mut(id)
+            .ok_or_else(|| CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)))
+    }
+
+    pub fn window(&self, id: WindowId) -> Result<&Window> {
+        self.windows
+            .get(id)
+            .ok_or_else(|| CoreError::NoSuchWindow(crate::ids::key_to_u64(id)))
+    }
+
+    pub fn window_mut(&mut self, id: WindowId) -> Result<&mut Window> {
+        self.windows
+            .get_mut(id)
+            .ok_or_else(|| CoreError::NoSuchWindow(crate::ids::key_to_u64(id)))
+    }
+
+    pub fn selected_frame(&self) -> &Frame {
+        self.frames
+            .get(self.selected_frame)
+            .expect("selected frame must exist")
+    }
+
+    pub fn selected_frame_mut(&mut self) -> &mut Frame {
+        self.frames
+            .get_mut(self.selected_frame)
+            .expect("selected frame must exist")
+    }
+
+    pub fn selected_window_id(&self) -> WindowId {
+        self.selected_frame().selected
+    }
+
+    pub fn selected_window(&self) -> &Window {
+        let id = self.selected_window_id();
+        self.windows.get(id).expect("selected window must exist")
+    }
+
+    pub fn current_buffer(&self) -> &Buffer {
+        self.buffers
+            .get(self.current_buffer)
+            .expect("current buffer must exist")
+    }
+
+    pub fn current_buffer_mut(&mut self) -> &mut Buffer {
+        self.buffers
+            .get_mut(self.current_buffer)
+            .expect("current buffer must exist")
+    }
+
+    pub fn create_buffer(&mut self, name: &str) -> BufferId {
+        let name = self.unique_buffer_name(name);
+        self.buffers.insert(Buffer::new(name))
+    }
+
+    pub fn unique_buffer_name(&self, base: &str) -> String {
+        if !self.buffers.values().any(|buffer| buffer.name == base) {
+            return base.to_string();
+        }
+        for index in 2..1000 {
+            let candidate = format!("{base}<{index}>");
+            if !self.buffers.values().any(|buffer| buffer.name == candidate) {
+                return candidate;
+            }
+        }
+        format!("{base}<{}>", self.buffers.len() + 1)
+    }
+
+    pub fn find_buffer_by_name(&self, name: &str) -> Option<BufferId> {
+        self.buffers
+            .iter()
+            .find(|(_, buffer)| buffer.name == name)
+            .map(|(id, _)| id)
+    }
+
+    pub fn find_buffer_by_file(&self, path: &Path) -> Option<BufferId> {
+        self.buffers
+            .iter()
+            .find(|(_, buffer)| buffer.file.as_deref() == Some(path))
+            .map(|(id, _)| id)
+    }
+
+    /// Load `path` into a buffer (or reuse the existing visitor) and focus it.
+    pub fn open_file(&mut self, path: &Path) -> std::io::Result<BufferId> {
+        if let Some(id) = self.find_buffer_by_file(path) {
+            self.focus_buffer(id).expect("buffer just found");
+            return Ok(id);
+        }
+        let buffer = Buffer::open(path)?;
+        let id = self.buffers.insert(buffer);
+        self.focus_buffer(id).expect("buffer just inserted");
+        Ok(id)
+    }
+
+    pub fn focus_buffer(&mut self, id: BufferId) -> Result<()> {
+        if !self.buffers.contains_key(id) {
+            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
+        }
+        self.current_buffer = id;
+        let selected = self.selected_window_id();
+        if let Some(window) = self.windows.get_mut(selected) {
+            window.buffer = id;
+        }
+        Ok(())
+    }
+
+    pub fn kill_buffer(&mut self, id: BufferId) -> Result<()> {
+        if !self.buffers.contains_key(id) {
+            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
+        }
+        if self.buffers.len() <= 1 {
+            return Err(CoreError::LastBuffer);
+        }
+        let fallback = self
+            .buffers
+            .keys()
+            .find(|key| *key != id)
+            .expect("more than one buffer");
+        self.buffers.remove(id);
+        for window in self.windows.values_mut() {
+            if window.buffer == id {
+                window.buffer = fallback;
+            }
+        }
+        if self.current_buffer == id {
+            self.current_buffer = fallback;
+        }
+        Ok(())
+    }
+
+    pub fn split_window(&mut self, window: WindowId, side_by_side: bool) -> Result<WindowId> {
+        let source = self.window(window)?;
+        let buffer = source.buffer;
+        let start = source.start;
+        let hscroll = source.hscroll;
+        let rect = source.rect;
+        let new = self.windows.insert(Window::new(buffer, rect));
+        if let Some(window) = self.windows.get_mut(new) {
+            window.start = start;
+            window.hscroll = hscroll;
+        }
+        let frame = self.selected_frame_mut();
+        if !frame.root.split(window, new, side_by_side) {
+            self.windows.remove(new);
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        }
+        self.relayout();
+        Ok(new)
+    }
+
+    pub fn delete_window(&mut self, window: WindowId) -> Result<()> {
+        let leaves = self.selected_frame().leaves();
+        if !leaves.contains(&window) {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        }
+        if leaves.len() <= 1 {
+            return Err(CoreError::LastWindow);
+        }
+        let removed = self.selected_frame_mut().root.remove(window);
+        if !removed {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        }
+        self.windows.remove(window);
+        let leaves = self.selected_frame().leaves();
+        if self.selected_frame().selected == window {
+            if let Some(first) = leaves.first().copied() {
+                self.select_window(first)?;
+            }
+        }
+        self.relayout();
+        Ok(())
+    }
+
+    pub fn other_window(&mut self) -> Result<WindowId> {
+        let next = self.selected_frame().next_window();
+        self.select_window(next)?;
+        Ok(next)
+    }
+
+    pub fn select_window(&mut self, window: WindowId) -> Result<()> {
+        let buffer = self.window(window)?.buffer;
+        if !self.selected_frame().contains(window) {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        }
+        self.selected_frame_mut().selected = window;
+        self.current_buffer = buffer;
+        Ok(())
+    }
+
+    pub fn set_window_buffer(&mut self, window: WindowId, buffer: BufferId) -> Result<()> {
+        if !self.buffers.contains_key(buffer) {
+            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
+        }
+        let selected = self.selected_frame().selected;
+        if let Some(w) = self.windows.get_mut(window) {
+            w.buffer = buffer;
+            w.start = 0;
+            w.hscroll = 0;
+        } else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        }
+        if window == selected {
+            self.current_buffer = buffer;
+        }
+        Ok(())
+    }
+
+    /// Scroll the selected window so the buffer point is visible.
+    pub fn ensure_point_visible(&mut self, window: WindowId) {
+        let Some(w) = self.windows.get(window) else {
+            return;
+        };
+        let buffer_id = w.buffer;
+        let rect = w.rect;
+        let start = w.start;
+        let hscroll = w.hscroll;
+        let modeline = w.modeline;
+        let tab_width = self.options.tab_width;
+
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        let point = buffer.point;
+        let line = buffer.char_line(point);
+        let start_line = buffer.char_line(start);
+        let rows = rect.h.saturating_sub(if modeline { 1 } else { 0 }) as usize;
+        let width = rect.w as usize;
+
+        let mut new_start = start;
+        if rows > 0 {
+            if line < start_line {
+                new_start = buffer.line_bounds(line).0;
+            } else if line >= start_line + rows {
+                new_start = buffer.line_bounds(line + 1 - rows).0;
+            }
+        }
+
+        let column = buffer.display_col(point, tab_width);
+        let mut new_hscroll = hscroll;
+        if width > 0 {
+            if column < hscroll {
+                new_hscroll = column;
+            } else if column >= hscroll + width {
+                new_hscroll = column + 1 - width;
+            }
+        }
+
+        if let Some(w) = self.windows.get_mut(window) {
+            w.start = new_start;
+            w.hscroll = new_hscroll;
+        }
+    }
+
+    pub fn modeline_text(&self, window: WindowId) -> String {
+        let Some(w) = self.windows.get(window) else {
+            return String::new();
+        };
+        let Some(buffer) = self.buffers.get(w.buffer) else {
+            return String::new();
+        };
+        let line = buffer.char_line(buffer.point) + 1;
+        let col = buffer.char_col(buffer.point) + 1;
+        let modified = if buffer.modified { "*" } else { "-" };
+        let read_only = if buffer.read_only { "%%" } else { "" };
+        format!(
+            " {}  {}  L{}:{}  {}{}",
+            buffer.name, buffer.mode_name, line, col, modified, read_only
+        )
+    }
+
+    pub fn buffer_names(&self) -> Vec<(BufferId, String)> {
+        self.buffers
+            .iter()
+            .map(|(id, buffer)| (id, buffer.name.clone()))
+            .collect()
+    }
+
+    pub fn save_buffer(&mut self, id: BufferId) -> Result<usize> {
+        let buffer = self.buffer_mut(id)?;
+        buffer.save().map_err(CoreError::Io)
+    }
+
+    pub fn save_buffer_as(&mut self, id: BufferId, path: &Path) -> Result<usize> {
+        let buffer = self.buffer_mut(id)?;
+        buffer.save_as(path).map_err(CoreError::Io)
+    }
+
+    pub fn window_file_path(&self, window: WindowId) -> Option<PathBuf> {
+        self.windows
+            .get(window)
+            .and_then(|w| self.buffers.get(w.buffer))
+            .and_then(|b| b.file.clone())
+    }
+}
+
+fn frame_area(size: (u16, u16)) -> Rect {
+    Rect::new(0, 0, size.0, size.1.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_with_scratch_and_one_window() {
+        let editor = Editor::new((80, 24));
+        assert_eq!(editor.buffers.len(), 1);
+        assert_eq!(editor.windows.len(), 1);
+        assert_eq!(editor.current_buffer().name, "*scratch*");
+        assert_eq!(editor.selected_window().rect.h, 23);
+    }
+
+    #[test]
+    fn split_delete_and_other_window() {
+        let mut editor = Editor::new((80, 24));
+        let first = editor.selected_window_id();
+        let second = editor.split_window(first, false).unwrap();
+        assert_eq!(editor.windows.len(), 2);
+        assert_eq!(editor.selected_frame().leaves(), vec![first, second]);
+        editor.other_window().unwrap();
+        assert_eq!(editor.selected_window_id(), second);
+        editor.delete_window(second).unwrap();
+        assert_eq!(editor.windows.len(), 1);
+        assert_eq!(editor.selected_window_id(), first);
+        assert!(editor.delete_window(first).is_err());
+    }
+
+    #[test]
+    fn kill_buffer_switches_windows() {
+        let mut editor = Editor::new((80, 24));
+        let other = editor.create_buffer("other");
+        editor.focus_buffer(other).unwrap();
+        assert_eq!(editor.selected_window().buffer, other);
+        editor.kill_buffer(other).unwrap();
+        assert_eq!(editor.current_buffer().name, "*scratch*");
+        assert_eq!(editor.selected_window().buffer, editor.current_buffer);
+    }
+
+    #[test]
+    fn scrolling_keeps_point_visible() {
+        let mut editor = Editor::new((20, 6));
+        let id = editor.current_buffer;
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        editor.buffers[id].set_text(&text);
+        editor.buffers[id].point = editor.buffers[id].len();
+        let window = editor.selected_window_id();
+        editor.ensure_point_visible(window);
+        let window = editor.window(window).unwrap();
+        let start_line = editor.buffer(id).unwrap().char_line(window.start);
+        let point_line = editor.buffer(id).unwrap().char_line(editor.buffers[id].point);
+        assert!(point_line >= start_line);
+        assert!(point_line < start_line + 4);
+    }
+}

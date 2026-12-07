@@ -1,0 +1,14 @@
+[package]
+name = "zako-lisp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Steel facade, native primitives, owner-thread runtime"
+
+[dependencies]
+zako-core = { workspace = true }
+zako-render = { workspace = true }
+zako-platform = { workspace = true }
+steel-core = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam-channel = { workspace = true }

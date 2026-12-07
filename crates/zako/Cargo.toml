@@ -1,0 +1,21 @@
+[package]
+name = "zako"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "zako editor binary"
+
+[[bin]]
+name = "zako"
+path = "src/main.rs"
+
+[dependencies]
+zako-core = { workspace = true }
+zako-lisp = { workspace = true }
+zako-platform = { workspace = true }
+zako-render = { workspace = true }
+zako-tui = { workspace = true }
+crossbeam-channel = { workspace = true }
+parking_lot = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }

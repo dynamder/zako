@@ -1,10 +1,48 @@
-[package]
-name = "zako-editor"
+[workspace]
+resolver = "3"
+members = [
+    "crates/zako",
+    "crates/zako-core",
+    "crates/zako-lisp",
+    "crates/zako-platform",
+    "crates/zako-render",
+    "crates/zako-spike",
+    "crates/zako-tui",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 
-[dependencies]
+[workspace.dependencies]
+zako-core = { path = "crates/zako-core" }
+zako-lisp = { path = "crates/zako-lisp" }
+zako-platform = { path = "crates/zako-platform" }
+zako-render = { path = "crates/zako-render" }
+zako-tui = { path = "crates/zako-tui" }
+
 steel-core = { version = "=0.8.3", features = ["interrupt"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-unicode-width = "0.2.3"
-unicode-segmentation = "1.13.3"
+crossterm = "0.29.0"
+ropey = "=1.6.1"
+unicode-segmentation = "=1.13.3"
+unicode-width = "=0.2.3"
+slotmap = "=1.1.1"
+parking_lot = "=0.12.5"
+crossbeam-channel = "=0.5.16"
+encoding_rs = "=0.8.35"
+chardetng = "=0.1.17"
+thiserror = "=2.0.21"
+
+# Debug builds of Steel spend most of their startup compiling the prelude in
+# unoptimized form. Optimize the dependency even in dev so `cargo run` stays
+# usable while zako itself remains debuggable.
+[profile.dev.package.steel-core]
+opt-level = 2
+
+[profile.dev.package.steel-parser]
+opt-level = 2
+
+[profile.dev.package.steel-gen]
+opt-level = 2

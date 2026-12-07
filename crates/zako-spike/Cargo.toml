@@ -1,0 +1,14 @@
+[package]
+name = "zako-spike"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Original Steel/TUI spikes, kept as regression harnesses"
+publish = false
+
+[dependencies]
+steel-core = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }

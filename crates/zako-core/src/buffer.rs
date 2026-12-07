@@ -1,0 +1,528 @@
+//! A single text buffer: rope, point, markers, overlays, undo and the file
+//! metadata needed to round-trip bytes.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use ropey::Rope;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+use crate::encoding::{self, Eol, TextEncoding};
+use crate::error::{CoreError, Result};
+use crate::grapheme;
+use crate::marker::{InsertionType, MarkerSet};
+use crate::overlay::OverlaySet;
+use crate::undo::UndoLog;
+
+#[derive(Debug)]
+pub struct Buffer {
+    pub name: String,
+    pub file: Option<PathBuf>,
+    pub rope: Rope,
+    pub point: usize,
+    pub mark: Option<usize>,
+    pub narrow: Option<Range<usize>>,
+    pub markers: MarkerSet,
+    pub overlays: OverlaySet,
+    pub undo: UndoLog,
+    pub modified: bool,
+    pub version: u64,
+    pub eol: Eol,
+    pub encoding: TextEncoding,
+    pub read_only: bool,
+    pub mode_name: String,
+}
+
+impl Buffer {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            file: None,
+            rope: Rope::new(),
+            point: 0,
+            mark: None,
+            narrow: None,
+            markers: MarkerSet::default(),
+            overlays: OverlaySet::default(),
+            undo: UndoLog::default(),
+            modified: false,
+            version: 0,
+            eol: Eol::Lf,
+            encoding: TextEncoding::utf8(),
+            read_only: false,
+            mode_name: "fundamental-mode".to_string(),
+        }
+    }
+
+    pub fn from_text(name: impl Into<String>, text: &str) -> Self {
+        let mut buffer = Self::new(name);
+        buffer.rope = Rope::from_str(text);
+        buffer
+    }
+
+    pub fn open(path: &Path) -> std::io::Result<Self> {
+        let data = encoding::read_file(path)?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let mut buffer = Self::from_text(name, &data.text);
+        buffer.file = Some(path.to_path_buf());
+        buffer.eol = data.eol;
+        buffer.encoding = data.encoding;
+        buffer.modified = false;
+        Ok(buffer)
+    }
+
+    pub fn len(&self) -> usize {
+        self.rope.len_chars()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn text(&self) -> String {
+        self.rope.to_string()
+    }
+
+    pub fn set_text(&mut self, text: &str) {
+        self.rope = Rope::from_str(text);
+        self.point = 0;
+        self.mark = None;
+        self.markers.clear();
+        self.overlays.clear();
+        self.undo.clear();
+        self.modified = false;
+        self.version += 1;
+    }
+
+    pub fn clamp_pos(&self, pos: usize) -> usize {
+        pos.min(self.len())
+    }
+
+    pub fn set_point(&mut self, pos: usize) -> usize {
+        self.point = self.clamp_pos(pos);
+        self.point
+    }
+
+    pub fn set_mark(&mut self, pos: usize) -> usize {
+        let pos = self.clamp_pos(pos);
+        self.mark = Some(pos);
+        pos
+    }
+
+    pub fn clear_mark(&mut self) {
+        self.mark = None;
+    }
+
+    pub fn region(&self) -> Option<(usize, usize)> {
+        self.mark.map(|mark| {
+            if mark <= self.point {
+                (mark, self.point)
+            } else {
+                (self.point, mark)
+            }
+        })
+    }
+
+    fn touch(&mut self) {
+        self.modified = true;
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn check_writable(&self) -> Result<()> {
+        if self.read_only {
+            return Err(CoreError::ReadOnly);
+        }
+        Ok(())
+    }
+
+    /// Insert `text` at char position `pos`, returning the new position.
+    pub fn insert(&mut self, pos: usize, text: &str) -> Result<usize> {
+        self.check_writable()?;
+        if pos > self.len() {
+            return Err(CoreError::OutOfRange {
+                pos,
+                len: self.len(),
+            });
+        }
+        let inserted = text.chars().count();
+        if inserted == 0 {
+            return Ok(pos);
+        }
+        let point_before = self.point;
+        self.undo.record_insert(pos, text, point_before);
+        self.raw_insert(pos, text);
+        Ok(pos + inserted)
+    }
+
+    pub fn delete(&mut self, start: usize, end: usize) -> Result<String> {
+        self.check_writable()?;
+        let len = self.len();
+        if start > end || end > len {
+            return Err(CoreError::BadRange { start, end, len });
+        }
+        if start == end {
+            return Ok(String::new());
+        }
+        let removed: String = self.rope.slice(start..end).to_string();
+        let point_before = self.point;
+        self.undo.record_delete(start, &removed, point_before);
+        self.raw_delete(start, end);
+        Ok(removed)
+    }
+
+    fn raw_insert(&mut self, pos: usize, text: &str) {
+        let inserted = text.chars().count();
+        self.rope.insert(pos, text);
+        self.markers.after_insert(pos, inserted);
+        self.overlays.after_insert(pos, inserted);
+        if pos <= self.point {
+            self.point += inserted;
+        }
+        self.touch();
+    }
+
+    fn raw_delete(&mut self, start: usize, end: usize) -> String {
+        let removed: String = self.rope.slice(start..end).to_string();
+        self.rope.remove(start..end);
+        self.markers.after_delete(start, end);
+        self.overlays.after_delete(start, end);
+        if self.point >= end {
+            self.point -= end - start;
+        } else if self.point > start {
+            self.point = start;
+        }
+        self.touch();
+        removed
+    }
+
+    pub fn undo(&mut self) -> Option<usize> {
+        let group = self.undo.undo()?;
+        for edit in group.edits.iter().rev() {
+            let inserted = edit.inserted_len();
+            if inserted > 0 {
+                self.raw_delete(edit.pos, edit.pos + inserted);
+            }
+            if !edit.removed.is_empty() {
+                self.raw_insert(edit.pos, &edit.removed);
+            }
+        }
+        let len = self.len();
+        self.point = group.point_before.min(len);
+        self.modified = true;
+        self.version = self.version.wrapping_add(1);
+        Some(self.point)
+    }
+
+    pub fn redo(&mut self) -> Option<usize> {
+        let group = self.undo.redo()?;
+        for edit in group.edits.iter() {
+            let removed = edit.removed.chars().count();
+            if removed > 0 {
+                self.raw_delete(edit.pos, edit.pos + removed);
+            }
+            if !edit.inserted.is_empty() {
+                self.raw_insert(edit.pos, &edit.inserted);
+            }
+        }
+        let len = self.len();
+        self.point = group.point_after.min(len);
+        self.modified = true;
+        self.version = self.version.wrapping_add(1);
+        Some(self.point)
+    }
+
+    pub fn undo_boundary(&mut self) {
+        self.undo.boundary();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.can_redo()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.rope.len_lines()
+    }
+
+    /// Char range of `line`, excluding the trailing newline.
+    pub fn line_bounds(&self, line: usize) -> (usize, usize) {
+        let line = line.min(self.line_count().saturating_sub(1));
+        let start = self.rope.line_to_char(line);
+        let slice = self.rope.line(line);
+        let mut len = slice.len_chars();
+        while len > 0 && slice.char(len - 1) == '\n' {
+            len -= 1;
+        }
+        (start, start + len)
+    }
+
+    pub fn line_text(&self, line: usize) -> String {
+        let (start, end) = self.line_bounds(line);
+        self.rope.slice(start..end).to_string()
+    }
+
+    pub fn char_line(&self, pos: usize) -> usize {
+        let pos = self.clamp_pos(pos);
+        if self.len() == 0 {
+            return 0;
+        }
+        self.rope.char_to_line(pos)
+    }
+
+    /// Grapheme column (0-based) within the line.
+    pub fn char_col(&self, pos: usize) -> usize {
+        let pos = self.clamp_pos(pos);
+        let line = self.char_line(pos);
+        let (start, _) = self.line_bounds(line);
+        self.rope
+            .slice(start..pos)
+            .to_string()
+            .graphemes(true)
+            .count()
+    }
+
+    /// Display cell column (tabs expanded, wide chars count 2).
+    pub fn display_col(&self, pos: usize, tab_width: usize) -> usize {
+        let pos = self.clamp_pos(pos);
+        let line = self.char_line(pos);
+        let (start, _) = self.line_bounds(line);
+        grapheme::display_column(&self.rope, start, pos, tab_width)
+    }
+
+    pub fn prev_boundary(&self, pos: usize) -> usize {
+        grapheme::prev_boundary(&self.rope, self.clamp_pos(pos))
+    }
+
+    pub fn next_boundary(&self, pos: usize) -> usize {
+        grapheme::next_boundary(&self.rope, self.clamp_pos(pos))
+    }
+
+    pub fn move_graphemes(&mut self, delta: isize) -> usize {
+        let mut pos = self.point;
+        if delta >= 0 {
+            for _ in 0..delta {
+                pos = self.next_boundary(pos);
+            }
+        } else {
+            for _ in 0..(-delta) {
+                pos = self.prev_boundary(pos);
+            }
+        }
+        self.point = pos;
+        self.point
+    }
+
+    pub fn beginning_of_line(&mut self) -> usize {
+        let line = self.char_line(self.point);
+        let (start, _) = self.line_bounds(line);
+        self.point = start;
+        self.point
+    }
+
+    pub fn end_of_line(&mut self) -> usize {
+        let line = self.char_line(self.point);
+        let (_, end) = self.line_bounds(line);
+        self.point = end;
+        self.point
+    }
+
+    /// Move `delta` visual lines, trying to keep the display column.
+    pub fn move_vertical(&mut self, delta: isize, tab_width: usize) -> usize {
+        let line = self.char_line(self.point) as isize;
+        let target = (line + delta).clamp(0, self.line_count().saturating_sub(1) as isize) as usize;
+        if target == line as usize {
+            return self.point;
+        }
+        let column = self.display_col(self.point, tab_width);
+        let (start, end) = self.line_bounds(target);
+        let slice = self.rope.slice(start..end).to_string();
+        let mut pos = start;
+        let mut column_now = 0;
+        for grapheme in slice.graphemes(true) {
+            let width = if grapheme == "\t" {
+                tab_width.max(1) - (column_now % tab_width.max(1))
+            } else {
+                UnicodeWidthStr::width(grapheme)
+            };
+            if column_now + width > column {
+                break;
+            }
+            column_now += width;
+            pos += grapheme.chars().count();
+        }
+        self.point = pos;
+        self.point
+    }
+
+    /// Simple word movement: runs of alphanumeric/underscore are one word.
+    pub fn move_word(&mut self, direction: isize) -> usize {
+        let text: Vec<char> = self.rope.slice(0..self.len()).to_string().chars().collect();
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut pos = self.point;
+        if direction >= 0 {
+            while pos < text.len() && !is_word(text[pos]) {
+                pos += 1;
+            }
+            while pos < text.len() && is_word(text[pos]) {
+                pos += 1;
+            }
+        } else {
+            while pos > 0 && !is_word(text[pos - 1]) {
+                pos -= 1;
+            }
+            while pos > 0 && is_word(text[pos - 1]) {
+                pos -= 1;
+            }
+        }
+        self.point = pos;
+        self.point
+    }
+
+    pub fn delete_backward(&mut self) -> Result<Option<String>> {
+        if self.point == 0 {
+            return Ok(None);
+        }
+        let start = self.prev_boundary(self.point);
+        let removed = self.delete(start, self.point)?;
+        Ok(Some(removed))
+    }
+
+    pub fn delete_forward(&mut self) -> Result<Option<String>> {
+        if self.point >= self.len() {
+            return Ok(None);
+        }
+        let end = self.next_boundary(self.point);
+        let removed = self.delete(self.point, end)?;
+        Ok(Some(removed))
+    }
+
+    pub fn save(&mut self) -> std::io::Result<usize> {
+        let path = self.file.clone().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "buffer is not visiting a file")
+        })?;
+        let written = encoding::write_file(&path, &self.rope.to_string(), self.eol, self.encoding)?;
+        self.modified = false;
+        self.version = self.version.wrapping_add(1);
+        Ok(written)
+    }
+
+    pub fn save_as(&mut self, path: &Path) -> std::io::Result<usize> {
+        self.file = Some(path.to_path_buf());
+        self.name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.save()
+    }
+
+    pub fn insert_file(&mut self, path: &Path) -> std::io::Result<usize> {
+        let data = encoding::read_file(path)?;
+        let point = self.point;
+        self.insert(point, &data.text)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))
+    }
+
+    pub fn add_marker(&mut self, pos: usize, insertion: InsertionType) -> u32 {
+        self.markers.add(pos, insertion)
+    }
+
+    pub fn mode_name(&self) -> &str {
+        &self.mode_name
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_and_point() {
+        let mut buffer = Buffer::new("t");
+        buffer.insert(0, "ab").unwrap();
+        buffer.set_point(1);
+        buffer.insert(1, "X").unwrap();
+        assert_eq!(buffer.text(), "aXb");
+        assert_eq!(buffer.point, 2);
+    }
+
+    #[test]
+    fn delete_clamps_point() {
+        let mut buffer = Buffer::from_text("t", "hello");
+        buffer.set_point(4);
+        buffer.delete(1, 3).unwrap();
+        assert_eq!(buffer.text(), "hlo");
+        assert_eq!(buffer.point, 2);
+    }
+
+    #[test]
+    fn grapheme_delete_backward() {
+        let mut buffer = Buffer::from_text("t", "e\u{301}x");
+        buffer.set_point(2);
+        buffer.delete_backward().unwrap();
+        assert_eq!(buffer.text(), "x");
+        assert_eq!(buffer.point, 0);
+    }
+
+    #[test]
+    fn undo_merges_typing_and_restores_point() {
+        let mut buffer = Buffer::new("t");
+        for (index, ch) in "abc".chars().enumerate() {
+            buffer.insert(index, &ch.to_string()).unwrap();
+        }
+        assert_eq!(buffer.text(), "abc");
+        let point = buffer.undo().unwrap();
+        assert_eq!(buffer.text(), "");
+        assert_eq!(point, 0);
+    }
+
+    #[test]
+    fn markers_follow_edits() {
+        let mut buffer = Buffer::from_text("t", "abcdef");
+        let marker = buffer.add_marker(3, InsertionType::After);
+        buffer.insert(0, "XY").unwrap();
+        assert_eq!(buffer.markers.get(marker), Some(5));
+        buffer.delete(0, 2).unwrap();
+        assert_eq!(buffer.markers.get(marker), Some(3));
+    }
+
+    #[test]
+    fn line_bounds_and_text() {
+        let buffer = Buffer::from_text("t", "one\ntwo\n");
+        assert_eq!(buffer.line_count(), 3);
+        assert_eq!(buffer.line_bounds(0), (0, 3));
+        assert_eq!(buffer.line_bounds(1), (4, 7));
+        assert_eq!(buffer.line_text(1), "two");
+        assert_eq!(buffer.line_text(2), "");
+    }
+
+    #[test]
+    fn vertical_movement_keeps_column() {
+        let mut buffer = Buffer::from_text("t", "abcdef\nxy\nabcdef");
+        buffer.set_point(4);
+        buffer.move_vertical(1, 8);
+        assert_eq!(buffer.point, 7 + 2);
+    }
+
+    #[test]
+    fn save_roundtrip_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.txt");
+        let mut buffer = Buffer::from_text("x.txt", "a\nb\n");
+        buffer.file = Some(path.clone());
+        buffer.eol = Eol::CrLf;
+        buffer.insert(0, "z").unwrap();
+        buffer.save().unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(raw, b"za\r\nb\r\n");
+        let reopened = Buffer::open(&path).unwrap();
+        assert_eq!(reopened.text(), "za\nb\n");
+        assert_eq!(reopened.eol, Eol::CrLf);
+    }
+}

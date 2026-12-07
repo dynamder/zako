@@ -1,0 +1,10 @@
+[package]
+name = "zako-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "FrameDisplay snapshot builder shared by backend and editor threads"
+
+[dependencies]
+zako-core = { workspace = true }
+unicode-width = { workspace = true }

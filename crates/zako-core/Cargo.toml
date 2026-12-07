@@ -1,0 +1,18 @@
+[package]
+name = "zako-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Editor state: buffers, windows, frames, undo, markers, encoding"
+
+[dependencies]
+ropey = { workspace = true }
+slotmap = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-width = { workspace = true }
+encoding_rs = { workspace = true }
+chardetng = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,9 @@
+[package]
+name = "zako-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Platform paths, environment and process helpers"
+
+[dependencies]
+thiserror = { workspace = true }
