@@ -1,0 +1,401 @@
+# zako v0.1 设计（2026-12-08 修订版）
+
+本文是 Steel spike 和 TUI spike 之后的收敛版。两份实测记录见
+[`steel-spike.md`](steel-spike.md) 和 [`tui-spike.md`](tui-spike.md)。
+
+## 0. 决策摘要
+
+| 项 | 决策 |
+|---|---|
+| 定位 | Rust 内核 + Scheme 用户态，借 Emacs 的 buffer/window/frame 概念，不兼容 Elisp |
+| 前端 | TUI 优先（ratatui 0.30 + crossterm 0.29），GUI 后补 |
+| Scheme | Steel 0.8.3，pin 版本，薄 facade |
+| 线程 | 主线程 UI；owner 线程跑 Steel + Editor |
+| 状态共享 | `Arc<parking_lot::Mutex<Editor>>`，只被 owner 线程锁 |
+| C-g | `ThreadStateController::interrupt()` + `resume()`；不用 `with_interrupted` |
+| 文本 | ropey 1.6.1；char index + grapheme cluster 编辑 |
+| Buffer-local | 显式访问器 + `with-buffer-locals`，不做透明 `setq-local` |
+| 清理 | UI 线程持有 terminal；guard + panic hook；leave alt 优先 |
+| 按键 | TUI 做 canonical alias；Windows 不依赖 kitty |
+| IME | TUI 只收 commit，preedit 归终端；WT 为参考终端 |
+| 宽度 | `unicode-width` 默认；ZWJ/ambiguous 后续加配置 |
+| v1 不做 | GUI、soft wrap、variable-pitch、tree-sitter、LSP、包管理器、多 frame、indirect buffer、text properties |
+
+## 1. 分层
+
+```
+┌─────────────────────────────────────────────┐
+│ Scheme 用户态                                │
+│ command-loop / minibuffer / modes / keymaps  │
+│ modeline / completion / packages / advice    │
+├─────────────────────────────────────────────┤
+│ zako-lisp   Steel facade + native primitives │
+├─────────────────────────────────────────────┤
+│ zako-core   Editor / Buffer / Window / Frame │
+│ ropey / markers / overlays / undo / layout   │
+├─────────────────────────────────────────────┤
+│ zako-platform  fs / process / clipboard      │
+├─────────────────────────────────────────────┤
+│ zako-render    FrameDisplay                  │
+│ zako-tui       crossterm backend             │
+└─────────────────────────────────────────────┘
+```
+
+两条硬边界：
+
+1. **Rust 不持有 Scheme 值**。不存 closure、不存 `SteelVal`、不存 hook。命令表、
+   keymap、hook、advice、buffer-local 变量、overlay 的语义属性全在 Scheme 侧。
+   这样没有 GC rooting，也不需要把 Rust 对象注册进 Steel 的 GC。
+2. **没有 Rust→Scheme 回调**。Rust 原生函数只做数据操作并返回；所有 Scheme 执行
+   都发生在 owner 线程的命令循环里，由事件驱动。这样避免 VM 重入，`read-from-minibuffer`
+   和 `recursive-edit` 就是普通 Scheme 循环，不需要 C 层递归编辑。
+
+## 2. 线程与事件
+
+```
+UI thread (main)                       Owner thread
+─────────────────                      ─────────────────────────
+crossterm event loop                   Steel Engine + Editor
+render FrameDisplay                    Scheme command-loop
+terminal cleanup                       buffers / windows / frames
+                                       keymaps / hooks / modes
+input events ────────────────────────▶
+FrameDisplay snapshot ◀───────────────
+```
+
+- 主线程是 UI。以后换 `winit` 时不改线程归属；winit 也要求主线程。
+- `Editor` 只属于 owner 线程。原生函数为了满足 Steel 的
+  `Send + Sync + 'static` 闭包约束，捕获 `Arc<parking_lot::Mutex<Editor>>`；
+  只有 owner 线程会 lock，实际无竞争。
+- `Editor` 必须是 `Send`。不能放 `SteelVal`、`Rc`、裸指针；文本、slotmap、`PathBuf`、
+  `Arc<Rope>` 都没问题。
+- `FrameDisplay` 用 `Arc<Rope>` + `Arc<FaceTable>` 快照。`Rope::clone` 是 O(1) COW，
+  UI 渲染时不持锁、不碰 Editor。
+- UI 侧的输入通道 unbounded；快照 latest-wins，不排队。长命令卡住 owner 时 UI 仍能
+  重绘、缩放、关闭。
+- 后台 IO/进程/timer 各自线程，往 owner 的输入通道发事件；不直接碰 Editor。
+- 正常退出、IO 错误、panic 都由 UI 线程的 terminal guard 清理；owner 线程永远不碰
+  terminal。
+
+### C-g
+
+Steel 0.8.3 的 `Engine::with_interrupted` 只写字段，VM 不读，**不要用**。实际机制：
+
+```rust
+let controller = engine.get_thread_state_controller(); // Send + Sync
+controller.interrupt();  // 设置 per-thread Interrupted
+controller.resume();     // 捕获后恢复
+```
+
+- UI 线程持有 `ThreadStateController` clone。
+- C-g：`controller.interrupt()` + 往输入通道发 `Interrupt` 事件。
+- owner 顶层捕获“Interrupted by user”，`controller.resume()`，清掉残留 `Interrupt`。
+- VM 每条指令检查 safepoint；长原生函数（大文件搜索、正则、IO）必须自己检查一个
+  `Arc<AtomicBool>`，controller 管不到原生函数内部。
+
+## 3. Steel 集成
+
+```rust
+let editor = Arc::new(parking_lot::Mutex::new(Editor::new()));
+let mut engine = Engine::new();
+engine.register_fn("%buffer-insert!", {
+    let editor = editor.clone();
+    move |buf: u64, pos: usize, text: String| -> Result<usize, SteelErr> {
+        let mut ed = editor.lock();
+        ed.buffer_mut(buf)?.insert(pos, &text)
+    }
+});
+engine.call_function_by_name_with_args("command-loop", vec![])?;
+```
+
+约束与实测结论：
+
+- `Engine: !Send + !Sync`，在 owner 线程创建、使用、销毁。
+- `register_fn` 闭包要求 `Send + Sync + 'static`，所以 Editor 状态用
+  `Arc<Mutex<Editor>>`。
+- `eval` 可以定义全局变量/函数；`load` 会重新执行文件，热重载成立。
+- 没有 `read-string`；用 `(read (open-input-string s))`。`eval-last-sexp` 还需一个
+  “取 point 前一个 sexp”的扫描器。
+- `load` 错误有 file:line/列/代码片段；`eval` 错误没有 source span。scratch 报错
+  显示 `at *scratch*` + error；文件/包走 `load`。
+- 启动：release `Engine::new()` 约 122–130ms；debug 约 1.35s。v1 整体启动预算先按
+  <250ms，后续用精简 prelude / 编译缓存优化；dogfood 用 release。
+- 启动早期设置 `STEEL_HOME` 到可写目录（`%LOCALAPPDATA%\zako\steel`），否则
+  `Engine::new()` 会尝试创建 `%USERPROFILE%\.steel`。
+- `steel-core` pin `=0.8.3`，提交 `Cargo.lock`；API pre-1.0，升级要单独验证。
+
+## 4. 对象模型
+
+```rust
+pub struct Editor {
+    buffers: SlotMap<BufferId, Buffer>,
+    windows: SlotMap<WindowId, Window>,
+    frames: SlotMap<FrameId, Frame>,
+    selected_frame: FrameId,
+    current_buffer: BufferId,
+}
+
+pub struct Buffer {
+    pub name: String,
+    pub file: Option<PathBuf>,
+    pub rope: Rope,
+    pub point: usize,
+    pub mark: Option<usize>,
+    pub narrow: Option<Range<usize>>,
+    pub markers: MarkerSet,
+    pub overlays: OverlaySet,
+    pub undo: UndoLog,
+    pub modified: bool,
+    pub version: u64,
+    pub eol: Eol,
+    pub encoding: Encoding,
+}
+```
+
+- ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
+- 内部统一 `\n`；保存按 `Eol` 转回 CRLF。混合 EOL 取主导 EOL，v1 不逐行保留。
+- 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK；
+  保存按原编码；BOM 保留。
+- 位置统一 char index（Unicode scalar），不用 byte。`ropey` 的 char/byte 转换 O(log n)。
+- **编辑单位是 grapheme cluster**：cursor 移动、delete-char、选区、双击/三击都按
+  grapheme；不能让 cursor 停在 ZWJ/组合字符中间。`unicode-segmentation` 负责切分。
+- Undo 用逆操作日志 + `undo-boundary`；命令循环插 boundary，连续 self-insert 合并。
+  Rope 快照只用于 redisplay，不用于 undo。
+- Marker 保留 insertion type；overlay 的几何/face id 在 Rust，`help-echo`/`keymap`
+  等属性在 Scheme 表里按 overlay id 关联。
+- 显示选项（tab-width、truncate-lines）由 Scheme 通过一个小的 Rust-side
+  `DisplayOptions` 设置；Rust 不存 Scheme 值。
+
+## 5. TUI 前端
+
+### 5.1 绘制
+
+- `FrameDisplay` 是唯一跨线程渲染契约：
+
+```rust
+pub struct FrameDisplay {
+    pub size: (u16, u16),
+    pub windows: Vec<WindowDisplay>,
+    pub minibuffer: Option<TextLine>,
+    pub echo: Option<TextLine>,
+    pub faces: Arc<FaceTable>,
+    pub title: String,
+}
+
+pub struct WindowDisplay {
+    pub rect: Rect,
+    pub buffer: BufferId,
+    pub text: Arc<Rope>,
+    pub version: u64,
+    pub lines: Vec<LineDisplay>,
+    pub modeline: Option<TextLine>,
+    pub selected: bool,
+}
+
+pub struct LineDisplay {
+    pub row: u16,
+    pub chars: Range<usize>,   // 已裁到可见范围
+    pub faces: Vec<FaceRun>,    // 按 start 排序、不重叠
+}
+```
+
+- `ratatui::Buffer::set_stringn` 会把宽字符放在第一列、重置后续列；`BufferDiff`
+  按 cell width 跳过 trailing column。CJK 的 2 列布局已验证。
+- v1 不做 soft wrap；长行 truncate + 横向滚动。owner 只给可见 char range，UI 从 x=0 画。
+- Face 在 Rust 侧解析成 fg/bg/bold/italic/underline 等具体样式；overlay 只存 face id。
+- cursor 逻辑位置由 owner 给（buffer/point），UI 映射到 cell；CJK/组合字符按 grapheme。
+- 颜色：truecolor/256/16 环境启发式；后续加 `--color` 覆盖。TUI 不追求颜色能力查询。
+
+### 5.2 Terminal cleanup 契约
+
+这是设计的一部分，不是 spike 细节。`zako-tui` 必须：
+
+1. `disable_raw_mode()`，best-effort；
+2. `LeaveAlternateScreen` **最先、单独执行**；
+3. `Show` cursor；
+4. 分别关闭 mouse capture / bracketed paste / focus change；
+5. `PopKeyboardEnhancementFlags` 放在 leave 之后，best-effort；
+6. 现代 ANSI 终端再补 raw `\x1b[0m\x1b[?1049l\x1b[?25h`，以及关闭
+   mouse/paste/focus 的 raw 序列；
+7. 仅 WT 使用 WinAPI cursor row 做 `MoveTo`；WezTerm/Alacritty 依赖 `?1049l`；
+8. 正常退出、IO 错误、panic 都走同一个 cleanup（RAII guard + panic hook）。
+
+不要把一个可能失败的 best-effort 命令和 `LeaveAlternateScreen` 放进同一个
+`execute!` batch。Windows 上 `PopKeyboardEnhancementFlags` 返回 `Unsupported`；
+放在前面会让 leave 永远不执行。旧 spike 就是这样，除 WT 的 ConPTY 自动兜底外都会残留。
+
+### 5.3 按键
+
+- Windows 上 crossterm 的 kitty keyboard enhancement 恒为 false；Alacritty 默认也不区分。
+  TUI 不能依赖 kitty。
+- keymap lookup 先做 canonical alias：
+
+```
+Tab      -> C-i
+Enter    -> C-m
+Esc      -> C-[
+C-Space  -> C-@
+```
+
+- `Ctrl-Backspace`、`Shift-Left` 等按终端实际事件建别名；不假设所有终端一致。
+- `kbd` 解析出的 key 与事件归一化后的 key 使用同一套 canonical 表示。
+- GUI 再提供完整区分；TUI 的 alias 规则保留。
+
+### 5.4 IME
+
+- TUI 只接收 commit，preedit 由终端/IME 渲染；zako 看不到 preedit。
+- WT 是 TUI 的参考终端。
+- WezTerm commit 可用（实测 `Char('我') Press`），但 preedit 由 WezTerm 自己渲染，
+  不内联；这是终端设计，不是 zako 能修的。
+- Alacritty 的 IME 能力以该终端为准。
+- GUI 才能完全控制 preedit/candidate 位置；TUI v1 不以“完美 IME”为阻塞项。
+
+### 5.5 宽度策略
+
+- 默认 `unicode-width` 0.2.3：CJK 2 列、combining 0、fullwidth 2、ZWJ 整段 2。
+- WezTerm 实测 ZWJ family 渲染成四个独立 emoji（约 8 列），与 unicode-width 的 2 列
+  不一致；marker/cursor 会偏。这是终端/字体差异。
+- v1 接受 emoji sequence 的视觉偏差；后续加 `emoji-width` / `ambiguous-width` 配置，
+  按终端/字体选择 `unicode` 或 `components` 策略。
+- 代码编辑（CJK/ASCII）的列布局不受影响；受影响的只是 emoji ZWJ 等序列。
+
+## 6. Scheme 用户态
+
+### 6.1 命令循环
+
+```scheme
+(define (command-loop)
+  (let loop ()
+    (let ((event (next-event)))       ; Rust: 阻塞、收事件
+      (dispatch-event event)
+      (run-hooks 'post-command-hook)
+      (redisplay)                     ; Rust: 建快照，发给 UI
+      (loop))))
+```
+
+`next-event` 是唯一阻塞点；键盘、鼠标、resize、IME commit、进程输出、timer、idle
+都变成事件。命令循环本身是 Scheme，可以替换。
+
+`read-from-minibuffer` / `recursive-edit` 都是普通 Scheme 循环，内部调
+`next-event` / `redisplay`；不需要 VM 重入。
+
+### 6.2 API 风格
+
+```scheme
+(define-command save-buffer ()
+  "Save current buffer."
+  (interactive)
+  (let ((buf (current-buffer))
+        (file (buffer-file-name (current-buffer))))
+    (unless file (error "Buffer is not visiting a file"))
+    (write-file buf file)
+    (set-buffer-modified! buf #f)
+    (message "Wrote ~a" file)))
+
+(define-key global-map (kbd "C-x C-s") 'save-buffer)
+```
+
+- 命名借 Emacs 词汇，但用 Scheme 的 `!`/`?` 约定；不做 Elisp 兼容。
+- keymap 存命令 symbol，命令表存 docstring/interactive/source location。
+- 命令 symbol 间接让重定义立即生效，无需重绑 keymap。
+- `define-command`、`define-derived-mode`、`define-minor-mode`、`add-hook`、`advice-add`
+  都由 Scheme 实现。
+
+### 6.3 Buffer-local
+
+```scheme
+(define-buffer-local comment-start ";")
+
+(comment-start)                   ; 读当前 buffer 的值
+(setq-local comment-start ";;")   ; 写
+(with-buffer-locals (comment-start comment-end)
+  ...)                            ; 读的时候绑成词法变量
+```
+
+- 显式 API，不做符号间接；Steel 词法作用域下这是最稳的。
+- `setq-local` 展开成 `(set-local! 'name value)`，在 `with-buffer-locals` 阴影里也能写回。
+- buffer-local 表是 Scheme hash table，key 是 buffer handle；kill buffer 时清掉。
+- command loop 在 dispatch 前设置 `current-buffer`，`with-current-buffer` 负责动态切换。
+
+### 6.4 热重载
+
+- keymap 存 symbol；`define-command` 重定义后 M-x/键位即时生效。
+- hook 建议存 symbol；lambda 需要手动 remove/add。
+- `load-file` 用 Steel `load`，重新执行；实测同一文件改完再 load，定义会更新。
+- `define-package` 记录 hook/keymap/advice 注册，支持 `unload-feature` 清理。
+- `eval-last-sexp` 用 `read` + `open-input-string`；错误显示 `at *scratch*`。
+
+## 7. Crate 布局
+
+```
+crates/
+  zako-core/     buffer.rs window.rs frame.rs undo.rs marker.rs overlay.rs grapheme.rs
+  zako-lisp/     runtime.rs native/mod.rs native/buffer.rs ...
+  zako-render/   display.rs face.rs layout.rs
+  zako-tui/      lib.rs terminal.rs input.rs paint.rs
+  zako-platform/ fs.rs process.rs clipboard.rs timer.rs
+  zako/          main.rs cli.rs
+lisp/
+  core/          init.scm command-loop.scm keymap.scm commands.scm buffer.scm
+                 window.scm minibuffer.scm modes.scm hooks.scm faces.scm
+                 messages.scm files.scm undo.scm search.scm help.scm
+  modes/         prog-mode.scm scheme-mode.scm text-mode.scm
+```
+
+不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
+
+## 8. 里程碑
+
+### M0：双线程骨架（2–3 天）
+
+- UI 主线程 + owner 线程 + 通道 + `FrameDisplay` 空白帧。
+- `next-event` / `redisplay` / 正常退出 / `C-g` / panic cleanup。
+- `zako-tui` terminal guard 按 5.2 的契约实现。
+- 验收：任意终端 Ctrl-Q/F10/panic 后 shell 完整；`C-g` 能中断测试循环。
+
+### M1：Buffer / 编辑（约 1 周）
+
+- ropey buffer、插入/删除、point/mark、grapheme-aware cursor/delete。
+- 打开/保存、UTF-8/UTF-16/GBK、CRLF、BOM。
+- 基础 undo（逆操作 + boundary）。
+- 验收：CJK/emoji/组合字符移动和删除不拆 cluster；文件往返不坏。
+
+### M2：Scheme 核心（约 1 周）
+
+- command loop、keymap canonical alias、`*scratch*`、`eval-last-sexp`。
+- `init.scm` / `load-file` / `*messages*` / backtrace。
+- 验收：scratch 里定义命令后 M-x 立即调用；`load-file` 热更新键位。
+
+### M3：窗口与模式（1–2 周）
+
+- split window、minibuffer、mode-line、major/minor mode、buffer-local、hooks。
+- 基础 `scheme-mode`（高亮/缩进）。
+- 验收：能编辑自己的 `init.scm` 并 dogfood。
+
+### M4：搜索与编辑体验（约 1 周）
+
+- isearch、undo boundary、kill ring、mark/register。
+- 验收：日常文本编辑不依赖 GUI。
+
+### M5：TUI polish
+
+- mouse/paste/focus/resize、CJK 宽度、颜色覆盖、终端兼容回归。
+- 之后再做 GUI（winit + wgpu + cosmic-text）。
+
+## 9. 风险
+
+1. **Steel API/GC/启动**：pin `=0.8.3`；启动先按 <250ms；必要时精简 prelude 或缓存
+   bytecode。不要在 Rust 里存 `SteelVal`。
+2. **C-g**：必须用 `ThreadStateController`；`with_interrupted` 是死代码。长原生操作
+   自己检查 `AtomicBool`。
+3. **终端清理**：leave 优先、best-effort 分开、raw fallback、SGR reset、WT-only cursor
+   恢复；不要重蹈 batch 顺序 bug。
+4. **IME**：TUI 只收 commit；preedit 终端所有。WT 参考；WezTerm 可用但 preedit 不内联。
+5. **宽度**：ZWJ/ambiguous 终端差异；v1 接受，后续加配置。
+6. **按键**：Windows 无 kitty；canonical alias 是 TUI 的长期约束，不是临时 workaround。
+7. **eval 错误无 source**：文件/包走 `load`；scratch 错误带 buffer/point 上下文。
+
+## 10. 非目标（v1）
+
+GUI、soft wrap、variable-pitch、tree-sitter、LSP、包管理器、多 frame、indirect buffer、
+text properties、Elisp 兼容层、Windows 以外的深度终端矩阵。

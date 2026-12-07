@@ -1,0 +1,10 @@
+[package]
+name = "zako-editor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+steel-core = { version = "=0.8.3", features = ["interrupt"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+unicode-width = "0.2.3"
+unicode-segmentation = "1.13.3"
