@@ -22,8 +22,8 @@
   ;; Editing
   (define-key global-map (kbd "C-d") 'delete-char)
   (define-key global-map (kbd "Backspace") 'delete-backward-char)
-  (define-key global-map (kbd "C-m") 'newline-command)
-  (define-key global-map (kbd "C-j") 'newline-command)
+  (define-key global-map (kbd "C-m") 'newline)
+  (define-key global-map (kbd "C-j") 'newline)
   (define-key global-map (kbd "C-i") 'indent-for-tab-command)
   (define-key global-map (kbd "C-k") 'kill-line)
   (define-key global-map (kbd "C-@") 'set-mark-command)

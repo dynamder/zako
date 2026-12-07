@@ -77,6 +77,15 @@
 ;; --- keymap --------------------------------------------------------------
 
 (check "keymap lookup" 'save-buffer (lookup-key-exact "C-x C-s"))
+
+;; Every default binding must point at a registered command.
+(for-each
+  (lambda (entry)
+    (if (command-lookup (cdr entry))
+        #t
+        (error (string-append "unbound key command "
+                              (car entry) " -> " (value->string (cdr entry))))))
+  *global-keymap*)
 (check-true "prefix detection" (key-prefix? "C-x"))
 (check "kbd parse" '("C-x" "C-f") (kbd "C-x C-f"))
 
