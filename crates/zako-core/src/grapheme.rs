@@ -97,6 +97,14 @@ pub fn display_width_with_tabs(text: &str, tab_width: usize) -> usize {
     column
 }
 
+/// Drop the last grapheme cluster from `text`.
+pub fn drop_last_grapheme(text: &str) -> &str {
+    match text.grapheme_indices(true).last() {
+        Some((index, _)) => &text[..index],
+        None => "",
+    }
+}
+
 /// Char count of the grapheme cluster starting at `pos` (at least one char
 /// for a valid position).
 pub fn cluster_len(rope: &Rope, pos: usize) -> usize {

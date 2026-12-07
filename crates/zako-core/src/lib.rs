@@ -11,6 +11,7 @@ pub mod event;
 pub mod frame;
 pub mod grapheme;
 pub mod ids;
+pub mod key;
 pub mod marker;
 pub mod options;
 pub mod overlay;

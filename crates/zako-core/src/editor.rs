@@ -339,6 +339,27 @@ impl Editor {
         }
     }
 
+    /// Put the point line at the vertical centre of the window.
+    pub fn recenter(&mut self, window: WindowId) {
+        let Some(w) = self.windows.get(window) else {
+            return;
+        };
+        let buffer_id = w.buffer;
+        let rows = w.text_rows();
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        if rows == 0 {
+            return;
+        }
+        let line = buffer.char_line(buffer.point);
+        let target = line.saturating_sub(rows / 2);
+        let start = buffer.line_bounds(target).0;
+        if let Some(w) = self.windows.get_mut(window) {
+            w.start = start;
+        }
+    }
+
     pub fn modeline_text(&self, window: WindowId) -> String {
         let Some(w) = self.windows.get(window) else {
             return String::new();

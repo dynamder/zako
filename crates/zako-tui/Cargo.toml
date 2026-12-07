@@ -11,3 +11,4 @@ zako-render = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 unicode-width = { workspace = true }
+crossbeam-channel = { workspace = true }

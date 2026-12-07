@@ -2090,6 +2090,8 @@ dependencies = [
 name = "zako-render"
 version = "0.1.0"
 dependencies = [
+ "parking_lot",
+ "unicode-segmentation",
  "unicode-width 0.2.3",
  "zako-core",
 ]
@@ -2109,6 +2111,7 @@ dependencies = [
 name = "zako-tui"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-channel",
  "crossterm",
  "ratatui",
  "unicode-width 0.2.3",

@@ -1,0 +1,145 @@
+//! The only cross-thread rendering contract: an immutable snapshot that the
+//! UI thread can paint without locking the editor.
+
+use std::sync::Arc;
+
+use parking_lot::{Condvar, Mutex};
+use zako_core::Rect as CoreRect;
+
+use crate::face::{FaceId, FaceTable};
+
+pub type Rect = CoreRect;
+
+/// Latest-wins render slot shared by the owner and UI threads. Publishing is
+/// non-blocking: a newer frame replaces an undrawn one.
+pub struct RenderSlot {
+    state: Mutex<SlotState>,
+    condvar: Condvar,
+}
+
+#[derive(Default)]
+struct SlotState {
+    frame: Option<Arc<FrameDisplay>>,
+    quit: bool,
+}
+
+impl RenderSlot {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(SlotState::default()),
+            condvar: Condvar::new(),
+        })
+    }
+
+    pub fn publish(&self, frame: Arc<FrameDisplay>) {
+        let mut state = self.state.lock();
+        state.frame = Some(frame);
+        self.condvar.notify_one();
+    }
+
+    pub fn quit(&self) {
+        let mut state = self.state.lock();
+        state.quit = true;
+        self.condvar.notify_all();
+    }
+
+    pub fn take(&self) -> Option<Arc<FrameDisplay>> {
+        self.state.lock().frame.take()
+    }
+
+    pub fn is_quit(&self) -> bool {
+        self.state.lock().quit
+    }
+
+    /// Wait until a frame arrives, quit is requested or the timeout elapses.
+    pub fn wait_timeout(&self, duration: std::time::Duration) {
+        let mut state = self.state.lock();
+        if state.frame.is_none() && !state.quit {
+            self.condvar.wait_for(&mut state, duration);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameDisplay {
+    pub size: (u16, u16),
+    pub windows: Vec<WindowDisplay>,
+    pub minibuffer: Option<TextLine>,
+    pub echo: Option<TextLine>,
+    pub faces: Arc<FaceTable>,
+    pub title: String,
+    pub cursor: Option<(u16, u16)>,
+}
+
+impl FrameDisplay {
+    pub fn empty(size: (u16, u16)) -> Self {
+        Self {
+            size,
+            windows: Vec::new(),
+            minibuffer: None,
+            echo: None,
+            faces: Arc::new(FaceTable::default()),
+            title: "zako".to_string(),
+            cursor: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct WindowDisplay {
+    pub rect: Rect,
+    pub buffer: u64,
+    pub version: u64,
+    pub lines: Vec<LineDisplay>,
+    pub modeline: Option<TextLine>,
+    pub selected: bool,
+}
+
+/// One visible line, already tab-expanded and clipped to the window width.
+/// `faces` are char offsets into `text`; v1 leaves it empty until font-lock
+/// arrives, but the contract is stable.
+#[derive(Clone, Debug)]
+pub struct LineDisplay {
+    pub row: u16,
+    pub text: String,
+    pub faces: Vec<FaceRun>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FaceRun {
+    /// Start offset in chars.
+    pub start: usize,
+    /// Length in chars.
+    pub len: usize,
+    pub face: FaceId,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextLine {
+    pub text: String,
+    pub face: FaceId,
+    pub runs: Vec<FaceRun>,
+}
+
+impl TextLine {
+    pub fn new(text: impl Into<String>, face: FaceId) -> Self {
+        Self {
+            text: text.into(),
+            face,
+            runs: Vec::new(),
+        }
+    }
+}
+
+impl Default for WindowDisplay {
+    fn default() -> Self {
+        Self {
+            rect: Rect::ZERO,
+            buffer: 0,
+            version: 0,
+            lines: Vec::new(),
+            modeline: None,
+            selected: false,
+        }
+    }
+}

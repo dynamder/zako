@@ -1,0 +1,224 @@
+//! Owner thread: creates the Steel engine, loads the Scheme core and runs the
+//! command loop. Also hosts the headless batch runner.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use crossbeam_channel::{Receiver, Sender};
+use parking_lot::Mutex;
+use zako_core::{Editor, InputEvent};
+use zako_render::{FrameDisplay, RenderSlot};
+
+use crate::engine;
+use crate::runtime::Runtime;
+
+pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Debug, Default)]
+pub struct OwnerOptions {
+    pub core_dir: Option<PathBuf>,
+    pub init_file: Option<PathBuf>,
+    pub load_init: bool,
+}
+
+pub struct HeadlessOptions {
+    pub core_dir: Option<PathBuf>,
+    pub init_file: Option<PathBuf>,
+    pub load_init: bool,
+    pub script: Option<PathBuf>,
+    pub keys: Vec<InputEvent>,
+}
+
+pub struct HeadlessOutcome {
+    pub frame: Option<Arc<FrameDisplay>>,
+    pub buffer_text: String,
+    pub buffer_name: String,
+}
+
+pub fn spawn(
+    input: Receiver<InputEvent>,
+    render: Arc<RenderSlot>,
+    editor: Arc<Mutex<Editor>>,
+    waiting: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    options: OwnerOptions,
+    ready: Sender<Result<InterruptFn, String>>,
+) -> std::thread::JoinHandle<Result<(), String>> {
+    std::thread::Builder::new()
+        .name("zako-owner".to_string())
+        .spawn(move || {
+            let result = owner_main(input, render, editor, waiting, quit, options, ready.clone());
+            if let Err(message) = &result {
+                let _ = ready.send(Err(message.clone()));
+            }
+            result
+        })
+        .expect("spawn owner thread")
+}
+
+fn owner_main(
+    input: Receiver<InputEvent>,
+    render: Arc<RenderSlot>,
+    editor: Arc<Mutex<Editor>>,
+    waiting: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
+    options: OwnerOptions,
+    ready: Sender<Result<InterruptFn, String>>,
+) -> Result<(), String> {
+    zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
+
+    let runtime = Runtime::new(editor, input, render.clone(), waiting, quit);
+    let mut engine = engine::create_engine(&runtime);
+    let controller = engine.get_thread_state_controller();
+    let interrupt: InterruptFn = {
+        let controller = controller.clone();
+        Arc::new(move || controller.interrupt())
+    };
+
+    engine::load_core(&mut engine, options.core_dir.as_deref())?;
+    if options.load_init {
+        if let Some(path) = options
+            .init_file
+            .clone()
+            .filter(|path| path.exists())
+        {
+            if let Err(error) = engine::load_file(&mut engine, &path) {
+                runtime.set_echo(Some(format!("init error: {error}")), true);
+                eprintln!("zako: init error in {}:\n{error}", path.display());
+            }
+        }
+    }
+
+    runtime.redisplay();
+    let _ = ready.send(Ok(interrupt));
+
+    let mut failures = 0usize;
+    loop {
+        if runtime.is_quit() {
+            break;
+        }
+        match engine.call_function_by_name_with_args("command-loop", vec![]) {
+            Ok(_) => {
+                if runtime.is_quit() {
+                    break;
+                }
+                failures += 1;
+            }
+            Err(error) => {
+                let message = error.to_string();
+                if message.contains("Interrupted by user") {
+                    controller.resume();
+                    failures = 0;
+                    continue;
+                }
+                eprintln!("zako: command loop error: {message}");
+                runtime.set_echo(Some(format!("Error: {message}")), true);
+                runtime.redisplay();
+                failures += 1;
+            }
+        }
+        if failures > 5 {
+            runtime.set_echo(Some("Too many errors; exiting".to_string()), true);
+            runtime.redisplay();
+            break;
+        }
+    }
+
+    render.quit();
+    Ok(())
+}
+
+pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
+    zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
+
+    let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+    {
+        let mut guard = editor.lock();
+        guard.resize(80, 24);
+    }
+    let render = RenderSlot::new();
+    let (tx, rx) = crossbeam_channel::unbounded();
+    for event in options.keys {
+        tx.send(event).map_err(|error| error.to_string())?;
+    }
+    if options.script.is_none() {
+        tx.send(InputEvent::Quit).map_err(|error| error.to_string())?;
+    }
+    let waiting = Arc::new(AtomicBool::new(false));
+    let quit = Arc::new(AtomicBool::new(false));
+    let runtime = Runtime::new(
+        editor.clone(),
+        rx,
+        render.clone(),
+        waiting,
+        quit.clone(),
+    );
+    let mut engine = engine::create_engine(&runtime);
+    let controller = engine.get_thread_state_controller();
+
+    engine::load_core(&mut engine, options.core_dir.as_deref())?;
+    if options.load_init {
+        if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
+            engine::load_file(&mut engine, &path)?;
+        }
+    }
+
+    if let Some(script) = options.script.as_ref() {
+        engine::load_file(&mut engine, script)?;
+    } else {
+        loop {
+            if runtime.is_quit() {
+                break;
+            }
+            match engine.call_function_by_name_with_args("command-loop", vec![]) {
+                Ok(_) => break,
+                Err(error) => {
+                    let message = error.to_string();
+                    if message.contains("Interrupted by user") {
+                        controller.resume();
+                        continue;
+                    }
+                    return Err(message);
+                }
+            }        }
+    }
+
+    runtime.redisplay();
+    let frame = render.take();
+    let (buffer_text, buffer_name) = {
+        let editor = editor.lock();
+        (
+            editor.current_buffer().text(),
+            editor.current_buffer().name.clone(),
+        )
+    };
+    Ok(HeadlessOutcome {
+        frame,
+        buffer_text,
+        buffer_name,
+    })
+}
+
+/// Run a single Scheme expression in a fresh engine (used by tests/tools).
+pub fn eval_once(source: &str) -> Result<String, String> {
+    let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+    let render = RenderSlot::new();
+    let (_tx, rx) = crossbeam_channel::unbounded();
+    let runtime = Runtime::new(
+        editor,
+        rx,
+        render,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let mut engine = engine::create_engine(&runtime);
+    engine::load_core(&mut engine, None)?;
+    let value = engine
+        .run(source.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(value
+        .last()
+        .map(|value| format!("{value}"))
+        .unwrap_or_default())
+}

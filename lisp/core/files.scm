@@ -1,0 +1,38 @@
+;;; files.scm --- visiting, saving and loading files.
+
+(define (expand-file-name path) (%expand-file-name path))
+(define (file-exists? path) (%file-exists? path))
+(define (file-directory? path) (%file-directory? path))
+(define (default-directory) (%getcwd))
+(define (directory-files path) (vector->list (%read-directory path)))
+(define (basename path) (%basename path))
+(define (dirname path) (%dirname path))
+
+(define (visit-file path)
+  (let* ((full (expand-file-name path))
+         (buffer (%find-file full)))
+    (set-buffer buffer)
+    buffer))
+
+(define (save-current-buffer)
+  (let* ((buffer (current-buffer))
+         (file (buffer-file-name buffer)))
+    (if file
+        (let ((written (%buffer-save! buffer)))
+          (message (string-append "Wrote " file))
+          written)
+        #f)))
+
+(define (save-buffer-to-file path)
+  (let ((written (%buffer-save-as! (current-buffer) (expand-file-name path))))
+    (message (string-append "Wrote " path))
+    written))
+
+(define (insert-file path)
+  (let ((count (%buffer-insert-file! (current-buffer) (expand-file-name path))))
+    (message (string-append "Inserted " path))
+    count))
+
+(define (load-file path)
+  (load (expand-file-name path))
+  (message (string-append "Loaded " path)))

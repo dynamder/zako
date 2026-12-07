@@ -8,3 +8,5 @@ description = "FrameDisplay snapshot builder shared by backend and editor thread
 [dependencies]
 zako-core = { workspace = true }
 unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
+parking_lot = { workspace = true }

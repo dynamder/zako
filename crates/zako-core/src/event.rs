@@ -26,6 +26,8 @@ pub enum MouseKind {
     Drag,
     ScrollUp,
     ScrollDown,
+    ScrollLeft,
+    ScrollRight,
     Move,
 }
 
@@ -37,6 +39,8 @@ impl MouseKind {
             MouseKind::Drag => "drag",
             MouseKind::ScrollUp => "scroll-up",
             MouseKind::ScrollDown => "scroll-down",
+            MouseKind::ScrollLeft => "scroll-left",
+            MouseKind::ScrollRight => "scroll-right",
             MouseKind::Move => "move",
         }
     }
