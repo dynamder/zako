@@ -48,11 +48,14 @@ impl UndoLog {
                 }
             }
         }
-        self.push(Edit {
-            pos,
-            inserted: text.to_string(),
-            removed: String::new(),
-        }, point_before);
+        self.push(
+            Edit {
+                pos,
+                inserted: text.to_string(),
+                removed: String::new(),
+            },
+            point_before,
+        );
         if let Some(group) = self.undo.last_mut() {
             group.point_after = pos + text.chars().count();
         }
@@ -62,11 +65,14 @@ impl UndoLog {
         if removed.is_empty() {
             return;
         }
-        self.push(Edit {
-            pos,
-            inserted: String::new(),
-            removed: removed.to_string(),
-        }, point_before);
+        self.push(
+            Edit {
+                pos,
+                inserted: String::new(),
+                removed: removed.to_string(),
+            },
+            point_before,
+        );
         if let Some(group) = self.undo.last_mut() {
             group.point_after = pos;
         }

@@ -362,22 +362,23 @@ impl Buffer {
     }
 
     /// Simple word movement: runs of alphanumeric/underscore are one word.
+    /// Scans the rope directly so large buffers do not need a full copy.
     pub fn move_word(&mut self, direction: isize) -> usize {
-        let text: Vec<char> = self.rope.slice(0..self.len()).to_string().chars().collect();
+        let len = self.len();
         let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
         let mut pos = self.point;
         if direction >= 0 {
-            while pos < text.len() && !is_word(text[pos]) {
+            while pos < len && !is_word(self.rope.char(pos)) {
                 pos += 1;
             }
-            while pos < text.len() && is_word(text[pos]) {
+            while pos < len && is_word(self.rope.char(pos)) {
                 pos += 1;
             }
         } else {
-            while pos > 0 && !is_word(text[pos - 1]) {
+            while pos > 0 && !is_word(self.rope.char(pos - 1)) {
                 pos -= 1;
             }
-            while pos > 0 && is_word(text[pos - 1]) {
+            while pos > 0 && is_word(self.rope.char(pos - 1)) {
                 pos -= 1;
             }
         }
@@ -405,7 +406,10 @@ impl Buffer {
 
     pub fn save(&mut self) -> std::io::Result<usize> {
         let path = self.file.clone().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "buffer is not visiting a file")
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "buffer is not visiting a file",
+            )
         })?;
         let written = encoding::write_file(&path, &self.rope.to_string(), self.eol, self.encoding)?;
         self.modified = false;

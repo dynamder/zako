@@ -1,0 +1,3 @@
+# One self-insert group; C-/ undoes the whole run.
+text: abc
+C-/

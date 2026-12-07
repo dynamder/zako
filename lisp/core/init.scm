@@ -53,12 +53,15 @@
 
   ;; Misc
   (define-key global-map (kbd "M-x") 'execute-extended-command)
-  (define-key global-map (kbd "C-g") 'keyboard-quit))
+  (define-key global-map (kbd "C-g") 'keyboard-quit)
+  (define-key global-map (kbd "C-[") 'keyboard-quit))
 
 (define (zako-init)
   (set! *running* #t)
   (install-default-keymap)
-  (set-major-mode! 'fundamental-mode "Fundamental")
+  (if (buffer-file-name (current-buffer))
+      (set-auto-mode)
+      (set-major-mode! 'fundamental-mode "Fundamental"))
   (message "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
 
 (zako-init)

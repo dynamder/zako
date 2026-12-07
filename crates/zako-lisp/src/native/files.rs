@@ -25,11 +25,14 @@ fn absolute(path: &str) -> PathBuf {
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     {
         let rt = rt.clone();
-        engine.register_fn("%find-file", move |path: String| -> Result<usize, SteelErr> {
-            let path = absolute(&path);
-            let id = rt.editor.lock().open_file(&path).map_err(io_err)?;
-            Ok(key_to_u64(id) as usize)
-        });
+        engine.register_fn(
+            "%find-file",
+            move |path: String| -> Result<usize, SteelErr> {
+                let path = absolute(&path);
+                let id = rt.editor.lock().open_file(&path).map_err(io_err)?;
+                Ok(key_to_u64(id) as usize)
+            },
+        );
     }
     engine.register_fn("%expand-file-name", move |path: String| -> String {
         absolute(&path).to_string_lossy().into_owned()
@@ -45,25 +48,28 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%file-directory?", |path: String| -> bool {
         Path::new(&path).is_dir()
     });
-    engine.register_fn("%read-directory", move |path: String| -> Result<SteelVal, SteelErr> {
-        let dir = if path.is_empty() {
-            std::env::current_dir().map_err(io_err)?
-        } else {
-            PathBuf::from(path)
-        };
-        let mut names: Vec<String> = Vec::new();
-        let entries = std::fs::read_dir(&dir).map_err(io_err)?;
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if entry.path().is_dir() {
-                names.push(format!("{name}/"));
+    engine.register_fn(
+        "%read-directory",
+        move |path: String| -> Result<SteelVal, SteelErr> {
+            let dir = if path.is_empty() {
+                std::env::current_dir().map_err(io_err)?
             } else {
-                names.push(name);
+                PathBuf::from(path)
+            };
+            let mut names: Vec<String> = Vec::new();
+            let entries = std::fs::read_dir(&dir).map_err(io_err)?;
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if entry.path().is_dir() {
+                    names.push(format!("{name}/"));
+                } else {
+                    names.push(name);
+                }
             }
-        }
-        names.sort();
-        Ok(vector(names.into_iter().map(s).collect()))
-    });
+            names.sort();
+            Ok(vector(names.into_iter().map(s).collect()))
+        },
+    );
     engine.register_fn("%basename", |path: String| -> String {
         Path::new(&path)
             .file_name()

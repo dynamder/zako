@@ -15,7 +15,11 @@ pub enum CoreError {
     #[error("position {pos} out of range (len {len})")]
     OutOfRange { pos: usize, len: usize },
     #[error("invalid range {start}..{end} (len {len})")]
-    BadRange { start: usize, end: usize, len: usize },
+    BadRange {
+        start: usize,
+        end: usize,
+        len: usize,
+    },
     #[error("cannot delete the last window")]
     LastWindow,
     #[error("io: {0}")]

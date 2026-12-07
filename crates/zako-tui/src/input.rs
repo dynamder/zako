@@ -122,14 +122,24 @@ mod tests {
 
     #[test]
     fn aliases_and_named_keys() {
-        assert_eq!(map_key(press(KeyCode::Tab, KeyModifiers::empty())).unwrap().key, "C-i");
+        assert_eq!(
+            map_key(press(KeyCode::Tab, KeyModifiers::empty()))
+                .unwrap()
+                .key,
+            "C-i"
+        );
         assert_eq!(
             map_key(press(KeyCode::Enter, KeyModifiers::empty()))
                 .unwrap()
                 .key,
             "C-m"
         );
-        assert_eq!(map_key(press(KeyCode::Esc, KeyModifiers::empty())).unwrap().key, "C-[");
+        assert_eq!(
+            map_key(press(KeyCode::Esc, KeyModifiers::empty()))
+                .unwrap()
+                .key,
+            "C-["
+        );
         assert_eq!(
             map_key(press(KeyCode::Left, KeyModifiers::SHIFT))
                 .unwrap()

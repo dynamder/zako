@@ -174,7 +174,22 @@ impl Editor {
             self.focus_buffer(id).expect("buffer just found");
             return Ok(id);
         }
-        let buffer = Buffer::open(path)?;
+        let buffer = if path.exists() {
+            Buffer::open(path)?
+        } else {
+            // Emacs `find-file` creates an empty visiting buffer for a new
+            // path instead of failing.
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let mut buffer = Buffer::new(name);
+            buffer.file = Some(path.to_path_buf());
+            buffer
+        };
+        let unique = self.unique_buffer_name(&buffer.name);
+        let mut buffer = buffer;
+        buffer.name = unique;
         let id = self.buffers.insert(buffer);
         self.focus_buffer(id).expect("buffer just inserted");
         Ok(id)
@@ -232,6 +247,9 @@ impl Editor {
             self.windows.remove(new);
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
+        // Emacs selects the freshly created window.
+        frame.selected = new;
+        self.current_buffer = buffer;
         self.relayout();
         Ok(new)
     }
@@ -426,8 +444,9 @@ mod tests {
         let second = editor.split_window(first, false).unwrap();
         assert_eq!(editor.windows.len(), 2);
         assert_eq!(editor.selected_frame().leaves(), vec![first, second]);
-        editor.other_window().unwrap();
         assert_eq!(editor.selected_window_id(), second);
+        editor.other_window().unwrap();
+        assert_eq!(editor.selected_window_id(), first);
         editor.delete_window(second).unwrap();
         assert_eq!(editor.windows.len(), 1);
         assert_eq!(editor.selected_window_id(), first);
@@ -456,7 +475,10 @@ mod tests {
         editor.ensure_point_visible(window);
         let window = editor.window(window).unwrap();
         let start_line = editor.buffer(id).unwrap().char_line(window.start);
-        let point_line = editor.buffer(id).unwrap().char_line(editor.buffers[id].point);
+        let point_line = editor
+            .buffer(id)
+            .unwrap()
+            .char_line(editor.buffers[id].point);
         assert!(point_line >= start_line);
         assert!(point_line < start_line + 4);
     }

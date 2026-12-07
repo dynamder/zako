@@ -5,7 +5,5 @@ pub mod native;
 pub mod owner;
 pub mod runtime;
 
-pub use owner::{
-    HeadlessOptions, HeadlessOutcome, InterruptFn, OwnerOptions, run_headless, spawn,
-};
+pub use owner::{HeadlessOptions, HeadlessOutcome, InterruptFn, OwnerOptions, run_headless, spawn};
 pub use runtime::Runtime;

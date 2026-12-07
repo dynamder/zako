@@ -24,7 +24,9 @@ pub use editor::Editor;
 pub use error::{CoreError, Result};
 pub use event::{InputEvent, KeyInput, KeyKind};
 pub use frame::{Frame, Layout};
-pub use ids::{BufferId, FrameId, WindowId, buffer_from_u64, frame_from_u64, key_to_u64, window_from_u64};
+pub use ids::{
+    BufferId, FrameId, WindowId, buffer_from_u64, frame_from_u64, key_to_u64, window_from_u64,
+};
 pub use options::DisplayOptions;
 pub use rect::Rect;
 pub use window::Window;

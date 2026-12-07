@@ -56,9 +56,7 @@ impl MarkerSet {
 
     pub fn after_insert(&mut self, pos: usize, len: usize) {
         for marker in &mut self.items {
-            if marker.pos > pos
-                || (marker.pos == pos && marker.insertion == InsertionType::After)
-            {
+            if marker.pos > pos || (marker.pos == pos && marker.insertion == InsertionType::After) {
                 marker.pos = marker.pos.saturating_add(len);
             }
         }

@@ -23,6 +23,32 @@
 (define-derived-mode scheme-mode "Scheme"
   (setq-local comment-start "; "))
 
+;; --- minor modes ---------------------------------------------------------
+
+(define-buffer-local *minor-modes* '())
+
+(define (minor-mode-enabled? symbol)
+  (let ((entry (assq symbol (*minor-modes*))))
+    (if entry (cdr entry) #f)))
+
+(define (toggle-minor-mode! symbol)
+  (let ((enabled (not (minor-mode-enabled? symbol))))
+    (set-buffer-local! '*minor-modes*
+                       (cons (cons symbol enabled)
+                             (alist-remove symbol (*minor-modes*))))
+    enabled))
+
+(define-syntax define-minor-mode
+  (syntax-rules ()
+    [(_ name label)
+     (begin
+       (define (name)
+         (let ((enabled (toggle-minor-mode! 'name)))
+           (message (string-append label (if enabled " enabled" " disabled")))
+           (run-hooks 'minor-mode-hook)
+           enabled))
+       (register-command! 'name (string-append "Toggle " label ".") name))]))
+
 (define (auto-mode-for path)
   (cond
     ((string-suffix? ".scm" path) scheme-mode)

@@ -7,7 +7,12 @@ use std::process::Command;
 pub fn get_clipboard() -> io::Result<String> {
     if cfg!(windows) {
         let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-Clipboard -Raw",
+            ])
             .output()?;
         if !output.status.success() {
             return Err(io::Error::other("Get-Clipboard failed"));
@@ -26,7 +31,12 @@ pub fn get_clipboard() -> io::Result<String> {
 pub fn set_clipboard(text: &str) -> io::Result<()> {
     if cfg!(windows) {
         let mut child = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value $input"])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Set-Clipboard -Value $input",
+            ])
             .stdin(std::process::Stdio::piped())
             .spawn()?;
         if let Some(stdin) = child.stdin.as_mut() {

@@ -68,8 +68,7 @@ impl Runtime {
     }
 
     pub fn request_quit(&self) {
-        self.quit
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.quit.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn is_quit(&self) -> bool {

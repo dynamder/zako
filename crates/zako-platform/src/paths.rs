@@ -51,11 +51,7 @@ pub fn core_dev_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(value));
     }
     let local = env::current_dir().ok()?.join("lisp").join("core");
-    if local.is_dir() {
-        Some(local)
-    } else {
-        None
-    }
+    if local.is_dir() { Some(local) } else { None }
 }
 
 /// Create the Steel package directory and point `STEEL_HOME` at it.

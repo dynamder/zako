@@ -1,0 +1,6 @@
+# Type CJK + ASCII, delete a grapheme, append.
+text: hello 你好
+C-a
+C-d
+C-e
+text: !

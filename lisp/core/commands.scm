@@ -15,7 +15,11 @@
     (if function
         (with-handler
           (lambda (error)
-            (error-message (string-append "Error: " (value->string error))))
+            (minibuffer-finish)
+            (let ((text (value->string error)))
+              (if (string=? text "Quit")
+                  (message "Quit")
+                  (error-message (string-append "Error: " text)))))
           (function))
         (message (string-append "Unknown command: " (value->string command))))))
 
@@ -27,22 +31,28 @@
 
 (define (handle-key key)
   (clear-echo)
-  (let* ((sequence (append *key-prefix* (list key)))
-         (key-string (key-sequence-string sequence))
-         (command (lookup-key-exact key-string)))
-    (cond
-      (command
-       (set! *key-prefix* '())
-       (run-command command))
-      ((key-prefix? key-string)
-       (set! *key-prefix* sequence)
-       (message (string-append key-string " -")))
-      (else
-       (let ((was-prefix (not (null? *key-prefix*))))
-         (set! *key-prefix* '())
-         (if (and (not was-prefix) (self-insert-key key))
-             #t
-             (message (string-append key-string " is undefined"))))))))
+  (cond
+    ((and (not (null? *key-prefix*))
+          (or (string=? key "C-g") (string=? key "C-[")))
+     (set! *key-prefix* '())
+     (message "Quit"))
+    (else
+      (let* ((sequence (append *key-prefix* (list key)))
+             (key-string (key-sequence-string sequence))
+             (command (lookup-key-exact key-string)))
+        (cond
+          (command
+           (set! *key-prefix* '())
+           (run-command command))
+          ((key-prefix? key-string)
+           (set! *key-prefix* sequence)
+           (message (string-append key-string " -")))
+          (else
+           (let ((was-prefix (not (null? *key-prefix*))))
+             (set! *key-prefix* '())
+             (if (and (not was-prefix) (self-insert-key key))
+                 #t
+                 (message (string-append key-string " is undefined"))))))))))
 
 (define (handle-event event)
   (let ((kind (vector-ref event 0)))
@@ -134,7 +144,7 @@
         (let ((start (car bounds)) (end (car (cdr bounds))))
           (set! *kill-ring* (buffer-substring start end))
           (delete-region start end)
-          (%set-buffer-mark! (current-buffer) -1)
+          (%clear-buffer-mark! (current-buffer))
           (message "Killed region"))
         (message "No mark set"))))
 
@@ -285,6 +295,14 @@
   (set! *key-prefix* '())
   (message "Quit"))
 
+(define (view-messages)
+  (let ((buffer (get-buffer-create "*messages*")))
+    (set-buffer buffer)
+    (delete-region 0 (point-max))
+    (insert (string-join (reverse *messages*) "\n"))
+    (goto-char 0)
+    (message "Viewing *messages*")))
+
 ;; --- command registration -------------------------------------------------
 
 ;; The helper functions above already implement the commands; register them
@@ -330,3 +348,4 @@
 (register-command! 'execute-extended-command "Read a command name and run it." execute-extended-command)
 (register-command! 'load-file "Load a Scheme file." load-file-command)
 (register-command! 'keyboard-quit "Cancel the current prefix or command." keyboard-quit)
+(register-command! 'view-messages "Show the *messages* log." view-messages)

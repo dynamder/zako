@@ -37,15 +37,36 @@ pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
                 );
                 let style = to_style(display.faces.get(modeline.face));
                 buffer.set_style(modeline_rect, style);
-                paint_text_line(buffer, modeline_rect.x, modeline_rect.y, modeline_rect.width, modeline, &display.faces);
+                paint_text_line(
+                    buffer,
+                    modeline_rect.x,
+                    modeline_rect.y,
+                    modeline_rect.width,
+                    modeline,
+                    &display.faces,
+                );
             }
         }
 
         if let Some(minibuffer) = &display.minibuffer {
-            paint_text_line(buffer, area.x, area.height.saturating_sub(1), area.width, minibuffer, &display.faces);
+            paint_text_line(
+                buffer,
+                area.x,
+                area.height.saturating_sub(1),
+                area.width,
+                minibuffer,
+                &display.faces,
+            );
         }
         if let Some(echo) = &display.echo {
-            paint_text_line(buffer, area.x, area.height.saturating_sub(1), area.width, echo, &display.faces);
+            paint_text_line(
+                buffer,
+                area.x,
+                area.height.saturating_sub(1),
+                area.width,
+                echo,
+                &display.faces,
+            );
         }
     }
 
@@ -113,7 +134,9 @@ fn paint_text_line(
         Rect::new(x, y, width.min(area.width.saturating_sub(x)), 1),
         to_style(table.get(line.face)),
     );
-    paint_line(buffer, x, y, width, &line.text, line.face, &line.runs, table);
+    paint_line(
+        buffer, x, y, width, &line.text, line.face, &line.runs, table,
+    );
 }
 
 fn to_rect(rect: zako_render::Rect) -> Rect {

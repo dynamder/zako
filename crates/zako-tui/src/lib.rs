@@ -46,7 +46,7 @@ pub fn run_ui(
         .send(InputEvent::Resize(size.width, size.height));
 
     let mut quit_requested: Option<Instant> = None;
-    loop {
+    'outer: loop {
         if let Some(display) = channels.render.take() {
             terminal.draw(|frame| paint::paint(frame, &display))?;
         }
@@ -73,11 +73,13 @@ pub fn run_ui(
                 }
             }
             if channels.input.send(input).is_err() {
-                break;
+                // Owner thread is gone; tear down instead of spinning.
+                break 'outer;
             }
         }
 
-        if channels.render.is_quit() || quit.load(Ordering::SeqCst) && quit_timed_out(quit_requested)
+        if channels.render.is_quit()
+            || quit.load(Ordering::SeqCst) && quit_timed_out(quit_requested)
         {
             break;
         }

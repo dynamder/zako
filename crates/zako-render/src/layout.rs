@@ -85,7 +85,12 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
         let line_index = start_line + row;
         let text = if line_index < buffer.line_count() {
             let (start, end) = buffer.line_bounds(line_index);
-            render_line(&buffer.rope.slice(start..end).to_string(), window.hscroll, width, tab_width)
+            render_line(
+                &buffer.rope.slice(start..end).to_string(),
+                window.hscroll,
+                width,
+                tab_width,
+            )
         } else {
             String::new()
         };
@@ -174,7 +179,8 @@ fn chrome_lines(
         } else {
             Vec::new()
         };
-        let column = display_width_with_tabs(&text, editor.options.tab_width).min(width.saturating_sub(1));
+        let column =
+            display_width_with_tabs(&text, editor.options.tab_width).min(width.saturating_sub(1));
         cursor = Some((column as u16, bottom));
         TextLine {
             text: clip_text(&text, width),

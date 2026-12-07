@@ -28,6 +28,16 @@ pub struct HeadlessOptions {
     pub load_init: bool,
     pub script: Option<PathBuf>,
     pub keys: Vec<InputEvent>,
+    pub open_file: Option<PathBuf>,
+}
+
+/// Ensure the UI leaves the alternate screen even if the owner panics.
+struct QuitOnDrop(Arc<RenderSlot>);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        self.0.quit();
+    }
 }
 
 pub struct HeadlessOutcome {
@@ -69,6 +79,7 @@ fn owner_main(
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
     let runtime = Runtime::new(editor, input, render.clone(), waiting, quit);
+    let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
     let interrupt: InterruptFn = {
@@ -78,11 +89,7 @@ fn owner_main(
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
     if options.load_init {
-        if let Some(path) = options
-            .init_file
-            .clone()
-            .filter(|path| path.exists())
-        {
+        if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
             if let Err(error) = engine::load_file(&mut engine, &path) {
                 runtime.set_echo(Some(format!("init error: {error}")), true);
                 eprintln!("zako: init error in {}:\n{error}", path.display());
@@ -133,9 +140,13 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
-    {
-        let mut guard = editor.lock();
-        guard.resize(80, 24);
+    if let Some(path) = options.open_file.as_ref() {
+        editor
+            .lock()
+            .open_file(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+    } else {
+        editor.lock().resize(80, 24);
     }
     let render = RenderSlot::new();
     let (tx, rx) = crossbeam_channel::unbounded();
@@ -143,17 +154,12 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         tx.send(event).map_err(|error| error.to_string())?;
     }
     if options.script.is_none() {
-        tx.send(InputEvent::Quit).map_err(|error| error.to_string())?;
+        tx.send(InputEvent::Quit)
+            .map_err(|error| error.to_string())?;
     }
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let runtime = Runtime::new(
-        editor.clone(),
-        rx,
-        render.clone(),
-        waiting,
-        quit.clone(),
-    );
+    let runtime = Runtime::new(editor.clone(), rx, render.clone(), waiting, quit.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
 
@@ -181,7 +187,8 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
                     }
                     return Err(message);
                 }
-            }        }
+            }
+        }
     }
 
     runtime.redisplay();

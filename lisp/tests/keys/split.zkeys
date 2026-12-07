@@ -1,0 +1,4 @@
+text: hello
+C-x 2
+C-x o
+text: TWO

@@ -9,7 +9,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
-use zako_lisp::{HeadlessOptions, OwnerOptions, InterruptFn, run_headless};
+use zako_lisp::{HeadlessOptions, InterruptFn, OwnerOptions, run_headless};
 use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -45,7 +45,9 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             "--batch" => {
                 index += 1;
-                batch = Some(PathBuf::from(args.get(index).ok_or("--batch needs a file")?));
+                batch = Some(PathBuf::from(
+                    args.get(index).ok_or("--batch needs a file")?,
+                ));
             }
             "--keys" => {
                 index += 1;
@@ -76,6 +78,7 @@ fn run(args: &[String]) -> Result<(), String> {
             load_init: false,
             script: Some(script),
             keys: Vec::new(),
+            open_file: None,
         })?;
         if dump_buffer {
             println!("{}", outcome.buffer_text);
@@ -96,6 +99,7 @@ fn run(args: &[String]) -> Result<(), String> {
             load_init: false,
             script: None,
             keys: events,
+            open_file: file.clone(),
         })?;
         if dump_frame {
             print_frame(&outcome.frame);
@@ -104,7 +108,11 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{}", outcome.buffer_text);
         }
         if !dump_frame && !dump_buffer {
-            println!("ok ({} bytes in {})", outcome.buffer_text.len(), outcome.buffer_name);
+            println!(
+                "ok ({} bytes in {})",
+                outcome.buffer_text.len(),
+                outcome.buffer_name
+            );
         }
         return Ok(());
     }
@@ -165,11 +173,18 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
             input: input_tx,
         },
         waiting,
-        quit,
-        interrupt,
+        quit.clone(),
+        interrupt.clone(),
     );
+    if ui_result.is_err() {
+        // Make sure a still-running owner does not keep the process alive.
+        quit.store(true, std::sync::atomic::Ordering::SeqCst);
+        interrupt();
+    }
 
-    let owner_result = handle.join().map_err(|_| "owner thread panicked".to_string())?;
+    let owner_result = handle
+        .join()
+        .map_err(|_| "owner thread panicked".to_string())?;
     ui_result.map_err(|error| format!("terminal: {error}"))?;
     owner_result
 }

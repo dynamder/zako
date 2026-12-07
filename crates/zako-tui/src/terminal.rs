@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crossterm::cursor::{MoveTo, Show, position as cursor_position};
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
-    EnableFocusChange, EnableMouseCapture, PopKeyboardEnhancementFlags,
+    EnableFocusChange, PopKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -52,14 +52,12 @@ pub fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
     // Windows Terminal occasionally does not restore the cursor after leaving
     // the alternate screen. Query it only there; other terminals rely on the
     // 1049 sequence and a stale WinAPI row would move panic text far away.
-    let saved = if cfg!(windows)
-        && env::var_os("WT_SESSION").is_some()
-        && io::stdout().is_terminal()
-    {
-        cursor_position().ok()
-    } else {
-        None
-    };
+    let saved =
+        if cfg!(windows) && env::var_os("WT_SESSION").is_some() && io::stdout().is_terminal() {
+            cursor_position().ok()
+        } else {
+            None
+        };
     *SAVED_CURSOR.lock().expect("cursor mutex") = saved;
 
     enable_raw_mode()?;
@@ -71,8 +69,9 @@ pub fn setup_terminal() -> io::Result<Terminal<CrosstermBackend<Stdout>>> {
     let terminal = Terminal::new(backend)?;
 
     // Capability enables are independent best-effort calls; none of them may
-    // prevent the rest of the setup.
-    let _ = execute!(io::stdout(), EnableMouseCapture);
+    // prevent the rest of the setup. v1 deliberately does not capture the
+    // mouse: there is no mouse editing yet, and leaving it alone keeps normal
+    // terminal text selection usable. Cleanup still disables it defensively.
     let _ = execute!(io::stdout(), EnableBracketedPaste);
     let _ = execute!(io::stdout(), EnableFocusChange);
     Ok(terminal)
@@ -113,7 +112,9 @@ pub fn cleanup_terminal() {
 
 fn modern_ansi_terminal() -> bool {
     env::var_os("WT_SESSION").is_some()
-        || env::var("TERM_PROGRAM").map(|value| !value.is_empty()).unwrap_or(false)
+        || env::var("TERM_PROGRAM")
+            .map(|value| !value.is_empty())
+            .unwrap_or(false)
         || env::var("TERM")
             .map(|term| !term.is_empty() && term != "dumb")
             .unwrap_or(false)

@@ -1,0 +1,4 @@
+M-x
+text: move-end-of-buffer
+C-m
+text: Z

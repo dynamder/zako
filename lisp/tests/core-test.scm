@@ -1,0 +1,164 @@
+;;; core-test.scm --- headless smoke tests for the Scheme core.
+;;; Run with: target/debug/zako.exe --batch lisp/tests/core-test.scm
+
+(define *checks* 0)
+
+(define (check name expected actual)
+  (set! *checks* (+ *checks* 1))
+  (if (equal? expected actual)
+      #t
+      (error (string-append name
+                            ": expected " (value->string expected)
+                            ", got " (value->string actual)))))
+
+(define (check-true name value)
+  (check name #t (if value #t #f)))
+
+;; --- basic editing ---------------------------------------------------------
+
+(set-buffer (find-buffer "*scratch*"))
+(insert "hello")
+(check "insert text" "hello" (buffer-text (current-buffer)))
+(check "point after insert" 5 (point))
+
+(goto-char 0)
+(insert "> ")
+(check "insert at start" "> hello" (buffer-text (current-buffer)))
+
+(delete-region 0 2)
+(check "delete region" "hello" (buffer-text (current-buffer)))
+
+(goto-char 5)
+(newline)
+(insert "world")
+(check "newline + insert" "hello\nworld" (buffer-text (current-buffer)))
+
+;; --- grapheme editing -----------------------------------------------------
+
+(let ((buffer (get-buffer-create "grapheme-test")))
+  (set-buffer buffer)
+  (insert "e\u{301}x")
+  (goto-char 2)
+  (delete-backward-char)
+  (check "combining cluster deleted" "x" (buffer-text buffer))
+  (kill-buffer buffer))
+
+;; --- undo / redo ----------------------------------------------------------
+
+(let ((buffer (get-buffer-create "undo-test")))
+  (set-buffer buffer)
+  (insert "abc")
+  (undo-boundary)
+  (insert "def")
+  (undo)
+  (check "undo second group" "abc" (buffer-text buffer))
+  (undo)
+  (check "undo first group" "" (buffer-text buffer))
+  (redo)
+  (check "redo first group" "abc" (buffer-text buffer))
+  (kill-buffer buffer))
+
+;; --- buffer-local variables ----------------------------------------------
+
+(set-buffer (find-buffer "*scratch*"))
+(setq-local comment-start ";;")
+(check "buffer-local write" ";;" (comment-start))
+(with-buffer-locals (comment-start)
+  (check "with-buffer-locals read" ";;" comment-start))
+
+;; --- minor modes ---------------------------------------------------------
+
+(define-minor-mode demo-minor-mode "Demo")
+(demo-minor-mode)
+(check "minor mode enabled" #t (minor-mode-enabled? 'demo-minor-mode))
+(demo-minor-mode)
+(check "minor mode disabled" #f (minor-mode-enabled? 'demo-minor-mode))
+
+;; --- keymap --------------------------------------------------------------
+
+(check "keymap lookup" 'save-buffer (lookup-key-exact "C-x C-s"))
+(check-true "prefix detection" (key-prefix? "C-x"))
+(check "kbd parse" '("C-x" "C-f") (kbd "C-x C-f"))
+
+;; --- commands ------------------------------------------------------------
+
+(let ((buffer (get-buffer-create "command-test")))
+  (set-buffer buffer)
+  (insert "line")
+  (run-command 'move-beginning-of-line)
+  (check "command moves point" 0 (point))
+  (run-command 'move-end-of-line)
+  (check "command end of line" 4 (point))
+  (kill-buffer buffer))
+
+;; --- windows -------------------------------------------------------------
+
+(let ((before (length (window-list)))
+      (first (selected-window)))
+  (split-window-below)
+  (check "split adds window" (+ before 1) (length (window-list)))
+  (check-true "split selects new window" (not (equal? first (selected-window))))
+  (other-window)
+  (check "other window selected" first (selected-window))
+  (delete-window)
+  (check "delete window" before (length (window-list))))
+
+;; --- files ---------------------------------------------------------------
+
+(let ((path "target/test-work/batch-file.txt"))
+  (let ((buffer (visit-file path)))
+    (set-buffer buffer)
+    (delete-region 0 (point-max))
+    (insert "first line\n")
+    (save-current-buffer)
+    (let ((text (buffer-text buffer)))
+      (check "file content written" "first line\n" text))
+    (kill-buffer buffer))
+  (let ((buffer (visit-file path)))
+    (set-buffer buffer)
+    (check "file reopened" "first line\n" (buffer-text buffer))
+    (kill-buffer buffer)))
+
+;; --- eval-last-sexp ------------------------------------------------------
+
+(set-buffer (find-buffer "*scratch*"))
+(goto-char (point-max))
+(insert "\n(+ 40 2)")
+(eval-last-sexp)
+(check "eval-last-sexp message" "=> 42" (current-message))
+
+;; --- define-command via eval ---------------------------------------------
+
+(eval (read (open-input-string
+  "(define-command batch-hello \"say hello\" (message \"hello from command\"))")))
+(check-true "define-command registers" (command-lookup 'batch-hello))
+(run-command 'batch-hello)
+(check "define-command runs" "hello from command" (current-message))
+
+;; --- load-file hot reload ------------------------------------------------
+
+(let ((path (expand-file-name "target/test-work/hotreload.scm")))
+  (let ((buffer (get-buffer-create "hotreload-test")))
+    (set-buffer buffer)
+    (insert "(define hot-value 1)")
+    (save-buffer-to-file path)
+    (load path)
+    (check "load defines value" 1 (eval 'hot-value))
+    (delete-region 0 (point-max))
+    (insert "(define hot-value 2)")
+    (save-buffer-to-file path)
+    (load path)
+    (check "reload updates value" 2 (eval 'hot-value))
+    (kill-buffer buffer)))
+
+;; --- with-handler --------------------------------------------------------
+
+(check "with-handler catches" 'caught
+       (with-handler (lambda (error) 'caught) (error "boom")))
+
+(check "with-handler value" 7
+       (with-handler (lambda (error) 0) (+ 3 4)))
+
+;; --- summary -------------------------------------------------------------
+
+(message (string-append "core tests passed: " (number->string *checks*) " checks"))

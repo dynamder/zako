@@ -6,4 +6,3 @@ rust-version.workspace = true
 description = "Platform paths, environment and process helpers"
 
 [dependencies]
-thiserror = { workspace = true }

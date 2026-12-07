@@ -10,7 +10,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use encoding_rs::{Encoding, GBK, UTF_16BE, UTF_16LE, UTF_8};
+use encoding_rs::{Encoding, GBK, UTF_8, UTF_16BE, UTF_16LE};
 
 const BOM_UTF8: &[u8] = &[0xEF, 0xBB, 0xBF];
 const BOM_UTF16LE: &[u8] = &[0xFF, 0xFE];
@@ -74,10 +74,7 @@ impl TextEncoding {
             normalised = stripped.to_string();
         }
         if normalised == "gbk" {
-            return Some(Self {
-                encoding: GBK,
-                bom,
-            });
+            return Some(Self { encoding: GBK, bom });
         }
         if normalised == "utf-16le" || normalised == "utf16le" {
             return Some(Self {
@@ -188,12 +185,7 @@ pub fn detect_eol(text: &str) -> Eol {
 }
 
 /// Encode `text` and write it to `path`, returning the byte count written.
-pub fn write_file(
-    path: &Path,
-    text: &str,
-    eol: Eol,
-    encoding: TextEncoding,
-) -> io::Result<usize> {
+pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> io::Result<usize> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
         Eol::CrLf => Cow::Owned(text.replace('\n', "\r\n")),

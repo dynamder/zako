@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use steel::SteelVal;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use steel::SteelVal;
 use zako_core::grapheme;
 
 use super::{n, s, vector};
