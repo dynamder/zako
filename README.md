@@ -1,5 +1,7 @@
 # zako
 
+[![CI](https://github.com/dynamder/zako/actions/workflows/ci.yml/badge.svg)](https://github.com/dynamder/zako/actions/workflows/ci.yml)
+
 **English** | [简体中文](README.zh-CN.md)
 
 A terminal editor with a Rust core and a Steel Scheme userspace. It borrows Emacs's
@@ -140,8 +142,17 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `cargo xtask lsp-smoke` | diagnostics/definition/hover against a fake LSP server |
 | `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask dist` | build a release archive under `dist/` |
+| `cargo xtask version` | print the workspace version |
 | `cargo xtask fmt` | format the whole workspace |
 | `cargo xtask doctor` | toolchain, clang-cl, Python, core directory, running instances |
+
+CI runs `cargo xtask ci --locked` on Windows and Linux for every push to `main`
+and every pull request; macOS gets a compile-only check. Pushing a `v<version>`
+tag reruns the same checks, then builds `cargo xtask dist` on Windows and Linux
+and publishes the archives plus `SHA256SUMS` to GitHub Releases. The tag must
+match the workspace version. Each archive holds the binary, `lisp/`, the README,
+and the license.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through
 `zako --batch`, and key-replay end-to-end tests. Session scripts in

@@ -1,5 +1,7 @@
 # zako
 
+[![CI](https://github.com/dynamder/zako/actions/workflows/ci.yml/badge.svg)](https://github.com/dynamder/zako/actions/workflows/ci.yml)
+
 [English](README.md) | **简体中文**
 
 一个 Rust 内核 + Steel Scheme 用户态的终端编辑器。借 Emacs 的 buffer / window /
@@ -132,8 +134,15 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `cargo xtask lsp-smoke` | 用 fake LSP server 验证诊断/定义/hover |
 | `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask dist` | release 构建并打包发行归档到 `dist/` |
+| `cargo xtask version` | 打印工作区版本 |
 | `cargo xtask fmt` | 格式化整个工作区 |
 | `cargo xtask doctor` | 打印工具链、clang-cl、Python、core 目录、运行中实例的诊断 |
+
+CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR 都跑），
+macOS 只做编译检查。推送 `v<版本>` tag 会重跑同一套检查，然后在 Windows 和 Linux
+上执行 `cargo xtask dist`，把压缩包和 `SHA256SUMS` 发到 GitHub Releases；tag 必须
+和工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
 
 `cargo xtask test` 覆盖 Rust 单元测试、通过 `zako --batch` 跑的 Scheme 断言，以及
 按键回放端到端测试。`lisp/tests/sessions/*.zkeys` 是边回放边断言的 session 脚本，
