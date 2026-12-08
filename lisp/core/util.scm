@@ -78,3 +78,9 @@
   (if (<= count 0)
       ""
       (string-append text (replicate text (- count 1)))))
+
+(define (string-whitespace? text)
+  (or (string=? text " ")
+      (string=? text "\t")
+      (string=? text "\n")
+      (string=? text "\r")))

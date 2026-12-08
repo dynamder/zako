@@ -27,7 +27,16 @@
   (let ((character (%key-char key)))
     (if (string=? character "")
         #f
-        (begin (insert character) #t))))
+        (begin
+          (cond
+            ((and (minor-mode-enabled? 'electric-pair-mode)
+                  (electric-pair-close-skip? character))
+             (%buffer-move-graphemes! (current-buffer) 1))
+            ((minor-mode-enabled? 'electric-pair-mode)
+             (electric-pair-insert-char character))
+            (else
+             (insert character)))
+          #t))))
 
 (define (handle-key key)
   (clear-echo)
@@ -121,16 +130,62 @@
       (message "End of buffer")))
 
 (define (delete-backward-char)
-  (if (%buffer-delete-backward! (current-buffer))
+  (if (and (minor-mode-enabled? 'electric-pair-mode)
+           (electric-pair-delete-backward))
       #t
-      (message "Beginning of buffer")))
+      (if (%buffer-delete-backward! (current-buffer))
+          #t
+          (message "Beginning of buffer"))))
+
+(define (indent-line)
+  (let ((function (indent-line-function)))
+    (if function (function) #f)))
+
+(define (closing-delimiter-at-point?)
+  (let ((state (%parse-partial-sexp (current-buffer) (point))))
+    (and (not (vector-ref state 2))
+         (not (vector-ref state 3))
+         (let ((next (buffer-char-at (point))))
+           (or (string=? next ")") (string=? next "]"))))))
+
+(define (body-indent-column-at-point)
+  (let* ((state (%parse-partial-sexp (current-buffer) (point)))
+         (open (vector-ref state 1)))
+    (if (< open 0)
+        0
+        (+ (%buffer-display-col (current-buffer) open) 2))))
+
+(define (insert-newline-before-close)
+  ;; Keep the already-inserted closing delimiter at the end of the new line
+  ;; and place point at the body column, before it. Typing the body then
+  ;; leaves the closing paren where electric-pair put it.
+  (let ((column (body-indent-column-at-point)))
+    (insert "\n")
+    (insert (make-string column #\space))))
 
 (define (newline)
-  (insert "\n"))
+  (cond
+    ((and (indent-line-function)
+          (minor-mode-enabled? 'electric-indent-mode)
+          (closing-delimiter-at-point?))
+     (insert-newline-before-close))
+    (else
+     (insert "\n")
+     (if (and (indent-line-function)
+              (minor-mode-enabled? 'electric-indent-mode))
+         (indent-line)))))
+
+(define (newline-and-indent)
+  (if (closing-delimiter-at-point?)
+      (insert-newline-before-close)
+      (begin
+        (insert "\n")
+        (if (indent-line-function)
+            (indent-line)))))
 
 (define (indent-for-tab-command)
-  (if (eq? (major-mode) 'scheme-mode)
-      (insert "  ")
+  (if (indent-line-function)
+      (indent-line)
       (insert "\t")))
 
 (define (set-mark-command)
@@ -160,7 +215,7 @@
   (insert *kill-ring*))
 
 (define (kill-line)
-  (let* ((line (current-line-number))
+  (let* ((line (current-line-index))
          (bounds (line-bounds line))
          (end (car (cdr bounds)))
          (start (point)))
@@ -192,7 +247,13 @@
          (path (read-from-minibuffer "Write file: " "")))
     (if (string=? path "")
         (message "Cancelled")
-        (save-buffer-to-file path))))
+        (begin
+          (save-buffer-to-file path)
+          ;; Saving a new buffer as `foo.scm` should switch it to scm-mode,
+          ;; but never override a mode the user already chose.
+          (if (eq? (major-mode) 'fundamental-mode)
+              (set-auto-mode)
+              #f)))))
 
 (define (save-buffer-command)
   (if (save-current-buffer)
@@ -203,14 +264,17 @@
   (let ((path (read-from-minibuffer "Insert file: " "")))
     (if (string=? path "")
         (message "Cancelled")
-        (insert-file path))))
+        (insert-file-contents path))))
 
 (define (switch-to-buffer-command)
   (let ((name (completing-read "Switch to buffer: " "" (buffer-names))))
     (if (string=? name "")
         (message "Cancelled")
-        (let ((buffer (or (find-buffer name) (get-buffer-create name))))
+        (let* ((existing (find-buffer name))
+               (buffer (or existing (get-buffer-create name))))
           (set-buffer buffer)
+          (if (not existing)
+              (maybe-set-auto-mode-for-name))
           (message (string-append "Switched to " (buffer-name buffer)))))))
 
 (define (kill-buffer-command)
@@ -221,11 +285,11 @@
       ((string=? name "") (message "Cancelled"))
       ((or (not buffer) (equal? name (buffer-name current)))
        (if (equal? name (buffer-name current))
-           (begin (kill-buffer current)
+           (begin (kill-buffer-object current)
                   (message (string-append "Killed " name)))
            (message (string-append "No buffer: " name))))
       (else
-        (kill-buffer buffer)
+        (kill-buffer-object buffer)
         (message (string-append "Killed " name))))))
 
 (define (modified-buffers)
@@ -267,10 +331,15 @@
          (position (point))
          (result (%buffer-sexp-before buffer position)))
     (if (vector-ref result 0)
-        (let ((text (vector-ref result 1)))
+        (let ((text (vector-ref result 1))
+              (start (vector-ref result 2)))
           (with-handler
             (lambda (error)
-              (error-message (string-append "Eval error: " (value->string error))))
+              (error-message
+               (string-append "Eval error at line "
+                              (number->string (line-number-at-pos start))
+                              ": "
+                              (value->string error))))
             (let ((value (eval (read (open-input-string text)))))
               (message (string-append "=> " (value->string value))))))
         (message "No sexp before point"))))
@@ -286,10 +355,11 @@
               (message (string-append "No command: " name))))))))
 
 (define (load-file-command)
-  (let ((path (read-from-minibuffer "Load file: " "")))
+  (let* ((current (buffer-file-name (current-buffer)))
+         (path (read-from-minibuffer "Load file: " (if current current ""))))
     (if (string=? path "")
         (message "Cancelled")
-        (load-file path))))
+        (load-scheme-file path))))
 
 (define (keyboard-quit)
   (set! *key-prefix* '())
@@ -304,6 +374,33 @@
     (message "Viewing *messages*")))
 
 ;; --- command registration -------------------------------------------------
+
+;; The command table stores symbols and resolves them at call time, so every
+;; registered name needs a top-level binding. A few commands intentionally
+;; keep an internal helper name; alias them to their Emacs-ish name.
+(define move-beginning-of-line beginning-of-line)
+(define move-end-of-line end-of-line)
+(define move-beginning-of-buffer beginning-of-buffer)
+(define move-end-of-buffer end-of-buffer)
+(define find-file find-file-command)
+(define save-buffer save-buffer-command)
+(define write-file write-file-command)
+(define switch-to-buffer switch-to-buffer-command)
+
+;; These names are both commands and path/buffer helpers in existing Scheme
+;; code, so accept an optional argument as well as the interactive form.
+(define (insert-file . args)
+  (if (null? args)
+      (insert-file-command)
+      (insert-file-contents (car args))))
+(define (kill-buffer . args)
+  (if (null? args)
+      (kill-buffer-command)
+      (kill-buffer-object (car args))))
+(define (load-file . args)
+  (if (null? args)
+      (load-file-command)
+      (load-scheme-file (car args))))
 
 ;; The helper functions above already implement the commands; register them
 ;; under Emacs-ish names instead of redefining (which would recurse).
@@ -323,6 +420,7 @@
 (register-command! 'delete-char "Delete the grapheme at point." delete-char)
 (register-command! 'delete-backward-char "Delete the grapheme before point." delete-backward-char)
 (register-command! 'newline "Insert a newline." newline)
+(register-command! 'newline-and-indent "Insert a newline and indent." newline-and-indent)
 (register-command! 'indent-for-tab-command "Indent the current line." indent-for-tab-command)
 (register-command! 'set-mark-command "Set the mark at point." set-mark-command)
 (register-command! 'kill-region "Kill the active region." kill-region)

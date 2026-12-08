@@ -1,0 +1,408 @@
+;;; scm.scm --- Scheme editing mode: indentation, sexp navigation, comments
+;;; and evaluation commands.
+;;;
+;;; The mode is `scm-mode` (label "Scheme"), matching the `.scm` convention.
+;;; All heavy syntax scanning is in Rust; this file only encodes scheme-mode
+;;; policy.
+
+;; --- syntax helpers ------------------------------------------------------
+
+(define (syntax-state-at position)
+  (%parse-partial-sexp (current-buffer) position))
+
+(define (line-indent-end line)
+  (let* ((bounds (line-bounds line))
+         (start (car bounds))
+         (end (car (cdr bounds))))
+    (let loop ((position start))
+      (if (and (< position end)
+               (string-whitespace? (buffer-char-at position)))
+          (loop (+ position 1))
+          position))))
+
+(define (line-leading-end)
+  (line-indent-end (current-line-index)))
+
+(define (line-starts-with-close?)
+  (let ((character (buffer-char-at (line-leading-end))))
+    (or (string=? character ")")
+        (string=? character "]"))))
+
+;; --- indentation ---------------------------------------------------------
+;; A body form's continuation lines are indented two columns past the open
+;; paren. Numeric specs mean "the first N arguments align with the first
+;; argument; the rest are body". No spec means a normal call: align with the
+;; first argument when it is on the open-paren line, otherwise open+2.
+
+(define *scm-indent-specs*
+  (list
+    (cons 'define 'body)
+    (cons 'define-values 'body)
+    (cons 'define-syntax 'body)
+    (cons 'define-record-type 'body)
+    (cons 'define-struct 'body)
+    (cons 'lambda 'body)
+    (cons 'named-lambda 'body)
+    (cons 'let 'body)
+    (cons 'let* 'body)
+    (cons 'letrec 'body)
+    (cons 'letrec* 'body)
+    (cons 'let-values 'body)
+    (cons 'let*-values 'body)
+    (cons 'let-syntax 'body)
+    (cons 'letrec-syntax 'body)
+    (cons 'begin 'body)
+    (cons 'parameterize 'body)
+    (cons 'dynamic-wind 'body)
+    (cons 'with-handler 'body)
+    (cons 'guard 'body)
+    (cons 'syntax-rules 'body)
+    (cons 'syntax-case 'body)
+    (cons 'call-with-output-file 'body)
+    (cons 'call-with-input-file 'body)
+    (cons 'with-output-to-file 'body)
+    (cons 'with-input-from-file 'body)
+    (cons 'call-with-port 'body)
+    (cons 'if 2)
+    (cons 'when 1)
+    (cons 'unless 1)
+    (cons 'case 1)
+    (cons 'do 2)
+    (cons 'receive 1)))
+
+(define (scm-align-first-arg open first-arg open-col fallback)
+  (if (and (>= first-arg 0)
+           (= (char-line first-arg) (char-line open)))
+      (%buffer-display-col (current-buffer) first-arg)
+      fallback))
+
+(define (scm-indent-column)
+  (let* ((bol (beginning-of-line-position))
+         (state (syntax-state-at bol))
+         (depth (vector-ref state 0))
+         (open (vector-ref state 1))
+         (in-string (vector-ref state 2))
+         (in-comment (vector-ref state 3)))
+    (cond
+      ((or in-string in-comment) #f)
+      ((= depth 0) 0)
+      ((< open 0) 0)
+      ((line-starts-with-close?)
+       (%buffer-display-col (current-buffer) open))
+      (else
+       (let* ((open-col (%buffer-display-col (current-buffer) open))
+              (arg-index (vector-ref state 4))
+              (first-arg (vector-ref state 5))
+              (head (vector-ref state 6))
+              (head-is-list (vector-ref state 7))
+              (spec (if (string=? head "")
+                        #f
+                        (assq (string->symbol head) *scm-indent-specs*))))
+         (cond
+           ((and spec (eq? (cdr spec) 'body))
+            (+ open-col 2))
+           ((and spec (number? (cdr spec)))
+            (if (< arg-index (cdr spec))
+                (scm-align-first-arg open first-arg open-col (+ open-col 2))
+                (+ open-col 2)))
+           (head-is-list
+            (scm-align-first-arg open first-arg open-col (+ open-col 1)))
+           (else
+            (scm-align-first-arg open first-arg open-col (+ open-col 2)))))))))
+
+(define (scm-indent-line)
+  (let ((column (scm-indent-column)))
+    (if column
+        (let* ((line (current-line-index))
+               (bounds (line-bounds line))
+               (bol (car bounds))
+               (old-first (line-leading-end))
+               (old-point (point))
+               (delta (- column (- old-first bol))))
+          (delete-region bol old-first)
+          (goto-char bol)
+          (insert (make-string column #\space))
+          (goto-char (if (>= old-point old-first)
+                         (+ old-point delta)
+                         (+ bol column))))
+        #f)))
+
+(define (indent-region)
+  (let ((bounds (region)))
+    (if (not bounds)
+        (message "No region")
+        (let* ((start (car bounds))
+               (end (car (cdr bounds)))
+               (first (char-line start))
+               (last (char-line end)))
+          (let loop ((line first))
+            (if (<= line last)
+                (begin
+                  (goto-char (car (line-bounds line)))
+                  (scm-indent-line)
+                  (loop (+ line 1)))
+                (message "Indented region")))))))
+
+; --- sexp and defun navigation ------------------------------------------
+
+(define (forward-sexp)
+  (let ((position (%scan-sexps (current-buffer) (point) 1)))
+    (if (< position 0)
+        (message "No next sexp")
+        (goto-char position))))
+
+(define (backward-sexp)
+  (let ((position (%scan-sexps (current-buffer) (point) -1)))
+    (if (< position 0)
+        (message "No previous sexp")
+        (goto-char position))))
+
+(define (mark-sexp)
+  (let ((start (point))
+        (end (%scan-sexps (current-buffer) (point) 1)))
+    (if (< end 0)
+        (message "No sexp")
+        (begin
+          (%set-buffer-mark! (current-buffer) start)
+          (set! *mark-active* #t)
+          (goto-char end)
+          (message "Mark set")))))
+
+(define (kill-sexp)
+  (let ((start (point))
+        (end (%scan-sexps (current-buffer) (point) 1)))
+    (if (< end 0)
+        (message "No sexp")
+        (begin
+          (set! *kill-ring* (buffer-substring start end))
+          (delete-region start end)
+          (message "Killed sexp")))))
+
+(define (defun-bounds-at-point)
+  (let ((bounds (%defun-bounds (current-buffer) (point))))
+    (if (< (vector-length bounds) 2) #f bounds)))
+
+(define (beginning-of-defun)
+  (let ((bounds (defun-bounds-at-point)))
+    (if bounds
+        (goto-char (vector-ref bounds 0))
+        (message "No defun at point"))))
+
+(define (end-of-defun)
+  (let ((bounds (defun-bounds-at-point)))
+    (if bounds
+        (goto-char (vector-ref bounds 1))
+        (message "No defun at point"))))
+
+(define (mark-defun)
+  (let ((bounds (defun-bounds-at-point)))
+    (if bounds
+        (begin
+          (%set-buffer-mark! (current-buffer) (vector-ref bounds 0))
+          (set! *mark-active* #t)
+          (goto-char (vector-ref bounds 1))
+          (message "Mark set"))
+        (message "No defun at point"))))
+
+(define (check-parens)
+  (let ((result (%check-parens (current-buffer))))
+    (if (vector-ref result 0)
+        (message "Parens balance")
+        (let ((position (vector-ref result 1)))
+          (goto-char position)
+          (error-message
+           (string-append "Unbalanced paren at line "
+                          (number->string (line-number-at-pos position))))))))
+
+(define (paren-character? position)
+  (let ((character (buffer-char-at position)))
+    (or (string=? character "(")
+        (string=? character ")")
+        (string=? character "[")
+        (string=? character "]"))))
+
+(define (match-paren)
+  (let ((match
+         (let loop ((position (point)))
+           (cond
+             ((>= position (point-max)) -1)
+             ((paren-character? position)
+              (let ((state (syntax-state-at position)))
+                (if (or (vector-ref state 2) (vector-ref state 3))
+                    (loop (+ position 1))
+                    (%matching-paren (current-buffer) position))))
+             (else (loop (+ position 1)))))))
+    (if (< match 0)
+        (message "No matching paren")
+        (goto-char match))))
+
+;; --- comments ------------------------------------------------------------
+
+(define (line-blank? line)
+  (let* ((bounds (line-bounds line))
+         (end (car (cdr bounds))))
+    (>= (line-indent-end line) end)))
+
+(define (line-has-comment? line)
+  (let* ((start (line-indent-end line))
+         (bounds (line-bounds line))
+         (end (car (cdr bounds)))
+         (prefix (comment-start)))
+    (and (< start end)
+         (<= (+ start (string-length prefix)) end)
+         (string=? prefix
+                   (buffer-substring start (+ start (string-length prefix)))))))
+
+(define (comment-line-range)
+  (let ((bounds (region)))
+    (if bounds
+        (list (char-line (car bounds))
+              (char-line (car (cdr bounds))))
+        (let ((line (current-line-index)))
+          (list line line)))))
+
+(define (lines-all-commented? first last)
+  (let loop ((line first) (seen #f))
+    (cond
+      ((> line last) seen)
+      ((line-blank? line) (loop (+ line 1) seen))
+      ((line-has-comment? line) (loop (+ line 1) #t))
+      (else #f))))
+
+(define (comment-line! line)
+  (if (line-blank? line)
+      #f
+      (begin
+        (goto-char (line-indent-end line))
+        (insert (string-append (comment-start) " "))
+        #t)))
+
+(define (uncomment-line! line)
+  (if (or (line-blank? line) (not (line-has-comment? line)))
+      #f
+      (let ((position (line-indent-end line))
+            (length (string-length (comment-start))))
+        (delete-region position (+ position length))
+        (if (string=? (buffer-char-at position) " ")
+            (delete-region position (+ position 1))
+            #f))))
+
+(define (comment-dwim)
+  (let* ((range (comment-line-range))
+         (first (car range))
+         (last (car (cdr range)))
+         (commented (lines-all-commented? first last)))
+    (let loop ((line first))
+      (if (<= line last)
+          (begin
+            (if commented
+                (uncomment-line! line)
+                (comment-line! line))
+            (loop (+ line 1)))
+          #f))
+    (message (if commented "Uncommented" "Commented"))))
+
+;; --- evaluation ----------------------------------------------------------
+
+(define (scm-eval-text text position)
+  (with-handler
+    (lambda (error)
+      (error-message
+       (string-append "Eval error at line "
+                      (number->string (line-number-at-pos position))
+                      ": "
+                      (value->string error))))
+    (let ((value (eval (read (open-input-string text)))))
+      (message (string-append "=> " (value->string value)))
+      value)))
+
+(define (eval-defun)
+  (let ((bounds (defun-bounds-at-point)))
+    (if bounds
+        (let ((start (vector-ref bounds 0))
+              (end (vector-ref bounds 1)))
+          (scm-eval-text (buffer-substring start end) start))
+        (message "No defun at point"))))
+
+(define (eval-region)
+  (let ((bounds (region)))
+    (if (not bounds)
+        (message "No region")
+        (let ((start (car bounds))
+              (end (car (cdr bounds))))
+          (let loop ((position start) (count 0))
+            (let ((next (%scan-sexps (current-buffer) position 1)))
+              (if (or (< next 0) (> next end))
+                  (message (string-append "Evaluated "
+                                          (number->string count)
+                                          " form(s)"))
+                  (begin
+                    (scm-eval-text (buffer-substring position next) position)
+                    (loop next (+ count 1))))))))))
+
+(define (eval-buffer)
+  (let loop ((position 0) (count 0))
+    (let ((next (%scan-sexps (current-buffer) position 1)))
+      (if (< next 0)
+          (message (string-append "Evaluated "
+                                  (number->string count)
+                                  " form(s)"))
+          (begin
+            (scm-eval-text (buffer-substring position next) position)
+            (loop next (+ count 1)))))))
+
+(define (load-current-file)
+  (let ((file (buffer-file-name (current-buffer))))
+    (if file
+        (load-scheme-file file)
+        (message "Buffer is not visiting a file"))))
+
+;; --- mode map ------------------------------------------------------------
+
+(define scm-mode-map (make-keymap))
+
+(define-key scm-mode-map (kbd "C-j") 'newline-and-indent)
+(define-key scm-mode-map (kbd "M-;") 'comment-dwim)
+
+(define-key scm-mode-map (kbd "C-M-f") 'forward-sexp)
+(define-key scm-mode-map (kbd "C-M-b") 'backward-sexp)
+(define-key scm-mode-map (kbd "C-M-k") 'kill-sexp)
+(define-key scm-mode-map (kbd "C-M-a") 'beginning-of-defun)
+(define-key scm-mode-map (kbd "C-M-e") 'end-of-defun)
+(define-key scm-mode-map (kbd "C-M-h") 'mark-defun)
+(define-key scm-mode-map (kbd "C-M-SPC") 'mark-sexp)
+(define-key scm-mode-map (kbd "C-M-x") 'eval-defun)
+
+(define-key scm-mode-map (kbd "C-c C-e") 'eval-defun)
+(define-key scm-mode-map (kbd "C-c C-r") 'eval-region)
+(define-key scm-mode-map (kbd "C-c C-b") 'eval-buffer)
+(define-key scm-mode-map (kbd "C-c C-l") 'load-current-file)
+(define-key scm-mode-map (kbd "C-c C-k") 'check-parens)
+(define-key scm-mode-map (kbd "C-c C-p") 'match-paren)
+(define-key scm-mode-map (kbd "C-c C-i") 'indent-region)
+
+;; --- registration and mode hook -----------------------------------------
+
+(register-command! 'forward-sexp "Move over the next sexp." forward-sexp)
+(register-command! 'backward-sexp "Move over the previous sexp." backward-sexp)
+(register-command! 'mark-sexp "Set mark after the next sexp." mark-sexp)
+(register-command! 'kill-sexp "Kill the next sexp." kill-sexp)
+(register-command! 'beginning-of-defun "Move to the start of the defun." beginning-of-defun)
+(register-command! 'end-of-defun "Move to the end of the defun." end-of-defun)
+(register-command! 'mark-defun "Mark the current defun." mark-defun)
+(register-command! 'comment-dwim "Comment or uncomment the line/region." comment-dwim)
+(register-command! 'eval-defun "Evaluate the defun at point." eval-defun)
+(register-command! 'eval-region "Evaluate the active region." eval-region)
+(register-command! 'eval-buffer "Evaluate the whole buffer." eval-buffer)
+(register-command! 'load-current-file "Load the file visited by this buffer." load-current-file)
+(register-command! 'check-parens "Report unbalanced delimiters." check-parens)
+(register-command! 'match-paren "Jump to the matching delimiter." match-paren)
+(register-command! 'indent-region "Indent every line in the region." indent-region)
+
+(define (scm-mode-setup)
+  (use-local-map scm-mode-map)
+  (setq-local indent-line-function scm-indent-line)
+  (electric-pair-mode 1)
+  (electric-indent-mode 1))
+
+(add-hook 'scm-mode-hook scm-mode-setup)

@@ -1,27 +1,41 @@
-;;; modes.scm --- major modes as buffer-local state.
+;;; modes.scm --- major/minor modes, buffer-local policy and shared editing
+;;; helpers.
 
 (define-buffer-local major-mode 'fundamental-mode)
 (define-buffer-local mode-name "Fundamental")
-(define-buffer-local comment-start "# ")
+(define-buffer-local comment-start "#")
+(define-buffer-local indent-line-function #f)
 
 (define (set-major-mode! symbol name)
   (set-buffer-local! 'major-mode symbol)
   (set-buffer-local! 'mode-name name)
-  (%set-mode-name! (current-buffer) name)
-  (run-hooks 'after-change-major-mode-hook))
+  ;; A new major mode starts from the global map and the generic editing
+  ;; policy; the mode body installs its own local map and indent function.
+  (set-buffer-local! '*local-keymap* #f)
+  (set-buffer-local! 'indent-line-function #f)
+  (set-buffer-local! 'comment-start "#")
+  (%set-mode-name! (current-buffer) name))
 
 (define-syntax define-derived-mode
   (syntax-rules ()
     [(_ name label body ...)
      (define (name)
        (set-major-mode! 'name label)
-       body ...)]))
+       body ...
+       (run-hooks 'after-change-major-mode-hook))]))
 
 (define-derived-mode fundamental-mode "Fundamental")
 (define-derived-mode text-mode "Text")
 (define-derived-mode prog-mode "Prog")
-(define-derived-mode scheme-mode "Scheme"
-  (setq-local comment-start "; "))
+
+;; The Scheme mode is named after the `.scm` convention. `scheme-mode` stays
+;; as an alias for older init files and documentation.
+(define-derived-mode scm-mode "Scheme"
+  (setq-local comment-start ";")
+  (run-hooks 'scm-mode-hook))
+
+(define scheme-mode scm-mode)
+(define scm scm-mode)
 
 ;; --- minor modes ---------------------------------------------------------
 
@@ -31,38 +45,121 @@
   (let ((entry (assq symbol (*minor-modes*))))
     (if entry (cdr entry) #f)))
 
+(define (set-minor-mode! symbol enabled)
+  (set-buffer-local! '*minor-modes*
+                     (cons (cons symbol (if enabled #t #f))
+                           (alist-remove symbol (*minor-modes*))))
+  (if enabled #t #f))
+
 (define (toggle-minor-mode! symbol)
-  (let ((enabled (not (minor-mode-enabled? symbol))))
-    (set-buffer-local! '*minor-modes*
-                       (cons (cons symbol enabled)
-                             (alist-remove symbol (*minor-modes*))))
-    enabled))
+  (set-minor-mode! symbol (not (minor-mode-enabled? symbol))))
 
 (define-syntax define-minor-mode
   (syntax-rules ()
     [(_ name label)
      (begin
-       (define (name)
-         (let ((enabled (toggle-minor-mode! 'name)))
+       (define (name . args)
+         (let ((enabled (if (null? args)
+                            (not (minor-mode-enabled? 'name))
+                            (car args))))
+           (set-minor-mode! 'name enabled)
            (message (string-append label (if enabled " enabled" " disabled")))
            (run-hooks 'minor-mode-hook)
            enabled))
-       (register-command! 'name (string-append "Toggle " label ".") name))]))
+       (register-command! 'name (string-append "Toggle " label ".")))]))
+
+;; --- electric editing ----------------------------------------------------
+
+(define (pair-close character)
+  (cond
+    ((string=? character "(") ")")
+    ((string=? character "[") "]")
+    ((string=? character "\"") "\"")
+    (else #f)))
+
+(define (pair-allowed-at-point?)
+  (let ((next (buffer-char-at (point))))
+    (or (string=? next "")
+        (string-whitespace? next)
+        (string=? next ")")
+        (string=? next "]")
+        (string=? next ";")
+        (string=? next "\""))))
+
+(define (electric-pair-insert-char character)
+  (let* ((state (%parse-partial-sexp (current-buffer) (point)))
+         (in-string (vector-ref state 2))
+         (in-comment (vector-ref state 3))
+         (close (pair-close character)))
+    (cond
+      ;; Inside a comment or string everything is literal. A quote inside a
+      ;; string closes it instead of starting a new pair.
+      ((or in-comment (and in-string (not (string=? character "\""))))
+       (insert character))
+      ((and (string=? character "\"") in-string)
+       (insert character))
+      ((and close (pair-allowed-at-point?))
+       (insert character)
+       (let ((after-open (point)))
+         (insert close)
+         (goto-char after-open)))
+      (else
+       (insert character)))
+    #t))
+
+(define (electric-pair-close-skip? character)
+  (and (or (string=? character ")") (string=? character "]"))
+       (let ((state (%parse-partial-sexp (current-buffer) (point))))
+         (and (not (vector-ref state 2))
+              (not (vector-ref state 3))
+              (string=? (buffer-char-at (point)) character)))))
+
+(define (electric-pair-delete-backward)
+  (and (> (point) 0)
+       (< (point) (point-max))
+       (let ((state (%parse-partial-sexp (current-buffer) (point))))
+         (and (not (vector-ref state 2))
+              (not (vector-ref state 3))
+              (let* ((before (buffer-char-at (- (point) 1)))
+                     (after (buffer-char-at (point)))
+                     (close (pair-close before)))
+                (if (and close (string=? after close))
+                    (begin
+                      (delete-region (- (point) 1) (+ (point) 1))
+                      #t)
+                    #f))))))
+
+(define-minor-mode electric-pair-mode "Electric pairs")
+(define-minor-mode electric-indent-mode "Electric indent")
+
+;; --- automatic major mode ------------------------------------------------
 
 (define (auto-mode-for path)
   (cond
-    ((string-suffix? ".scm" path) scheme-mode)
-    ((string-suffix? ".ss" path) scheme-mode)
-    ((string-suffix? ".sld" path) scheme-mode)
+    ((string-suffix? ".scm" path) scm-mode)
+    ((string-suffix? ".ss" path) scm-mode)
+    ((string-suffix? ".sld" path) scm-mode)
+    ((string-suffix? ".sls" path) scm-mode)
     ((string-suffix? ".md" path) text-mode)
     ((string-suffix? ".txt" path) text-mode)
     ((string-suffix? ".rs" path) prog-mode)
     ((string-suffix? ".py" path) prog-mode)
     (else fundamental-mode)))
 
-(define (set-auto-mode)
-  (let ((path (buffer-file-name (current-buffer))))
-    ((auto-mode-for (if path path "")))))
+(define (auto-mode-path)
+  (let ((file (buffer-file-name (current-buffer))))
+    (if file file (buffer-name (current-buffer)))))
 
-;; v1 has no highlighting; scheme-mode only sets buffer-local policy.
+(define (set-auto-mode)
+  ((auto-mode-for (auto-mode-path))))
+
+;; A newly created buffer has no visited file; use its name for the initial
+;; mode guess (a buffer literally named `foo.scm` should be editable as
+;; Scheme). Existing buffers keep whatever mode they already have.
+(define (maybe-set-auto-mode-for-name)
+  (if (eq? (major-mode) 'fundamental-mode)
+      (set-auto-mode)
+      #f))
+
+;; v1 has no highlighting; scm-mode only sets buffer-local policy.
 (define (font-lock-mode . ignored) #t)

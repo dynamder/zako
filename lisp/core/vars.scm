@@ -37,13 +37,18 @@
 (define (clear-buffer-locals! buffer)
   (set! *buffer-locals* (alist-remove buffer *buffer-locals*)))
 
-(define (register-command! symbol doc function)
-  (set! *commands* (cons (list symbol doc function) *commands*))
+(define (register-command! symbol doc . ignored)
+  ;; Keymaps and M-x store symbols, and the function is resolved at call time.
+  ;; That makes redefining a command through `eval`/`load` take effect without
+  ;; rebuilding the command table. The old function argument is accepted and
+  ;; ignored for compatibility with the first prototype.
+  (set! *commands* (cons (list symbol doc) (alist-remove symbol *commands*)))
   symbol)
 
 (define (command-lookup symbol)
-  (let ((entry (assq symbol *commands*)))
-    (if entry (car (cddr entry)) #f)))
+  (if (assq symbol *commands*)
+      (with-handler (lambda (error) #f) (eval symbol))
+      #f))
 
 (define (command-doc symbol)
   (let ((entry (assq symbol *commands*)))

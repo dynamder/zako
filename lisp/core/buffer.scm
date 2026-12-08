@@ -15,7 +15,7 @@
   (let ((id (%buffer-find name)))
     (if (= id 0) #f id)))
 (define (get-buffer-create name) (%buffer-create name))
-(define (kill-buffer buffer)
+(define (kill-buffer-object buffer)
   (clear-buffer-locals! buffer)
   (%buffer-kill buffer))
 (define (buffer-text buffer) (%buffer-text buffer))
@@ -25,6 +25,10 @@
 (define (point-min) 0)
 (define (point-max) (buffer-size (current-buffer)))
 (define (buffer-substring start end) (%buffer-substring (%current-buffer) start end))
+(define (buffer-char-at position)
+  (if (or (< position 0) (>= position (point-max)))
+      ""
+      (buffer-substring position (+ position 1))))
 (define (buffer-line line) (%buffer-line-text (%current-buffer) line))
 (define (line-bounds line)
   (let ((v (%buffer-line-bounds (%current-buffer) line)))
@@ -49,7 +53,8 @@
 ;; Character classes used by word movement are done natively; these helpers
 ;; are for commands that need the current line.
 (define (current-line-number) (line-number-at-pos (point)))
+(define (current-line-index) (char-line (point)))
 (define (beginning-of-line-position)
-  (car (line-bounds (current-line-number))))
+  (car (line-bounds (current-line-index))))
 (define (end-of-line-position)
-  (car (cdr (line-bounds (current-line-number)))))
+  (car (cdr (line-bounds (current-line-index)))))

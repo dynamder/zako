@@ -475,6 +475,16 @@ mod tests {
     }
 
     #[test]
+    fn backward_movement_crosses_line_boundary() {
+        let mut buffer = Buffer::from_text("t", "ab\ncd");
+        buffer.set_point(3);
+        assert_eq!(buffer.move_graphemes(-1), 2);
+        buffer.set_point(3);
+        buffer.delete_backward().unwrap();
+        assert_eq!(buffer.text(), "abcd");
+    }
+
+    #[test]
     fn undo_merges_typing_and_restores_point() {
         let mut buffer = Buffer::new("t");
         for (index, ch) in "abc".chars().enumerate() {

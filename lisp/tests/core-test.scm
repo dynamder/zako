@@ -41,7 +41,7 @@
   (goto-char 2)
   (delete-backward-char)
   (check "combining cluster deleted" "x" (buffer-text buffer))
-  (kill-buffer buffer))
+  (kill-buffer-object buffer))
 
 ;; --- undo / redo ----------------------------------------------------------
 
@@ -56,7 +56,7 @@
   (check "undo first group" "" (buffer-text buffer))
   (redo)
   (check "redo first group" "abc" (buffer-text buffer))
-  (kill-buffer buffer))
+  (kill-buffer-object buffer))
 
 ;; --- buffer-local variables ----------------------------------------------
 
@@ -85,7 +85,7 @@
         #t
         (error (string-append "unbound key command "
                               (car entry) " -> " (value->string (cdr entry))))))
-  *global-keymap*)
+  (keymap-entries global-map))
 (check-true "prefix detection" (key-prefix? "C-x"))
 (check "kbd parse" '("C-x" "C-f") (kbd "C-x C-f"))
 
@@ -98,7 +98,7 @@
   (check "command moves point" 0 (point))
   (run-command 'move-end-of-line)
   (check "command end of line" 4 (point))
-  (kill-buffer buffer))
+  (kill-buffer-object buffer))
 
 ;; --- windows -------------------------------------------------------------
 
@@ -122,11 +122,11 @@
     (save-current-buffer)
     (let ((text (buffer-text buffer)))
       (check "file content written" "first line\n" text))
-    (kill-buffer buffer))
+    (kill-buffer-object buffer))
   (let ((buffer (visit-file path)))
     (set-buffer buffer)
     (check "file reopened" "first line\n" (buffer-text buffer))
-    (kill-buffer buffer)))
+    (kill-buffer-object buffer)))
 
 ;; --- eval-last-sexp ------------------------------------------------------
 
@@ -158,7 +158,7 @@
     (save-buffer-to-file path)
     (load path)
     (check "reload updates value" 2 (eval 'hot-value))
-    (kill-buffer buffer)))
+    (kill-buffer-object buffer)))
 
 ;; --- with-handler --------------------------------------------------------
 

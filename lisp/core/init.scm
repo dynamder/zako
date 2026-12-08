@@ -1,7 +1,7 @@
 ;;; init.scm --- default key bindings and startup state.
 
 (define (install-default-keymap)
-  (set! *global-keymap* '())
+  (keymap-clear! global-map)
   (set! *key-prefix* '())
 
   ;; Movement
@@ -61,7 +61,7 @@
   (install-default-keymap)
   (if (buffer-file-name (current-buffer))
       (set-auto-mode)
-      (set-major-mode! 'fundamental-mode "Fundamental"))
+      (scm-mode))
   (message "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
 
 (zako-init)

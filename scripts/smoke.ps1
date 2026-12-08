@@ -10,6 +10,7 @@ cargo test --workspace --offline
 
 Write-Host "== scheme core tests =="
 target\debug\zako.exe --batch lisp\tests\core-test.scm
+target\debug\zako.exe --batch lisp\tests\scm-test.scm
 
 Write-Host "== key replay smoke =="
 $typing = (& target\debug\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer) -join "`n"

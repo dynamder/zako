@@ -16,6 +16,7 @@ pub mod marker;
 pub mod options;
 pub mod overlay;
 pub mod rect;
+pub mod syntax;
 pub mod undo;
 pub mod window;
 

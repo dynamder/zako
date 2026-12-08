@@ -1,0 +1,6 @@
+C-x b
+text: plain-new-buffer
+C-m
+C-x C-w
+text: target/headless-new-buffer.scm
+C-m

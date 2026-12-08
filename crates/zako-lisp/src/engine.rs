@@ -27,6 +27,7 @@ pub const CORE_FILES: &[(&str, &str)] = &[
         include_str!("../../../lisp/core/minibuffer.scm"),
     ),
     ("commands", include_str!("../../../lisp/core/commands.scm")),
+    ("scm", include_str!("../../../lisp/core/scm.scm")),
     (
         "command-loop",
         include_str!("../../../lisp/core/command-loop.scm"),

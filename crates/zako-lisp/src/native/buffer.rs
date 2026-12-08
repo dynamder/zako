@@ -657,98 +657,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let editor = rt.editor.lock();
                 let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
                 let pos = pos.min(buffer.len());
-                let text = buffer.rope.slice(0..pos).to_string();
-                match sexp_before(&text) {
-                    Some((start, sexp)) => Ok(vector(vec![b(true), s(sexp), n(start)])),
+                let text = buffer.rope.to_string();
+                match zako_core::syntax::sexp_before(&text, pos) {
+                    Some((start, end)) => Ok(vector(vec![
+                        b(true),
+                        s(buffer.rope.slice(start..end).to_string()),
+                        n(start),
+                    ])),
                     None => Ok(vector(vec![b(false)])),
                 }
             },
         );
-    }
-}
-
-/// Find the sexp that ends at the end of `text` (the buffer text before
-/// point). Handles strings and `;` comments; good enough for eval-last-sexp.
-fn sexp_before(text: &str) -> Option<(usize, String)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut end = chars.len();
-    while end > 0 && chars[end - 1].is_whitespace() {
-        end -= 1;
-    }
-    if end == 0 {
-        return None;
-    }
-    let last = chars[end - 1];
-
-    if last == ')' || last == ']' {
-        let mut depth = 0i32;
-        let mut index = end;
-        let mut in_string = false;
-        let mut escaped = false;
-        let mut comment = false;
-        while index > 0 {
-            index -= 1;
-            let ch = chars[index];
-            if comment {
-                if ch == '\n' {
-                    comment = false;
-                }
-                continue;
-            }
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if ch == '\\' {
-                    escaped = true;
-                } else if ch == '"' {
-                    in_string = false;
-                }
-                continue;
-            }
-            match ch {
-                '"' => in_string = true,
-                ';' => comment = true,
-                ')' | ']' => depth += 1,
-                '(' | '[' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some((index, chars[index..end].iter().collect()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        return None;
-    }
-
-    if last == '"' {
-        let mut index = end - 1;
-        let mut escaped = false;
-        while index > 0 {
-            index -= 1;
-            let ch = chars[index];
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                return Some((index, chars[index..end].iter().collect()));
-            }
-        }
-        return None;
-    }
-
-    let mut start = end;
-    while start > 0 {
-        let ch = chars[start - 1];
-        if ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | ';' | '"') {
-            break;
-        }
-        start -= 1;
-    }
-    if start == end {
-        None
-    } else {
-        Some((start, chars[start..end].iter().collect()))
     }
 }

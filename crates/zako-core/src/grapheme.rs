@@ -28,6 +28,14 @@ pub fn prev_boundary(rope: &Rope, pos: usize) -> usize {
     if pos == 0 {
         return 0;
     }
+    let line_start = rope.line_to_char(rope.char_to_line(pos));
+    if pos == line_start {
+        // The cluster immediately before a line start is the newline that
+        // ends the previous line. Return its position: this is the previous
+        // line's end (column after the last character), and Backspace at BOL
+        // should join the two lines.
+        return pos - 1;
+    }
     let start = window_start(rope, pos);
     if start == pos {
         return pos;
@@ -137,6 +145,16 @@ mod tests {
         let r = rope(text);
         assert_eq!(next_boundary(&r, 0), 2);
         assert_eq!(prev_boundary(&r, 2), 0);
+        assert_eq!(next_boundary(&r, 2), 3);
+    }
+
+    #[test]
+    fn boundaries_cross_lines() {
+        let r = rope("ab\ncd");
+        // At the start of the second line, the previous cluster is the
+        // preceding newline; this is the end of the first line.
+        assert_eq!(prev_boundary(&r, 3), 2);
+        // At the end of the first line, forward movement crosses the newline.
         assert_eq!(next_boundary(&r, 2), 3);
     }
 

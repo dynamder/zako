@@ -2,6 +2,7 @@
 
 本文是 Steel spike 和 TUI spike 之后的收敛版。两份实测记录见
 [`steel-spike.md`](steel-spike.md) 和 [`tui-spike.md`](tui-spike.md)。
+scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
 
 ## 0. 决策摘要
 
@@ -20,6 +21,25 @@
 | IME | TUI 只收 commit，preedit 归终端；WT 为参考终端 |
 | 宽度 | `unicode-width` 默认；ZWJ/ambiguous 后续加配置 |
 | v1 不做 | GUI、soft wrap、variable-pitch、tree-sitter、LSP、包管理器、多 frame、indirect buffer、text properties |
+
+## 0.1 设计原则：借 Emacs 概念，不照搬行为
+
+zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为了让用户和
+实现有共同语言；**不以兼容 Elisp 或逐条复刻 Emacs 行为为目标**。
+
+- Emacs 是参考实现，不是规范。遇到“Emacs 这样做，但它对 zako 用户不直觉、或者
+  妨碍 dogfooding”的情况，优先选择直觉、可解释、可测试的行为。
+- 偏离要显式记录理由，不要留下“看起来像 bug 的兼容行为”。新增偏离时同时更新
+  本文的偏离表和对应模式文档（例如 [`scheme-mode.md`](scheme-mode.md)）。
+- 判断标准：对在 zako 内迭代 zako 更直接、少惊喜、能在 headless 测试里固定下来。
+- 反过来，无理由的“为不同而不同”也不做；能直接借用的交互、词汇和默认值就借用。
+
+当前已记录的偏离：
+
+| 行为 | Emacs | zako | 理由 |
+|---|---|---|---|
+| auto-mode | 只看 visited file；新建 buffer 默认 fundamental | 新建 buffer 时按名字推断；`write-file` 把 fundamental 存成 `.scm` 后补推断 | 新开 `foo.scm` 的目的通常就是写 Scheme，不应先手动 `M-x scm-mode` |
+| 模式命名 | `scheme-mode` | `scm-mode`，保留 `scheme-mode` / `scm` 别名 | 与 `.scm` 后缀一致，少一层“scheme 还是 scm”的换算 |
 
 ## 1. 分层
 
@@ -339,7 +359,7 @@ lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm buffer.scm
                  window.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm search.scm help.scm
-  modes/         prog-mode.scm scheme-mode.scm text-mode.scm
+  modes/         prog-mode.scm scm.scm text-mode.scm
 ```
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
@@ -369,8 +389,8 @@ lisp/
 ### M3：窗口与模式（1–2 周）
 
 - split window、minibuffer、mode-line、major/minor mode、buffer-local、hooks。
-- 基础 `scheme-mode`（高亮/缩进）。
-- 验收：能编辑自己的 `init.scm` 并 dogfood。
+- 基础 `scm-mode`：缩进/对齐、electric pair、注释、sexp/defun 导航、求值。
+- 验收：能编辑自己的 `init.scm` 并 dogfood；高亮留到 tree-sitter 轮。
 
 ### M4：搜索与编辑体验（约 1 周）
 

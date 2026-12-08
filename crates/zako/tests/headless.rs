@@ -30,6 +30,80 @@ fn scheme_core_tests_pass() {
 }
 
 #[test]
+fn scm_mode_tests_pass() {
+    let output = zako()
+        .args(["--batch", "lisp/tests/scm-test.scm"])
+        .output()
+        .expect("run zako --batch scm-test");
+    assert!(
+        output.status.success(),
+        "scm tests failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn new_scm_buffer_uses_scm_mode() {
+    let output = zako()
+        .args(["--keys", "lisp/tests/keys/new-buffer.zkeys", "--dump-frame"])
+        .output()
+        .expect("run new-buffer keys");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("new-file.scm"), "frame: {text}");
+    assert!(text.contains("Scheme"), "frame: {text}");
+}
+
+#[test]
+fn write_file_to_scm_sets_scm_mode() {
+    let path = root().join("target/headless-new-buffer.scm");
+    let _ = std::fs::remove_file(&path);
+
+    let output = zako()
+        .args(["--keys", "lisp/tests/keys/write-scm.zkeys", "--dump-frame"])
+        .output()
+        .expect("run write-scm keys");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("headless-new-buffer.scm"), "frame: {text}");
+    assert!(text.contains("Scheme"), "frame: {text}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn scm_indent_key_script() {
+    let output = zako()
+        .args([
+            "--keys",
+            "lisp/tests/keys/scm-indent.zkeys",
+            "--dump-buffer",
+            "lisp/tests/scm/indent-input.scm",
+        ])
+        .output()
+        .expect("run scm indent keys");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        text.trim_end_matches('\n'),
+        "(define (foo x)\n  (+ x 1))",
+        "scm indent output: {text:?}"
+    );
+}
+
+#[test]
 fn typing_and_undo_key_scripts() {
     let typing = zako()
         .args(["--keys", "lisp/tests/keys/typing.zkeys", "--dump-buffer"])

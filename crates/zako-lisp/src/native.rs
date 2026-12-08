@@ -5,6 +5,7 @@ pub mod buffer;
 pub mod display;
 pub mod events;
 pub mod files;
+pub mod syntax;
 pub mod system;
 pub mod window;
 
@@ -23,6 +24,10 @@ pub(crate) fn s(value: impl Into<String>) -> SteelVal {
 
 pub(crate) fn n(value: usize) -> SteelVal {
     SteelVal::IntV(value as isize)
+}
+
+pub(crate) fn i(value: isize) -> SteelVal {
+    SteelVal::IntV(value)
 }
 
 pub(crate) fn b(value: bool) -> SteelVal {
@@ -48,6 +53,7 @@ pub(crate) fn io_err(error: std::io::Error) -> SteelErr {
 
 pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     buffer::register(engine, runtime.clone());
+    syntax::register(engine, runtime.clone());
     window::register(engine, runtime.clone());
     display::register(engine, runtime.clone());
     events::register(engine, runtime.clone());

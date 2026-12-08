@@ -28,11 +28,14 @@
     (message (string-append "Wrote " path))
     written))
 
-(define (insert-file path)
+(define (insert-file-contents path)
   (let ((count (%buffer-insert-file! (current-buffer) (expand-file-name path))))
     (message (string-append "Inserted " path))
     count))
 
-(define (load-file path)
-  (load (expand-file-name path))
-  (message (string-append "Loaded " path)))
+(define (load-scheme-file path)
+  (with-handler
+    (lambda (error)
+      (error-message (string-append "Load error: " (value->string error))))
+    (load (expand-file-name path))
+    (message (string-append "Loaded " path))))

@@ -3,6 +3,10 @@
 对应设计：[`design.md`](design.md)。这里是“实际怎么落地的、和设计差在哪、怎么验”。
 实现日期：2026-12-08。
 
+行为取舍以 [`design.md`](design.md) 0.1 为准：借 Emacs 概念，不照搬其语义；
+遇到不直觉的 Emacs 行为，按 zako 的使用场景调整并记录偏离，而不是以“兼容 Emacs”
+为由保留。
+
 ## 1. 范围与状态
 
 | 里程碑 | 状态 | 说明 |
@@ -10,12 +14,13 @@
 | M0 双线程骨架 | 完成 | UI 主线程 + owner 线程 + 通道 + `FrameDisplay` + 正常退出/C-g/panic cleanup |
 | M1 Buffer / 编辑 | 完成 | ropey、grapheme 编辑、undo、marker/overlay、UTF-8/16/GBK、CRLF/BOM |
 | M2 Scheme 核心 | 完成 | command-loop、keymap alias、`*scratch*`、eval-last-sexp、load-file、`*messages*` |
-| M3 窗口与模式 | 骨架 | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks |
+| M3 窗口与模式 | 骨架+ | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
 | M4 搜索/编辑体验 | 未做 | isearch、完整 kill ring、register 等留到下一轮 |
 | M5 TUI polish | 部分 | paste/focus/resize 事件已接通；鼠标捕获暂不开启（保留终端选择）；颜色按终端默认；无 emoji 宽度策略 |
 
 不做：GUI、soft wrap、tree-sitter/font-lock、LSP、包管理器、多 frame、indirect buffer。
-按用户决定，**scheme-mode 高亮本轮不做**，后续直接上 tree-sitter。
+按用户决定，**语法高亮本轮不做**，后续直接上 tree-sitter；scm-mode 的编辑语义
+（缩进、配对、注释、sexp 导航、求值）已完成，细节见 [`scheme-mode.md`](scheme-mode.md)。
 
 ## 2. 线程与渲染
 
@@ -61,11 +66,12 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 ## 5. Scheme 用户态
 
 `lisp/core` 按依赖顺序加载：`util → vars → messages → hooks → keymap → buffer →
-window → undo → files → modes → minibuffer → commands → command-loop → init`。
+window → undo → files → modes → minibuffer → commands → scm → command-loop → init`。
 
-- 命令表：alist `(symbol doc fn)`；`define-command` 宏（本轮 core 自己改用
-  `register-command!`，避免和 helper 重名递归）。
-- keymap：全局 alist，key 是 canonical chord 串（`"C-x C-s"`）；prefix 查询用字符串前缀。
+- 命令表存 `(symbol doc)`，调用时 `(eval symbol)` 解析；`define-command` 宏
+  （本轮 core 自己改用 `register-command!`，避免和 helper 重名递归）。
+- keymap：可变 vector `#(keymap ALIST)`；global + buffer-local，key 是 canonical
+  chord 串（`"C-x C-s"`）；prefix 查询 local/global 取并集。
 - `kbd` 走 Rust `%kbd`（`zako_core::key::parse_kbd`），TUI 与 `kbd` 共用同一套
   canonical alias：`Tab→C-i`、`Enter→C-m`、`Esc→C-[`、`C-Space→C-@`。
 - minibuffer：普通 Scheme 循环，内部调 `%next-event`/`%redisplay`；支持 C-g、Backspace、
@@ -118,12 +124,17 @@ window → undo → files → modes → minibuffer → commands → command-loop
 7. **`C-x C-c` 只保存有文件的 buffer**；未命名 buffer 会被直接放弃，后续应逐 buffer 询问。
 8. **owner panic 时**：`QuitOnDrop` 会通知 UI 退终端；但如果 panic 发生在 native 持锁
    期间，`parking_lot::Mutex` 不会 poison，后续无人再访问，安全。
+9. **Steel 跨编译单元重定义**：`load` 新单元不会更新旧单元已编译的调用点。命令表
+   存 symbol + 调用时 `eval` 让命令级重定义生效；改 helper/macro 需重启进程。
+   详见 [`scheme-mode.md`](scheme-mode.md) 第 1 节。
 
 ## 9. 验证命令
 
 ```powershell
 cargo test --workspace --offline
 target\debug\zako.exe --batch lisp\tests\core-test.scm
+target\debug\zako.exe --batch lisp\tests\scm-test.scm
+target\debug\zako.exe --keys lisp\tests\keys\scm-indent.zkeys --dump-buffer lisp\tests\scm\indent-input.scm
 target\debug\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
 target\debug\zako.exe --keys lisp\tests\keys\split.zkeys --dump-frame
 .\scripts\smoke.ps1
