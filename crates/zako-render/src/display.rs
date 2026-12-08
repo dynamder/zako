@@ -96,8 +96,8 @@ pub struct WindowDisplay {
 }
 
 /// One visible line, already tab-expanded and clipped to the window width.
-/// `faces` are char offsets into `text`; v1 leaves it empty until font-lock
-/// arrives, but the contract is stable.
+/// `faces` index `text` by bytes and display cells; any cell without a run
+/// keeps the base face.
 #[derive(Clone, Debug)]
 pub struct LineDisplay {
     pub row: u16,
@@ -107,10 +107,10 @@ pub struct LineDisplay {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaceRun {
-    /// Start offset in chars.
-    pub start: usize,
-    /// Length in chars.
-    pub len: usize,
+    /// Byte range in the rendered text.
+    pub bytes: std::ops::Range<usize>,
+    /// Display-cell range in the rendered text, starting at 0.
+    pub cells: std::ops::Range<usize>,
     pub face: FaceId,
 }
 

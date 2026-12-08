@@ -260,14 +260,17 @@ impl FaceTable {
 `build_lines` 对每一行取 `buffer.overlays.overlapping(line_start, line_end)`，交给
 `render_line`：
 
-1. 逐 grapheme 输出显示文本，同时记录 `(buffer 起点, buffer 终点, 显示起点, 显示长度)`；
+1. 逐 grapheme 输出显示文本，同时记录 `(buffer char 范围, 输出字节范围, 显示 cell 范围)`；
    tab 展开、横向滚动裁剪都在这一步发生。
-2. 按 `OverlaySet::overlapping` 的优先级顺序把 overlay 画进逐字符槽位（后写覆盖先写）。
-3. 相邻同 face 的槽位合并成 `FaceRun`。
+2. 按 syntax → diagnostic → overlay 的顺序把每条 range 画进 cell 槽位（后写覆盖先写，
+   二分定位第一条可能相交的 grapheme）。
+3. 相邻同 face 的 cell 合并成 `FaceRun`，同时带上字节范围。
 
-必须走这张逐 grapheme 映射表：overlay 的坐标是 buffer char，`FaceRun` 的坐标是
-渲染后字符串的 char，两者在 tab 和宽字符处会错开。测试 `overlays_become_face_runs`
-专门覆盖 tab 展开的情况（`a\tbc`，overlay 落在 `bc` 上 → run 从显示列 8 开始）。
+必须走这张逐 grapheme 映射表：overlay 的坐标是 buffer char，`FaceRun` 的坐标是渲染后的
+display cell + 字节范围，两者在 tab 和宽字符处会错开。`FaceRun` 不做第二次 char→cell
+换算：paint 直接按字节切片、按 cell 定位。测试 `overlays_become_face_runs` 覆盖 tab 展开
+（`a\tbc`，overlay 落在 `bc` 上 → run 从显示列 8 开始），`wide_glyphs_map_to_their_cells`
+覆盖 CJK。
 
 ### 5.3 合成顺序（L1/L3 接入时生效）
 

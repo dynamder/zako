@@ -217,7 +217,7 @@ pub struct WindowDisplay {
 pub struct LineDisplay {
     pub row: u16,
     pub chars: Range<usize>,   // 已裁到可见范围
-    pub faces: Vec<FaceRun>,    // 按 start 排序、不重叠
+    pub faces: Vec<FaceRun>,    // 按 cells 排序、不重叠；bytes 用于切片
 }
 ```
 

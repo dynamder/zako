@@ -3,7 +3,7 @@
 //! Windows are composed into screen rows by their `x`, so side-by-side splits
 //! and per-window face runs stay addressable by 1-based screen coordinates.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 use zako_core::Editor;
 use zako_core::ids::buffer_from_u64;
 use zako_render::{FaceId, FaceRun, FrameDisplay};
@@ -117,30 +117,15 @@ pub(super) fn face_at(frame: &FrameDisplay, row: usize, col: usize) -> Option<St
             continue;
         }
         let local = target - start;
-        let index = char_at_display_column(&segment.text, local);
         let mut face = segment.base;
-        if let Some(index) = index {
-            for run in &segment.runs {
-                if index >= run.start && index < run.start + run.len {
-                    face = run.face;
-                }
+        for run in &segment.runs {
+            if run.cells.contains(&local) {
+                face = run.face;
             }
         }
         return Some(frame.faces.name(face).unwrap_or("default").to_string());
     }
     Some("default".to_string())
-}
-
-fn char_at_display_column(text: &str, column: usize) -> Option<usize> {
-    let mut width = 0;
-    for (index, ch) in text.chars().enumerate() {
-        let char_width = ch.width().unwrap_or(0);
-        if column < width + char_width {
-            return Some(index);
-        }
-        width += char_width;
-    }
-    None
 }
 
 /// A stable, human-readable snapshot of everything the user can see.
@@ -176,28 +161,26 @@ pub fn snapshot(frame: &FrameDisplay, editor: &Editor) -> String {
         let text = row.trimmed_text();
         out.push_str(&format!("row {} {}\n", index + 1, quote(&text)));
         for segment in &row.segments {
-            let Some(start) = char_at_display_column(&text, segment.x as usize) else {
-                continue;
-            };
-            let chars = segment.text.chars().count();
-            if segment.base != FaceId::DEFAULT && chars > 0 {
+            let start = segment.x as usize;
+            let width = UnicodeWidthStr::width(segment.text.as_str());
+            if segment.base != FaceId::DEFAULT && width > 0 {
                 out.push_str(&format!(
                     "face {} {} {} {}\n",
                     index + 1,
                     start + 1,
-                    chars,
+                    width,
                     face_name(frame, segment.base)
                 ));
             }
             for run in &segment.runs {
-                if run.len == 0 {
+                if run.cells.is_empty() {
                     continue;
                 }
                 out.push_str(&format!(
                     "face {} {} {} {}\n",
                     index + 1,
-                    start + run.start + 1,
-                    run.len,
+                    start + run.cells.start + 1,
+                    run.cells.len(),
                     face_name(frame, run.face)
                 ));
             }

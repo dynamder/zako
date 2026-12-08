@@ -136,10 +136,10 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 
 /// Render one buffer line to display text and collect face runs from overlays.
 ///
-/// Overlay ranges are buffer char indices, while `FaceRun` offsets index the
-/// rendered string (tabs expanded, horizontal scroll applied). Every emitted
-/// grapheme records both ranges so the two coordinate systems cannot drift
-/// apart.
+/// Overlay, diagnostic and highlight ranges are buffer char indices; a
+/// `FaceRun` indexes the rendered line by bytes and display cells (tabs
+/// expanded, horizontal scroll applied). Each rendered grapheme records all
+/// three ranges, so the coordinate systems cannot drift apart.
 struct LineRender<'a> {
     text: &'a str,
     base: usize,
@@ -151,10 +151,12 @@ struct LineRender<'a> {
     tab_width: usize,
 }
 
-#[derive(Clone)]
-struct Span {
+/// One rendered grapheme: its buffer chars, bytes in the output string and
+/// display cells.
+struct Cell {
     buffer: std::ops::Range<usize>,
-    display: std::ops::Range<usize>,
+    bytes: std::ops::Range<usize>,
+    cells: std::ops::Range<usize>,
 }
 
 fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
@@ -173,11 +175,11 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
     }
     let tab_width = tab_width.max(1);
     let mut out = String::new();
+    let mut cells: Vec<Cell> = Vec::new();
     let mut column = 0usize;
     let mut visible = 0usize;
     let mut char_index = base;
-    let mut out_chars = 0usize;
-    let mut spans: Vec<Span> = Vec::new();
+    let mut cell_cursor = 0usize;
 
     for grapheme in text.graphemes(true) {
         let grapheme_chars = grapheme.chars().count();
@@ -201,81 +203,90 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
         if visible + advance > width {
             break;
         }
+        let bytes_start = out.len();
         if grapheme == "\t" {
             out.push_str(&" ".repeat(advance));
-            spans.push(Span {
-                buffer: start_char..char_index,
-                display: out_chars..out_chars + advance,
-            });
-            out_chars += advance;
         } else {
             out.push_str(grapheme);
-            spans.push(Span {
+        }
+        if advance > 0 {
+            let cells_start = cell_cursor;
+            cell_cursor += advance;
+            cells.push(Cell {
                 buffer: start_char..char_index,
-                display: out_chars..out_chars + grapheme_chars,
+                bytes: bytes_start..out.len(),
+                cells: cells_start..cell_cursor,
             });
-            out_chars += grapheme_chars;
         }
         column += advance;
         visible += advance;
     }
 
-    if (highlight.is_empty() && diagnostics.is_empty() && overlays.is_empty()) || out_chars == 0 {
+    if cells.is_empty() || (highlight.is_empty() && diagnostics.is_empty() && overlays.is_empty()) {
         return (out, Vec::new());
     }
 
-    // Paint overlays in ascending priority: later entries overwrite earlier
-    // ones, matching `OverlaySet::overlapping` order.
-    let mut slots: Vec<Option<FaceId>> = vec![None; out_chars];
-    for run in highlight {
-        for span in &spans {
-            if span.buffer.end <= run.start || span.buffer.start >= run.end {
-                continue;
-            }
-            for slot in &mut slots[span.display.clone()] {
-                *slot = Some(run.face);
-            }
-        }
-    }
-    for run in diagnostics {
-        for span in &spans {
-            if span.buffer.end <= run.start || span.buffer.start >= run.end {
-                continue;
-            }
-            for slot in &mut slots[span.display.clone()] {
-                *slot = Some(run.face);
-            }
-        }
-    }
-    for overlay in overlays {
-        for span in &spans {
-            if span.buffer.end <= overlay.start || span.buffer.start >= overlay.end {
-                continue;
-            }
-            for slot in &mut slots[span.display.clone()] {
-                *slot = Some(FaceId(overlay.face));
-            }
-        }
+    let mut faces = vec![None; cell_cursor];
+    let layers = highlight
+        .iter()
+        .map(|run| (run.start..run.end, run.face))
+        .chain(diagnostics.iter().map(|run| (run.start..run.end, run.face)))
+        .chain(
+            overlays
+                .iter()
+                .map(|overlay| (overlay.start..overlay.end, FaceId(overlay.face))),
+        );
+    for (buffer, face) in layers {
+        paint_cells(&mut faces, &cells, buffer, face);
     }
 
+    (out, face_runs(&cells, &faces))
+}
+
+/// Write `face` into the cell slots covered by `buffer`.
+fn paint_cells(
+    faces: &mut [Option<FaceId>],
+    cells: &[Cell],
+    buffer: std::ops::Range<usize>,
+    face: FaceId,
+) {
+    let first = cells.partition_point(|cell| cell.buffer.end <= buffer.start);
+    for cell in &cells[first..] {
+        if cell.buffer.start >= buffer.end {
+            break;
+        }
+        faces[cell.cells.clone()].fill(Some(face));
+    }
+}
+
+/// Collapse the cell face slots into runs: adjacent cells with the same face
+/// merge, cells without a face split the runs.
+fn face_runs(cells: &[Cell], faces: &[Option<FaceId>]) -> Vec<FaceRun> {
     let mut runs: Vec<FaceRun> = Vec::new();
-    let mut index = 0;
-    while index < slots.len() {
-        let Some(face) = slots[index] else {
-            index += 1;
+    let mut current: Option<FaceRun> = None;
+    for cell in cells {
+        let Some(face) = faces[cell.cells.start] else {
+            runs.extend(current.take());
             continue;
         };
-        let start = index;
-        while index < slots.len() && slots[index] == Some(face) {
-            index += 1;
+        let continues = current
+            .as_ref()
+            .is_some_and(|run| run.face == face && run.cells.end == cell.cells.start);
+        if continues {
+            let run = current.as_mut().expect("checked above");
+            run.bytes.end = cell.bytes.end;
+            run.cells.end = cell.cells.end;
+        } else {
+            runs.extend(current.take());
+            current = Some(FaceRun {
+                bytes: cell.bytes.clone(),
+                cells: cell.cells.clone(),
+                face,
+            });
         }
-        runs.push(FaceRun {
-            start,
-            len: index - start,
-            face,
-        });
     }
-    (out, runs)
+    runs.extend(current);
+    runs
 }
 
 fn clip_text(text: &str, width: usize) -> String {
@@ -305,22 +316,22 @@ fn chrome_lines(
     let mut cursor = None;
 
     let minibuffer = chrome.minibuffer.as_ref().map(|(prompt, input)| {
-        let text = format!("{prompt}{input}");
-        let prompt_chars = prompt.chars().count();
-        let runs = if prompt_chars > 0 {
+        let text = clip_text(&format!("{prompt}{input}"), width);
+        let prompt_text = clip_text(prompt, width);
+        let runs = if prompt_text.is_empty() {
+            Vec::new()
+        } else {
             vec![FaceRun {
-                start: 0,
-                len: prompt_chars,
+                bytes: 0..prompt_text.len(),
+                cells: 0..UnicodeWidthStr::width(prompt_text.as_str()),
                 face: FaceId::MINIBUFFER_PROMPT,
             }]
-        } else {
-            Vec::new()
         };
         let column =
             display_width_with_tabs(&text, editor.options.tab_width).min(width.saturating_sub(1));
         cursor = Some((column as u16, bottom));
         TextLine {
-            text: clip_text(&text, width),
+            text,
             face: FaceId::MINIBUFFER,
             runs,
         }
@@ -427,8 +438,30 @@ mod tests {
         assert_eq!(
             line.faces,
             vec![FaceRun {
-                start: 8,
-                len: 2,
+                bytes: 8..10,
+                cells: 8..10,
+                face: accent,
+            }]
+        );
+    }
+
+    #[test]
+    fn wide_glyphs_map_to_their_cells() {
+        use zako_core::{Color, Face};
+
+        let mut editor = editor_with("你好\n", (20, 6));
+        let accent = editor.faces.define("accent", Face::fg(Color::Red));
+        let id = editor.current_buffer;
+        editor.buffers[id].overlays.add(1, 2, accent.0);
+
+        let frame = build_frame(&editor, &Chrome::default());
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "你好");
+        assert_eq!(
+            line.faces,
+            vec![FaceRun {
+                bytes: 3..6,
+                cells: 2..4,
                 face: accent,
             }]
         );

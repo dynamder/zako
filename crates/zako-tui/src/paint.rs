@@ -4,7 +4,6 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color as RColor, Modifier, Style};
-use unicode_width::UnicodeWidthStr;
 use zako_render::{Color, Face, FaceId, FaceTable, FrameDisplay, TextLine};
 
 pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
@@ -96,20 +95,18 @@ fn paint_line(
     buffer.set_stringn(x, y, text, width as usize, style);
 
     for run in runs {
-        let prefix: String = text.chars().take(run.start).collect();
-        let part: String = text.chars().skip(run.start).take(run.len).collect();
-        if part.is_empty() {
+        let Some(part) = text.get(run.bytes.clone()) else {
+            continue;
+        };
+        if part.is_empty() || run.cells.is_empty() || run.cells.start >= width as usize {
             continue;
         }
-        let offset = UnicodeWidthStr::width(prefix.as_str()) as u16;
-        if offset >= width {
-            continue;
-        }
+        let available = width as usize - run.cells.start;
         buffer.set_stringn(
-            x + offset,
+            x + run.cells.start as u16,
             y,
-            &part,
-            (width - offset) as usize,
+            part,
+            available.min(run.cells.len()),
             to_style(table.get(run.face)),
         );
     }
