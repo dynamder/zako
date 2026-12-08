@@ -225,6 +225,19 @@ struct KeysOptions {
     output: HeadlessOutput,
 }
 
+struct RawArgs {
+    batch: Option<PathBuf>,
+    keys: Option<PathBuf>,
+    file: Option<PathBuf>,
+    core_dir: Option<PathBuf>,
+    dump_frame: FrameDump,
+    dump_buffer: bool,
+    bless: bool,
+    snapshots: Option<PathBuf>,
+    init: Option<PathBuf>,
+    panic_after_start: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct HeadlessOutput {
     frame: FrameDump,
@@ -281,104 +294,111 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         return Ok(Invocation::Version);
     }
 
-    let mut batch = None;
-    let mut keys = None;
-    let mut file = None;
-    let mut core_dir = None;
-    let mut dump_frame = FrameDump::None;
-    let mut dump_buffer = false;
-    let mut bless = false;
-    let mut snapshots = None;
-    let mut init = None;
-    let mut panic_after_start = false;
-
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--help" | "-h" => return Ok(Invocation::Help),
-            "--version" => return Ok(Invocation::Version),
-            "--batch" => batch = Some(path_value(args, &mut index, "--batch")?),
-            "--keys" => keys = Some(path_value(args, &mut index, "--keys")?),
-            "--core" => core_dir = Some(path_value(args, &mut index, "--core")?),
-            "--snapshots" => snapshots = Some(path_value(args, &mut index, "--snapshots")?),
-            "--init" => init = Some(path_value(args, &mut index, "--init")?),
-            "--dump-frame" | "--dump-frame=text" => dump_frame = FrameDump::Text,
-            "--dump-frame=ansi" => dump_frame = FrameDump::Ansi,
-            "--dump-buffer" => dump_buffer = true,
-            "--bless" => bless = true,
-            "--panic" => panic_after_start = true,
-            other if other.starts_with('-') => {
-                return Err(CliError::UnknownOption(other.to_string()));
-            }
-            other => {
-                if file.is_some() {
-                    return Err(CliError::MultipleFiles);
-                }
-                file = Some(PathBuf::from(other));
-            }
-        }
-        index += 1;
-    }
-
+    let raw = collect_args(args)?;
     let output = HeadlessOutput {
-        frame: dump_frame,
-        buffer: dump_buffer,
+        frame: raw.dump_frame,
+        buffer: raw.dump_buffer,
     };
-    let mode = match (batch, keys) {
+    let mode = match (raw.batch, raw.keys) {
         (Some(_), Some(_)) => return Err(CliError::ConflictingModes),
         (Some(script), None) => {
-            if file.is_some() {
+            if raw.file.is_some() {
                 return Err(CliError::BatchTakesNoFile);
             }
-            if panic_after_start {
+            if raw.panic_after_start {
                 return Err(CliError::PanicNeedsTui);
             }
-            if bless {
+            if raw.bless {
                 return Err(CliError::SessionOnlyOption("--bless"));
             }
-            if snapshots.is_some() {
+            if raw.snapshots.is_some() {
                 return Err(CliError::SessionOnlyOption("--snapshots"));
             }
             Mode::Batch(BatchOptions {
                 script,
-                init,
+                init: raw.init,
                 output,
             })
         }
         (None, Some(script)) => {
-            if panic_after_start {
+            if raw.panic_after_start {
                 return Err(CliError::PanicNeedsTui);
             }
             Mode::Keys(KeysOptions {
                 script,
-                file,
-                init,
-                snapshots,
-                bless,
+                file: raw.file,
+                init: raw.init,
+                snapshots: raw.snapshots,
+                bless: raw.bless,
                 output,
             })
         }
         (None, None) => {
-            if bless {
+            if raw.bless {
                 return Err(CliError::SessionOnlyOption("--bless"));
             }
-            if snapshots.is_some() {
+            if raw.snapshots.is_some() {
                 return Err(CliError::SessionOnlyOption("--snapshots"));
             }
-            if init.is_some() {
+            if raw.init.is_some() {
                 return Err(CliError::InitNeedsHeadless);
             }
             if output.frame != FrameDump::None || output.buffer {
                 return Err(CliError::DumpNeedsHeadless);
             }
             Mode::Tui(TuiOptions {
-                file,
-                panic_after_start,
+                file: raw.file,
+                panic_after_start: raw.panic_after_start,
             })
         }
     };
 
-    Ok(Invocation::Run(Options { core_dir, mode }))
+    Ok(Invocation::Run(Options {
+        core_dir: raw.core_dir,
+        mode,
+    }))
+}
+
+fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
+    let mut raw = RawArgs {
+        batch: None,
+        keys: None,
+        file: None,
+        core_dir: None,
+        dump_frame: FrameDump::None,
+        dump_buffer: false,
+        bless: false,
+        snapshots: None,
+        init: None,
+        panic_after_start: false,
+    };
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--batch" => raw.batch = Some(path_value(args, &mut index, "--batch")?),
+            "--keys" => raw.keys = Some(path_value(args, &mut index, "--keys")?),
+            "--core" => raw.core_dir = Some(path_value(args, &mut index, "--core")?),
+            "--snapshots" => raw.snapshots = Some(path_value(args, &mut index, "--snapshots")?),
+            "--init" => raw.init = Some(path_value(args, &mut index, "--init")?),
+            "--dump-frame" | "--dump-frame=text" => raw.dump_frame = FrameDump::Text,
+            "--dump-frame=ansi" => raw.dump_frame = FrameDump::Ansi,
+            "--dump-buffer" => raw.dump_buffer = true,
+            "--bless" => raw.bless = true,
+            "--panic" => raw.panic_after_start = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::UnknownOption(other.to_string()));
+            }
+            other => {
+                if raw.file.is_some() {
+                    return Err(CliError::MultipleFiles);
+                }
+                raw.file = Some(PathBuf::from(other));
+            }
+        }
+        index += 1;
+    }
+    Ok(raw)
 }
 
 fn path_value(
