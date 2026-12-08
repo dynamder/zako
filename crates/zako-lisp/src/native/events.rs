@@ -18,6 +18,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     {
         let rt = rt.clone();
         engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
+            if !rt.run_due_checks() {
+                rt.request_quit();
+                return Ok(event_value(InputEvent::Quit));
+            }
             if rt.is_quit() {
                 return Ok(event_value(InputEvent::Quit));
             }
@@ -37,6 +41,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 }
             };
             rt.waiting.store(false, Ordering::SeqCst);
+            rt.advance_session();
             if matches!(event, InputEvent::Quit) {
                 rt.request_quit();
             }

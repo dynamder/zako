@@ -169,3 +169,36 @@ fn kill_yank_and_prefix_cancel() {
     assert!(cancel.status.success());
     assert_eq!(String::from_utf8_lossy(&cancel.stdout).trim_end(), "ok");
 }
+
+#[test]
+fn session_scripts_pass() {
+    let dir = root().join("lisp/tests/sessions");
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("sessions dir")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension()? == "zkeys").then_some(path)
+        })
+        .collect();
+    scripts.sort();
+    assert!(
+        !scripts.is_empty(),
+        "no session scripts in {}",
+        dir.display()
+    );
+
+    for script in scripts {
+        let output = zako()
+            .arg("--keys")
+            .arg(&script)
+            .output()
+            .expect("run session script");
+        assert!(
+            output.status.success(),
+            "{} failed:\n{}{}",
+            script.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

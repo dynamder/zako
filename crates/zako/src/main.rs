@@ -49,7 +49,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 init_file: None,
                 load_init: false,
                 script: Some(script),
-                keys: Vec::new(),
+                steps: Vec::new(),
+                steps_source: String::new(),
                 open_file: None,
             })?;
             if options.dump_buffer {
@@ -63,13 +64,15 @@ fn run(args: &[String]) -> Result<(), String> {
         Input::Keys { script, file } => {
             let text = std::fs::read_to_string(&script)
                 .map_err(|error| format!("{}: {error}", script.display()))?;
-            let events = zako_lisp::engine::parse_key_script(&text);
+            let steps = zako_lisp::session::parse(&text)
+                .map_err(|error| format!("{}: {error}", script.display()))?;
             let outcome = run_headless(HeadlessOptions {
                 core_dir,
                 init_file: None,
                 load_init: false,
                 script: None,
-                keys: events,
+                steps,
+                steps_source: script.display().to_string(),
                 open_file: file,
             })?;
             if options.dump_frame {
@@ -317,13 +320,15 @@ fn print_help() {
     println!();
     println!("usage: zako [FILE]                 open the TUI");
     println!("       zako --batch FILE           load the core and a Scheme test file");
-    println!("       zako --keys FILE [opts]     replay a key script headlessly");
+    println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
     println!("  --dump-frame    print the final frame as text");
     println!("  --dump-buffer   print the final buffer contents");
     println!("  --core DIR      load the Scheme core from DIR instead of searching");
     println!("  --panic         TUI only: panic after the first frame (terminal restore test)");
+    println!();
+    println!("session: text:/paste:/chords, with expect-* checks (docs/testing.md)");
     println!();
     println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-g quit");
 }

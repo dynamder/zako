@@ -11,6 +11,7 @@ use zako_core::{Editor, InputEvent};
 
 use crate::lang::LangState;
 use crate::lsp::Session;
+use crate::session::{self, Check, Session as ScriptSession};
 use zako_render::{Chrome, FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
@@ -32,6 +33,10 @@ pub struct Runtime {
     /// Globals defined in the running engine, exported to the language server
     /// so host-provided natives are not reported as free identifiers.
     pub(crate) globals: Mutex<Vec<String>>,
+    /// Checks from a headless session script; `None` in the TUI.
+    session: Mutex<Option<ScriptSession>>,
+    /// First check failure of the session, if any.
+    session_failure: Mutex<Option<String>>,
     pub started: Instant,
 }
 
@@ -63,8 +68,67 @@ impl Runtime {
             lsp: Mutex::new(None),
             lsp_status: Mutex::new("off".to_string()),
             globals: Mutex::new(Vec::new()),
+            session: Mutex::new(None),
+            session_failure: Mutex::new(None),
             started: Instant::now(),
         })
+    }
+
+    /// Attach a headless session's check schedule. Only the headless runner
+    /// calls this; the TUI never has expectations to evaluate.
+    pub fn attach_session(&self, script: ScriptSession) {
+        *self.session.lock() = Some(script);
+    }
+
+    /// Count one delivered event, so checks scheduled after it become due.
+    pub fn advance_session(&self) {
+        if let Some(script) = self.session.lock().as_mut() {
+            script.advance();
+        }
+    }
+
+    /// Evaluate checks that belong after the events delivered so far. Called by
+    /// `%next-event` before it blocks, i.e. exactly between two events.
+    /// Returns false once a check has failed; the caller should stop the script.
+    pub fn run_due_checks(&self) -> bool {
+        let (source, due) = match self.session.lock().as_mut() {
+            Some(script) => (script.source().to_string(), script.take_due()),
+            None => return true,
+        };
+        self.evaluate_checks(&source, due)
+    }
+
+    /// Evaluate checks that follow the last event of the script.
+    pub fn finish_session(&self) {
+        let (source, rest) = match self.session.lock().as_mut() {
+            Some(script) => (script.source().to_string(), script.take_remaining()),
+            None => return,
+        };
+        self.evaluate_checks(&source, rest);
+    }
+
+    /// Why the session failed, formatted as `file:line: expected/got`.
+    pub fn session_failure(&self) -> Option<String> {
+        self.session_failure.lock().clone()
+    }
+
+    fn evaluate_checks(&self, source: &str, checks: Vec<Check>) -> bool {
+        if checks.is_empty() {
+            return true;
+        }
+        let frame = self.build_display();
+        let chrome = self.chrome();
+        let editor = self.editor.lock();
+        for check in checks {
+            if let Err(message) = session::evaluate(&check.kind, &editor, &chrome, &frame) {
+                let mut failure = self.session_failure.lock();
+                if failure.is_none() {
+                    *failure = Some(format!("{source}:{}: {message}", check.line));
+                }
+                return false;
+            }
+        }
+        true
     }
 
     /// Inject an asynchronous event into the owner's stream. Callable from
@@ -165,17 +229,19 @@ impl Runtime {
         }
     }
 
-    pub fn redisplay(&self) {
+    pub fn build_display(&self) -> FrameDisplay {
         let chrome = self.chrome();
-        let frame = {
-            let mut editor = self.editor.lock();
-            self.pump_lsp(&mut editor);
-            self.sync_lsp(&editor);
-            self.lang.lock().refresh(&mut editor);
-            let selected = editor.selected_window_id();
-            editor.ensure_point_visible(selected);
-            build_frame(&editor, &chrome)
-        };
+        let mut editor = self.editor.lock();
+        self.pump_lsp(&mut editor);
+        self.sync_lsp(&editor);
+        self.lang.lock().refresh(&mut editor);
+        let selected = editor.selected_window_id();
+        editor.ensure_point_visible(selected);
+        build_frame(&editor, &chrome)
+    }
+
+    pub fn redisplay(&self) {
+        let frame = self.build_display();
         self.render.publish(Arc::new(frame));
     }
 }

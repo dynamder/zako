@@ -6,6 +6,7 @@ pub mod lsp;
 pub mod native;
 pub mod owner;
 pub mod runtime;
+pub mod session;
 
 pub use owner::{
     HeadlessOptions, HeadlessOutcome, InterruptFn, OwnerChannels, OwnerOptions, run_headless, spawn,

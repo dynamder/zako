@@ -1,0 +1,5 @@
+# A run of self-inserts groups into one undo step.
+text: abc
+expect-buffer: "abc"
+C-x u
+expect-buffer: ""

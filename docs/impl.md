@@ -202,6 +202,7 @@ cargo xtask smoke --offline
 cargo xtask lsp-smoke --offline
 cargo xtask run -- --batch lisp\tests\core-test.scm
 cargo xtask run -- --keys lisp\tests\keys\typing.zkeys --dump-buffer
+cargo xtask run -- --keys lisp\tests\sessions\typing.zkeys
 ```
 
 手工验收（TUI）：见 [`acceptance.md`](acceptance.md)。那份清单按 A–L 分组，

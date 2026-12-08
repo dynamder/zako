@@ -1,0 +1,9 @@
+# Type CJK + ASCII, delete a grapheme, then append.
+text: hello 你好
+expect-line: 1 "hello 你好"
+C-a
+C-d
+expect-line: 1 "ello 你好"
+C-e
+text: !
+expect-buffer: "ello 你好!"

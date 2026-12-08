@@ -116,4 +116,6 @@ cargo xtask lsp-smoke       # 只跑 LSP 端到端（需要 Python）
 ```
 
 `cargo xtask test` 覆盖 Rust 单元测试 + `zako --batch` 的 Scheme 断言 + 按键回放端到端。
-LSP 的 fake server 场景由 `cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
+`lisp/tests/sessions/*.zkeys` 是带断言的 session 脚本，`--keys` 会边执行边检查，
+规则见 [`docs/testing.md`](docs/testing.md)。LSP 的 fake server 场景由
+`cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。

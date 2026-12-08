@@ -1,0 +1,6 @@
+# M-x with an unknown name reports in the echo area and keeps the buffer.
+M-x
+text: zzz
+Enter
+expect-echo: "No command: zzz"
+expect-buffer: ""

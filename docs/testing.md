@@ -98,9 +98,10 @@ zako 采用后者：可见区问题（B6 左侧截断、D5 翻页重叠）本来
 | `ert-resource-file` | 脚本里写相对路径 | `open:` 即可 |
 | `unread-command-events` 原始解码 | `input.rs` 的部分单测 | 补 NUL、方向键等真实键码 |
 
-## 4. 建议的设计：`.zkeys` 升级为 session 脚本
+## 4. 设计（已实现）：`.zkeys` 升级为 session 脚本
 
-不新建框架，保持一个解析器：事件与断言交错，逐条执行。
+不新建框架，保持一个解析器：事件与断言交错，逐条执行。实现在
+`crates/zako-lisp/src/session.rs`；夹具在 `lisp/tests/sessions/`。
 
 ```
 # lisp/tests/sessions/scroll-overlap.zkeys
@@ -115,19 +116,29 @@ expect-point: 22:1
 
 | 类别 | 指令 |
 |---|---|
-| 事件 | `open: PATH`、`resize: WxH`、`text:`、`paste:`（支持 `\n` `\t` `\\`）、裸 chord、`mouse: KIND X Y`、`focus: in\|out` |
+| 事件 | `text:`、`paste:`（支持 `\n` `\t` `\\` `\"` 转义）、裸 chord（`kbd` 语法） |
 | 断言 | `expect-buffer:`（全文）、`expect-line: N "..."`、`expect-point: L:C`、`expect-frame-row: N "..."`、`expect-mode-line:`、`expect-echo:` |
+| 待补 | `open:`、`resize:`、`mouse:`、`focus:` |
 
-失败格式定位到指令序号：
+行号与列号都从 1 开始，和 mode-line 一致；`expect-echo: ""` 表示"没有消息"。
+
+失败时退出码 1，消息定位到脚本行：
 
 ```
-scroll-overlap.zkeys:5: expect-frame-row 24
-  expected: "line 24"
-  actual:   "line 28"
+zako: lisp/tests/sessions/typing.zkeys:5: line 1: 期望 "ello 你好"
+  实际 "hello 你好"
 ```
 
-执行位置在 `zako --keys` 的 headless 路径：事件之间插入断言，失败非零退出；
-`headless.rs` 遍历 `lisp/tests/sessions/*.zkeys`。
+执行位置在 `zako --keys` 的 headless 路径：`%next-event` 在拉取下一个事件之前求值
+已到期的断言，脚本末尾的断言在命令循环结束后求值。`headless.rs` 的
+`session_scripts_pass` 遍历 `lisp/tests/sessions/*.zkeys`，所以 `cargo xtask test`
+会跑全部脚本。
+
+手工跑一条：
+
+```powershell
+target\debug\zako.exe --keys lisp/tests/sessions/typing.zkeys
+```
 
 **为什么不用 Scheme 写测试**：命令循环由 Rust 驱动，事件注入和多点断言要访问中间状态；
 放在 Rust 侧改动最小。等真出现"必须在 Scheme 里构造场景"的需求，再加
@@ -140,7 +151,7 @@ IME 候选框与预编辑、alternate screen 与 panic 之后的真实终端状�
 
 ## 6. 落地顺序
 
-1. 解析器 + 执行器 + 四类断言（buffer/line/point/frame-row）→ 覆盖 D5/D1/B6/B3/C3/D3
+1. ~~解析器 + 执行器 + 四类断言~~ 已完成，另加 mode-line/echo；见第 4 节。
 2. 把 A–D 里确认的 bug 各写一条红用例
 3. 逐条修，绿一条就把对应清单项从"人测"里删掉
 4. 再补 `resize:` / `mouse:` / `focus:` 断言

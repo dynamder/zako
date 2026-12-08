@@ -27,7 +27,9 @@ pub struct HeadlessOptions {
     pub init_file: Option<PathBuf>,
     pub load_init: bool,
     pub script: Option<PathBuf>,
-    pub keys: Vec<InputEvent>,
+    pub steps: Vec<crate::session::Step>,
+    /// Name used in check failures, e.g. `lisp/tests/sessions/typing.zkeys`.
+    pub steps_source: String,
     pub open_file: Option<PathBuf>,
 }
 
@@ -164,7 +166,8 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     }
     let render = RenderSlot::new();
     let (tx, rx) = crossbeam_channel::unbounded();
-    for event in options.keys {
+    let (script, events) = crate::session::Session::split(options.steps_source, options.steps);
+    for event in events {
         tx.send(event).map_err(|error| error.to_string())?;
     }
     if options.script.is_none() {
@@ -183,6 +186,7 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     );
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
+    runtime.attach_session(script);
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
     runtime.set_globals(
@@ -219,6 +223,10 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         }
     }
 
+    runtime.finish_session();
+    if let Some(failure) = runtime.session_failure() {
+        return Err(failure);
+    }
     runtime.redisplay();
     let frame = render.take();
     let (buffer_text, buffer_name) = {

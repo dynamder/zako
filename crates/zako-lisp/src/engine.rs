@@ -61,39 +61,6 @@ pub fn scheme_path(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
-/// Parse a batch key script: one chord per token, `text: ...` for literal
-/// input, `#` comments, blank lines ignored.
-pub fn parse_key_script(text: &str) -> Vec<zako_core::InputEvent> {
-    let mut events = Vec::new();
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("paste:") {
-            let literal = rest.strip_prefix(' ').unwrap_or(rest);
-            events.push(zako_core::InputEvent::Paste(literal.to_string()));
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("text:") {
-            let literal = rest.strip_prefix(' ').unwrap_or(rest);
-            for ch in literal.chars() {
-                events.push(zako_core::InputEvent::Key(zako_core::KeyInput::press(
-                    ch.to_string(),
-                )));
-            }
-            continue;
-        }
-        for chord in zako_core::key::parse_kbd(trimmed) {
-            events.push(zako_core::InputEvent::Key(zako_core::KeyInput::press(
-                chord,
-            )));
-        }
-    }
-    events
-}
-
 pub fn init_path() -> PathBuf {
     zako_platform::init_file()
 }
@@ -127,12 +94,6 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
         );
         (runtime, tx)
-    }
-
-    #[test]
-    fn key_script_parsing() {
-        let events = parse_key_script("# comment\nC-x C-s\ntext: hi 你\npaste: pasted\n");
-        assert_eq!(events.len(), 2 + 4 + 1);
     }
 
     #[test]
