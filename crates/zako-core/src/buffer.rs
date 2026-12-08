@@ -72,7 +72,7 @@ impl Buffer {
         buffer
     }
 
-    pub fn open(path: &Path) -> std::io::Result<Self> {
+    pub fn open(path: &Path) -> Result<Self> {
         let data = encoding::read_file(path)?;
         let name = path
             .file_name()
@@ -415,12 +415,12 @@ impl Buffer {
         Ok(Some(removed))
     }
 
-    pub fn save(&mut self) -> std::io::Result<usize> {
+    pub fn save(&mut self) -> Result<usize> {
         let path = self.file.clone().ok_or_else(|| {
-            std::io::Error::new(
+            CoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "buffer is not visiting a file",
-            )
+            ))
         })?;
         let written = encoding::write_file(&path, &self.rope.to_string(), self.eol, self.encoding)?;
         self.modified = false;
@@ -428,7 +428,7 @@ impl Buffer {
         Ok(written)
     }
 
-    pub fn save_as(&mut self, path: &Path) -> std::io::Result<usize> {
+    pub fn save_as(&mut self, path: &Path) -> Result<usize> {
         let written = encoding::write_file(path, &self.rope.to_string(), self.eol, self.encoding)?;
         self.file = Some(path.to_path_buf());
         self.name = path
@@ -440,11 +440,15 @@ impl Buffer {
         Ok(written)
     }
 
-    pub fn insert_file(&mut self, path: &Path) -> std::io::Result<usize> {
+    pub fn insert_file(&mut self, path: &Path) -> Result<usize> {
         let data = encoding::read_file(path)?;
         let point = self.point;
-        self.insert(point, &data.text)
-            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err.to_string()))
+        self.insert(point, &data.text).map_err(|err| {
+            CoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                err.to_string(),
+            ))
+        })
     }
 
     pub fn add_marker(&mut self, pos: usize, insertion: InsertionType) -> u32 {
@@ -562,5 +566,18 @@ mod tests {
         let reopened = Buffer::open(&path).unwrap();
         assert_eq!(reopened.text(), "za\nb\n");
         assert_eq!(reopened.eol, Eol::CrLf);
+    }
+
+    #[test]
+    fn lossy_save_keeps_modified_and_does_not_write() {
+        let dir = crate::test_support::dir("buffer-lossy-save");
+        let path = dir.join("emoji.txt");
+        let mut buffer = Buffer::from_text("emoji.txt", "");
+        buffer.file = Some(path.clone());
+        buffer.encoding = TextEncoding::from_label("gbk").unwrap();
+        buffer.insert(0, "😀").unwrap();
+        assert!(buffer.save().is_err());
+        assert!(buffer.modified, "a failed save must keep the dirty flag");
+        assert!(!path.exists(), "a failed save must not create the file");
     }
 }

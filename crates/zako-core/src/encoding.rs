@@ -7,10 +7,11 @@
 
 use std::borrow::Cow;
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use encoding_rs::{Encoding, GBK, UTF_8, UTF_16BE, UTF_16LE};
+
+use crate::error::{CoreError, Result};
 
 const BOM_UTF8: &[u8] = &[0xEF, 0xBB, 0xBF];
 const BOM_UTF16LE: &[u8] = &[0xFF, 0xFE];
@@ -100,13 +101,23 @@ pub struct FileData {
     pub encoding: TextEncoding,
 }
 
-pub fn read_file(path: &Path) -> io::Result<FileData> {
+pub fn read_file(path: &Path) -> Result<FileData> {
     let bytes = fs::read(path)?;
-    Ok(decode(&bytes))
+    match decode(&bytes) {
+        Ok(data) => Ok(data),
+        Err(CoreError::Encoding(message)) => Err(CoreError::Encoding(format!(
+            "{}: {message}",
+            path.display()
+        ))),
+        Err(other) => Err(other),
+    }
 }
 
 /// Decode raw file bytes, normalising newlines to `\n`.
-pub fn decode(bytes: &[u8]) -> FileData {
+///
+/// Invalid byte sequences are an error: opening the file with replacement
+/// characters would let the next save silently rewrite the damaged bytes.
+pub fn decode(bytes: &[u8]) -> Result<FileData> {
     let (encoding, bom_len) = if bytes.starts_with(BOM_UTF8) {
         (
             TextEncoding {
@@ -147,14 +158,20 @@ pub fn decode(bytes: &[u8]) -> FileData {
     };
 
     let body = &bytes[bom_len..];
-    let (decoded, _had_errors) = encoding.encoding.decode_without_bom_handling(body);
+    let (decoded, had_errors) = encoding.encoding.decode_without_bom_handling(body);
+    if had_errors {
+        return Err(CoreError::Encoding(format!(
+            "file contains byte sequences that are not valid {}",
+            encoding.encoding.name()
+        )));
+    }
     let eol = detect_eol(&decoded);
     let text = normalise_newlines(&decoded);
-    FileData {
+    Ok(FileData {
         text,
         eol,
         encoding,
-    }
+    })
 }
 
 fn encode_utf16(text: &str, little_endian: bool) -> Vec<u8> {
@@ -185,7 +202,11 @@ pub fn detect_eol(text: &str) -> Eol {
 }
 
 /// Encode `text` and write it to `path`, returning the byte count written.
-pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> io::Result<usize> {
+///
+/// Returns an error instead of writing if the target encoding cannot represent
+/// every character; `encoding_rs` would otherwise substitute character
+/// references and corrupt the file on the next save.
+pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> Result<usize> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
         Eol::CrLf => Cow::Owned(text.replace('\n', "\r\n")),
@@ -205,7 +226,13 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
         "UTF-16LE" => bytes.extend_from_slice(&encode_utf16(&body, true)),
         "UTF-16BE" => bytes.extend_from_slice(&encode_utf16(&body, false)),
         _ => {
-            let (encoded, _actual, _had_errors) = encoding.encoding.encode(&body);
+            let (encoded, _actual, had_errors) = encoding.encoding.encode(&body);
+            if had_errors {
+                return Err(CoreError::Encoding(format!(
+                    "{} cannot represent every character; save as UTF-8",
+                    encoding.encoding.name()
+                )));
+            }
             bytes.extend_from_slice(&encoded);
         }
     }
@@ -279,6 +306,24 @@ mod tests {
         assert_eq!(detect_eol("a\r\nb\r\nc\n"), Eol::CrLf);
         assert_eq!(detect_eol("a\nb\nc"), Eol::Lf);
         assert_eq!(detect_eol("no newline"), Eol::Lf);
+    }
+
+    #[test]
+    fn invalid_utf16_is_an_error() {
+        let bytes = [0xFF, 0xFE, 0x00, 0xD8];
+        assert!(decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn unrepresentable_characters_do_not_write() {
+        let dir = crate::test_support::dir("encoding-lossy");
+        let path = dir.join("emoji-gbk.txt");
+        let encoding = TextEncoding {
+            encoding: GBK,
+            bom: false,
+        };
+        assert!(write_file(&path, "😀\n", Eol::Lf, encoding).is_err());
+        assert!(!path.exists(), "a failed encode must not create the file");
     }
 
     #[test]

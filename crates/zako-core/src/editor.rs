@@ -173,7 +173,7 @@ impl Editor {
     }
 
     /// Load `path` into a buffer (or reuse the existing visitor) and focus it.
-    pub fn open_file(&mut self, path: &Path) -> std::io::Result<BufferId> {
+    pub fn open_file(&mut self, path: &Path) -> Result<BufferId> {
         if let Some(id) = self.find_buffer_by_file(path) {
             self.focus_buffer(id).expect("buffer just found");
             return Ok(id);
@@ -451,12 +451,12 @@ impl Editor {
 
     pub fn save_buffer(&mut self, id: BufferId) -> Result<usize> {
         let buffer = self.buffer_mut(id)?;
-        buffer.save().map_err(CoreError::Io)
+        buffer.save()
     }
 
     pub fn save_buffer_as(&mut self, id: BufferId, path: &Path) -> Result<usize> {
         let buffer = self.buffer_mut(id)?;
-        buffer.save_as(path).map_err(CoreError::Io)
+        buffer.save_as(path)
     }
 
     pub fn window_file_path(&self, window: WindowId) -> Option<PathBuf> {

@@ -12,7 +12,7 @@ use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 
-use super::{err, n, vector};
+use super::{core_err, err, n, vector};
 use crate::lsp::{Session, char_at, path_to_uri, position_of, uri_to_path};
 use crate::runtime::Runtime;
 
@@ -163,7 +163,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let (end_line, end_column) = location.2;
 
                 let mut editor = rt.editor.lock();
-                let buffer_id = editor.open_file(&path).map_err(io_err)?;
+                let buffer_id = editor.open_file(&path).map_err(core_err)?;
                 let buffer = editor
                     .buffers
                     .get(buffer_id)

@@ -607,7 +607,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             move |id: usize, path: String| -> Result<usize, SteelErr> {
                 let mut editor = rt.editor.lock();
                 let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer.insert_file(&PathBuf::from(path)).map_err(io_err)
+                buffer.insert_file(&PathBuf::from(path)).map_err(core_err)
             },
         );
     }
