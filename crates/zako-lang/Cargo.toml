@@ -1,0 +1,11 @@
+[package]
+name = "zako-lang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "tree-sitter integration: grammars, highlighting and structural editing"
+
+[dependencies]
+zako-core = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-scheme = { workspace = true }

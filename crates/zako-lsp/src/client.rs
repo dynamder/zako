@@ -1,0 +1,417 @@
+//! Child process + stdio transport + request correlation.
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use serde_json::{Value, json};
+
+use crate::jsonrpc::{read_message, write_message};
+
+/// Everything needed to launch a language server.
+#[derive(Clone, Debug)]
+pub struct SpawnOptions {
+    pub command: String,
+    pub args: Vec<String>,
+    /// Working directory: most servers take the workspace root from cwd.
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+}
+
+impl SpawnOptions {
+    pub fn new(command: impl Into<String>) -> Self {
+        Self {
+            command: command.into(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Notification { method: String, params: Value },
+    /// A line from the server's stderr. Servers log heavily, and leaving the
+    /// pipe unread eventually blocks them.
+    Log(String),
+    Exited(String),
+}
+
+struct Inner {
+    stdin: Mutex<Box<dyn Write + Send>>,
+    child: Mutex<Option<Child>>,
+    next_id: AtomicI64,
+    responses: Mutex<HashMap<i64, Result<Value, Value>>>,
+    response_cv: Condvar,
+    exited: AtomicBool,
+    events_tx: Sender<Event>,
+    events_rx: Receiver<Event>,
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// A running language server.
+#[derive(Clone)]
+pub struct Client {
+    inner: Arc<Inner>,
+}
+
+impl Client {
+    /// Start a server process and wire its stdio to the transport.
+    pub fn spawn(options: SpawnOptions) -> std::io::Result<Self> {
+        let mut command = Command::new(&options.command);
+        command
+            .args(&options.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = &options.cwd {
+            command.current_dir(cwd);
+        }
+        for (key, value) in &options.env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn()?;
+
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let client = Self::from_io(Box::new(stdout), Box::new(stdin));
+        {
+            let mut slot = client.inner.child.lock().unwrap();
+            *slot = Some(child);
+        }
+        client.start_stderr(stderr);
+        Ok(client)
+    }
+
+    /// Build a client over arbitrary streams. Used by the loop-back tests.
+    pub fn from_io(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Self {
+        let (events_tx, events_rx) = unbounded();
+        let inner = Arc::new(Inner {
+            stdin: Mutex::new(writer),
+            child: Mutex::new(None),
+            next_id: AtomicI64::new(1),
+            responses: Mutex::new(HashMap::new()),
+            response_cv: Condvar::new(),
+            exited: AtomicBool::new(false),
+            events_tx,
+            events_rx,
+            threads: Mutex::new(Vec::new()),
+        });
+
+        let reader_inner = inner.clone();
+        let handle = std::thread::Builder::new()
+            .name("zako-lsp-reader".to_string())
+            .spawn(move || read_loop(reader_inner, reader))
+            .expect("spawn lsp reader");
+        inner.threads.lock().unwrap().push(handle);
+
+        Self { inner }
+    }
+
+    fn start_stderr(&self, stderr: std::process::ChildStderr) {
+        let inner = self.inner.clone();
+        let handle = std::thread::Builder::new()
+            .name("zako-lsp-stderr".to_string())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines() {
+                    match line {
+                        Ok(line) => {
+                            let _ = inner.events_tx.send(Event::Log(line));
+                        }
+                        Err(error) => {
+                            let _ = inner.events_tx.send(Event::Log(format!("stderr: {error}")));
+                            break;
+                        }
+                    }
+                }
+            })
+            .expect("spawn lsp stderr reader");
+        self.inner.threads.lock().unwrap().push(handle);
+    }
+
+    /// Send a request; returns its id for [`Client::wait_response`].
+    pub fn request(&self, method: &str, params: Value) -> std::io::Result<i64> {
+        let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        self.send(&message)?;
+        Ok(id)
+    }
+
+    pub fn notify(&self, method: &str, params: Value) -> std::io::Result<()> {
+        let message = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        self.send(&message)
+    }
+
+    fn send(&self, message: &Value) -> std::io::Result<()> {
+        let mut stdin = self.inner.stdin.lock().unwrap();
+        write_message(&mut *stdin, message)
+    }
+
+    /// Wait for the response to `id`, buffering nothing else: notifications
+    /// stay in the event channel and other responses in the map.
+    pub fn wait_response(
+        &self,
+        id: i64,
+        timeout: Duration,
+    ) -> Option<Result<Value, Value>> {
+        let deadline = Instant::now() + timeout;
+        let mut responses = self.inner.responses.lock().unwrap();
+        loop {
+            if let Some(response) = responses.remove(&id) {
+                return Some(response);
+            }
+            if self.inner.exited.load(Ordering::SeqCst) {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (guard, _) = self
+                .inner
+                .response_cv
+                .wait_timeout(responses, deadline - now)
+                .unwrap();
+            responses = guard;
+        }
+    }
+
+    /// Non-blocking: everything the transport has produced since the last call.
+    pub fn drain_events(&self) -> Vec<Event> {
+        let mut events = Vec::new();
+        while let Ok(event) = self.inner.events_rx.try_recv() {
+            events.push(event);
+        }
+        events
+    }
+
+    pub fn wait_event(&self, timeout: Duration) -> Option<Event> {
+        self.inner.events_rx.recv_timeout(timeout).ok()
+    }
+
+    pub fn is_exited(&self) -> bool {
+        self.inner.exited.load(Ordering::SeqCst)
+    }
+
+    /// Terminate the server process (best effort).
+    pub fn kill(&self) {
+        let mut slot = self.inner.child.lock().unwrap();
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.inner.exited.store(true, Ordering::SeqCst);
+        self.inner.response_cv.notify_all();
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        // Only the last handle owns the process.
+        if Arc::strong_count(&self.inner) == 1 {
+            self.kill();
+        }
+    }
+}
+
+fn read_loop(inner: Arc<Inner>, reader: Box<dyn Read + Send>) {
+    let mut reader = BufReader::new(reader);
+    loop {
+        match read_message(&mut reader) {
+            Ok(Some(message)) => dispatch(&inner, message),
+            Ok(None) => {
+                finish(&inner, "server closed stdout".to_string());
+                return;
+            }
+            Err(error) => {
+                finish(&inner, format!("transport error: {error}"));
+                return;
+            }
+        }
+    }
+}
+
+fn dispatch(inner: &Arc<Inner>, message: Value) {
+    let method = message.get("method").and_then(Value::as_str);
+    let id = message.get("id").and_then(Value::as_i64);
+
+    match (method, id) {
+        (Some(method), Some(id)) => {
+            // Server -> client request. Reply so the server never waits on us.
+            let result = reply_for(method, message.get("params"));
+            let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+            if let Ok(mut stdin) = inner.stdin.lock() {
+                let _ = write_message(&mut *stdin, &reply);
+            }
+        }
+        (Some(method), None) => {
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let _ = inner.events_tx.send(Event::Notification {
+                method: method.to_string(),
+                params,
+            });
+        }
+        (None, Some(id)) => {
+            let entry = match message.get("error") {
+                Some(error) => Err(error.clone()),
+                None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+            };
+            if let Ok(mut responses) = inner.responses.lock() {
+                responses.insert(id, entry);
+            }
+            inner.response_cv.notify_all();
+        }
+        (None, None) => {}
+    }
+}
+
+fn reply_for(method: &str, params: Option<&Value>) -> Value {
+    match method {
+        "workspace/configuration" => {
+            let count = params
+                .and_then(|params| params.get("items"))
+                .and_then(Value::as_array)
+                .map(|items| items.len())
+                .unwrap_or(0);
+            Value::Array(vec![Value::Null; count])
+        }
+        "workspace/workspaceFolders" => Value::Null,
+        _ => Value::Null,
+    }
+}
+
+fn finish(inner: &Arc<Inner>, reason: String) {
+    inner.exited.store(true, Ordering::SeqCst);
+    let _ = inner.events_tx.send(Event::Exited(reason));
+    inner.response_cv.notify_all();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jsonrpc::read_message;
+    use std::io::pipe;
+    use std::time::Duration;
+
+    /// Two pipes make a bidirectional transport between client and fake server.
+    fn pair() -> (
+        Box<dyn Read + Send>,
+        Box<dyn Write + Send>,
+        BufReader<std::io::PipeReader>,
+        std::io::PipeWriter,
+    ) {
+        let (client_read, server_write) = pipe().expect("pipe");
+        let (server_read, client_write) = pipe().expect("pipe");
+        (
+            Box::new(client_read),
+            Box::new(client_write),
+            BufReader::new(server_read),
+            server_write,
+        )
+    }
+
+    #[test]
+    fn correlates_responses_and_surfaces_notifications() {
+        let (reader, writer, mut server_read, mut server_write) = pair();
+        let client = Client::from_io(reader, writer);
+
+        let server = std::thread::spawn(move || {
+            // initialize
+            let request = read_message(&mut server_read).unwrap().unwrap();
+            assert_eq!(request["method"], "initialize");
+            let id = request["id"].clone();
+            write_message(
+                &mut server_write,
+                &json!({"jsonrpc": "2.0", "id": id, "result": {"capabilities": {}}}),
+            )
+            .unwrap();
+
+            // notification
+            write_message(
+                &mut server_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {"uri": "file:///a.scm", "diagnostics": []}
+                }),
+            )
+            .unwrap();
+
+            // server -> client request: must be answered automatically
+            write_message(
+                &mut server_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "workspace/configuration",
+                    "params": {"items": [{"section": "steel"}, {"section": "other"}]}
+                }),
+            )
+            .unwrap();
+            let reply = read_message(&mut server_read).unwrap().unwrap();
+            assert_eq!(reply["id"], 99);
+            assert_eq!(reply["result"], json!([null, null]));
+        });
+
+        let id = client.request("initialize", json!({})).unwrap();
+        let response = client
+            .wait_response(id, Duration::from_secs(5))
+            .expect("response");
+        assert!(response.is_ok());
+
+        let event = client.wait_event(Duration::from_secs(5)).expect("event");
+        match event {
+            Event::Notification { method, params } => {
+                assert_eq!(method, "textDocument/publishDiagnostics");
+                assert_eq!(params["uri"], "file:///a.scm");
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn wait_response_times_out_instead_of_hanging() {
+        let (reader, writer, _server_read, _server_write) = pair();
+        let client = Client::from_io(reader, writer);
+        let started = Instant::now();
+        assert!(
+            client
+                .wait_response(4242, Duration::from_millis(50))
+                .is_none()
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn closing_the_stream_marks_the_client_exited() {
+        let (reader, writer, server_read, server_write) = pair();
+        drop(server_read);
+        drop(server_write);
+        let client = Client::from_io(reader, writer);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !client.is_exited() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(client.is_exited(), "client should notice EOF");
+        assert!(client.wait_response(1, Duration::from_millis(10)).is_none());
+    }
+}

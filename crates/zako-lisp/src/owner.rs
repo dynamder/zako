@@ -48,6 +48,7 @@ pub struct HeadlessOutcome {
 
 pub fn spawn(
     input: Receiver<InputEvent>,
+    input_tx: Sender<InputEvent>,
     render: Arc<RenderSlot>,
     editor: Arc<Mutex<Editor>>,
     waiting: Arc<AtomicBool>,
@@ -58,7 +59,8 @@ pub fn spawn(
     std::thread::Builder::new()
         .name("zako-owner".to_string())
         .spawn(move || {
-            let result = owner_main(input, render, editor, waiting, quit, options, ready.clone());
+            let result =
+                owner_main(input, input_tx, render, editor, waiting, quit, options, ready.clone());
             if let Err(message) = &result {
                 let _ = ready.send(Err(message.clone()));
             }
@@ -69,6 +71,7 @@ pub fn spawn(
 
 fn owner_main(
     input: Receiver<InputEvent>,
+    input_tx: Sender<InputEvent>,
     render: Arc<RenderSlot>,
     editor: Arc<Mutex<Editor>>,
     waiting: Arc<AtomicBool>,
@@ -78,7 +81,7 @@ fn owner_main(
 ) -> Result<(), String> {
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
-    let runtime = Runtime::new(editor, input, render.clone(), waiting, quit);
+    let runtime = Runtime::new(editor, input, input_tx, render.clone(), waiting, quit);
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
@@ -88,6 +91,13 @@ fn owner_main(
     };
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
+    runtime.set_globals(
+        engine
+            .globals()
+            .iter()
+            .map(|name| name.resolve().to_string())
+            .collect(),
+    );
     if options.load_init {
         if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
             if let Err(error) = engine::load_file(&mut engine, &path) {
@@ -159,11 +169,18 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     }
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let runtime = Runtime::new(editor.clone(), rx, render.clone(), waiting, quit.clone());
+    let runtime = Runtime::new(editor.clone(), rx, tx.clone(), render.clone(), waiting, quit.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
+    runtime.set_globals(
+        engine
+            .globals()
+            .iter()
+            .map(|name| name.resolve().to_string())
+            .collect(),
+    );
     if options.load_init {
         if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
             engine::load_file(&mut engine, &path)?;
@@ -211,16 +228,24 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
 pub fn eval_once(source: &str) -> Result<String, String> {
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
     let render = RenderSlot::new();
-    let (_tx, rx) = crossbeam_channel::unbounded();
+    let (tx, rx) = crossbeam_channel::unbounded();
     let runtime = Runtime::new(
         editor,
         rx,
+        tx,
         render,
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
     let mut engine = engine::create_engine(&runtime);
     engine::load_core(&mut engine, None)?;
+    runtime.set_globals(
+        engine
+            .globals()
+            .iter()
+            .map(|name| name.resolve().to_string())
+            .collect(),
+    );
     let value = engine
         .run(source.to_string())
         .map_err(|error| error.to_string())?;

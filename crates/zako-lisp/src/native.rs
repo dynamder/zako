@@ -5,8 +5,10 @@ pub mod buffer;
 pub mod display;
 pub mod events;
 pub mod files;
+pub mod lsp;
 pub mod syntax;
 pub mod system;
+pub mod tree;
 pub mod window;
 
 use std::sync::Arc;
@@ -58,5 +60,7 @@ pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     display::register(engine, runtime.clone());
     events::register(engine, runtime.clone());
     files::register(engine, runtime.clone());
+    lsp::register(engine, runtime.clone());
+    tree::register(engine, runtime.clone());
     system::register(engine, runtime);
 }

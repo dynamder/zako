@@ -84,3 +84,9 @@
       (string=? text "\t")
       (string=? text "\n")
       (string=? text "\r")))
+
+(provide
+  string-prefix? string-suffix? string-join alist-remove
+  alist-set alist-get filter any
+  find-first vector->list list-take common-prefix-2
+  common-prefix value->string replicate string-whitespace?)

@@ -1,5 +1,7 @@
 ;;; messages.scm --- echo area plus a small *messages* log.
 
+(require "util.scm")
+
 (define *messages* '())
 (define *message-limit* 200)
 
@@ -24,3 +26,7 @@
 
 (define (current-message)
   (if (null? *messages*) "" (car *messages*)))
+
+(define (messages-list) *messages*)
+
+(provide clear-echo message error-message message* current-message messages-list)

@@ -1,0 +1,13 @@
+[package]
+name = "zako-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Minimal LSP client: stdio transport, JSON-RPC framing, request correlation"
+
+[dependencies]
+crossbeam-channel = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# std::io::pipe is enough for the loop-back tests.

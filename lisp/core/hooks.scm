@@ -1,5 +1,8 @@
 ;;; hooks.scm --- simple symbol-keyed hook lists.
 
+(require "util.scm")
+(require "messages.scm")
+
 (define *hooks* '())
 
 (define (hook-functions name)
@@ -24,3 +27,5 @@
         (lambda (error) (error-message (string-append "Hook error: " (value->string error))))
         (function)))
     (hook-functions name)))
+
+(provide hook-functions add-hook remove-hook run-hooks)

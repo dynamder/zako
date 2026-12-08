@@ -15,7 +15,9 @@ use super::{n, s, vector};
 use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
+    {
+        let rt = rt.clone();
+        engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
         if rt.is_quit() {
             return Ok(event_value(InputEvent::Quit));
         }
@@ -39,7 +41,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             rt.request_quit();
         }
         Ok(event_value(event))
-    });
+        });
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn("%post-async", move |topic: String, payload: String| {
+            rt.post(topic, payload);
+        });
+    }
 }
 
 fn event_value(event: InputEvent) -> SteelVal {
@@ -66,6 +75,9 @@ fn event_value(event: InputEvent) -> SteelVal {
             s(kind.as_str()),
         ]),
         InputEvent::Quit => vector(vec![s("quit")]),
+        InputEvent::Async { topic, payload } => {
+            vector(vec![s("async"), s(topic), s(payload)])
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 ;;; window.scm --- window commands and queries.
 
+(require "util.scm")
+
 (define (selected-window) (%selected-window))
 (define (window-list) (vector->list (%window-list)))
 (define (window-buffer window) (%window-buffer window))
@@ -14,3 +16,7 @@
 (define (other-window) (%other-window))
 (define (recenter) (%window-recenter! (selected-window)))
 (define (window-scroll-by delta) (%window-scroll-by! (selected-window) delta))
+
+(provide
+  delete-window other-window recenter selected-window split-window-below
+  split-window-right window-body-height window-list)

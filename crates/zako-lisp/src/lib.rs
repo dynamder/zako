@@ -1,6 +1,8 @@
 //! zako-lisp: Steel engine + native primitives + owner-thread runtime.
 
 pub mod engine;
+pub mod lang;
+pub mod lsp;
 pub mod native;
 pub mod owner;
 pub mod runtime;

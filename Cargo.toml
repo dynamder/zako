@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/zako",
     "crates/zako-core",
+    "crates/zako-lang",
+    "crates/zako-lsp",
     "crates/zako-lisp",
     "crates/zako-platform",
     "crates/zako-render",
@@ -17,6 +19,8 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 zako-core = { path = "crates/zako-core" }
+zako-lang = { path = "crates/zako-lang" }
+zako-lsp = { path = "crates/zako-lsp" }
 zako-lisp = { path = "crates/zako-lisp" }
 zako-platform = { path = "crates/zako-platform" }
 zako-render = { path = "crates/zako-render" }
@@ -34,6 +38,9 @@ crossbeam-channel = "=0.5.16"
 encoding_rs = "=0.8.35"
 chardetng = "=0.1.17"
 thiserror = "=2.0.21"
+tree-sitter = "=0.26.13"
+tree-sitter-scheme = "=0.25.0"
+serde_json = "1.0.157"
 
 # Debug builds of Steel spend most of their startup compiling the prelude in
 # unoptimized form. Optimize the dependency even in dev so `cargo run` stays

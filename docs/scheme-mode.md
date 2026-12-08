@@ -96,10 +96,12 @@ TAB 调用 buffer-local `indent-line-function`。`scm-indent-line` 的规则：
 
 ### 4.3 RET / C-j
 
-终端里 Enter 就是 `C-m`，本轮**不重绑 C-m**：
+Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 
-- `C-m` 仍是 `newline`；`electric-indent-mode` 打开时，只在代码上下文自动缩进，
+- `Enter` 绑定 `newline`；`electric-indent-mode` 打开时，只在代码上下文自动缩进，
   字符串/注释里不缩进。
+- `C-m` 只在终端真的报出 Ctrl-M（kitty keyboard protocol）时才到达；默认不绑，
+  老终端上按 Ctrl-M 等价于按 Enter，这是终端限制，不是绑定层的别名。
 - `C-j` 在 `scm-mode-map` 里绑 `newline-and-indent`，显式缩进。
 - 如果 point 正好在闭括号前（electric-pair 留下的 `|)`），回车会先插入换行和
   主体缩进，闭括号留在行尾，避免出现“把闭括号当成当前行”的 0 缩进。

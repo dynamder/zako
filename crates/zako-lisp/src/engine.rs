@@ -1,4 +1,5 @@
-//! Steel engine setup: embedded Scheme core, native registration, init files.
+//! Steel engine setup: loading the on-disk Scheme core, native registration and
+//! init files. The core is never embedded in the binary.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,62 +9,32 @@ use steel::steel_vm::engine::Engine;
 use crate::native;
 use crate::runtime::Runtime;
 
-/// Scheme core files, in load order. Embedded with `include_str!` so a
-/// release binary does not depend on the checkout; `ZAKO_CORE_DIR` switches
-/// to disk files for development and hot reload.
-pub const CORE_FILES: &[(&str, &str)] = &[
-    ("util", include_str!("../../../lisp/core/util.scm")),
-    ("vars", include_str!("../../../lisp/core/vars.scm")),
-    ("messages", include_str!("../../../lisp/core/messages.scm")),
-    ("hooks", include_str!("../../../lisp/core/hooks.scm")),
-    ("keymap", include_str!("../../../lisp/core/keymap.scm")),
-    ("buffer", include_str!("../../../lisp/core/buffer.scm")),
-    ("window", include_str!("../../../lisp/core/window.scm")),
-    ("undo", include_str!("../../../lisp/core/undo.scm")),
-    ("files", include_str!("../../../lisp/core/files.scm")),
-    ("modes", include_str!("../../../lisp/core/modes.scm")),
-    (
-        "minibuffer",
-        include_str!("../../../lisp/core/minibuffer.scm"),
-    ),
-    ("commands", include_str!("../../../lisp/core/commands.scm")),
-    ("scm", include_str!("../../../lisp/core/scm.scm")),
-    (
-        "command-loop",
-        include_str!("../../../lisp/core/command-loop.scm"),
-    ),
-    ("init", include_str!("../../../lisp/core/init.scm")),
-];
-
-pub fn core_source() -> String {
-    let mut source = String::new();
-    for (name, text) in CORE_FILES {
-        source.push_str(&format!("; ==== lisp/core/{name}.scm ====\n"));
-        source.push_str(text);
-        if !text.ends_with('\n') {
-            source.push('\n');
-        }
-    }
-    source
-}
-
+/// Load the Scheme core from disk.
+///
+/// There is no file list here on purpose: `init.scm` is the entry module and
+/// every other file declares its own `require`/`provide` edges. Adding a core
+/// file means adding a `require` line in Scheme, not editing Rust.
 pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), String> {
-    if let Some(dir) = core_dir {
-        for (name, _) in CORE_FILES {
-            let path = dir.join(format!("{name}.scm"));
-            let source = format!("(load \"{}\")", scheme_path(&path));
-            engine
-                .run(source)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-        }
-        return Ok(());
+    let dir = match core_dir {
+        Some(dir) => dir.to_path_buf(),
+        None => zako_platform::core_dir().ok_or_else(|| {
+            "cannot find lisp/core; set ZAKO_CORE_DIR to the directory holding init.scm"
+                .to_string()
+        })?,
+    };
+    let entry = dir.join("init.scm");
+    if !entry.is_file() {
+        return Err(format!("missing core entry point: {}", entry.display()));
     }
-
-    let source = core_source();
+    // The entry is `load`ed, not `require`d: every module it pulls in binds its
+    // exports into the entry's scope, which for a loaded file is the global
+    // environment. That keeps the editor's top level (user `eval`, test
+    // scripts, the Rust-called `command-loop`) seeing the whole core.
+    let source = format!("(load \"{}\")", scheme_path(&entry));
     engine
         .run(source)
-        .map(|_| ())
-        .map_err(|error| format!("loading embedded core: {error}"))
+        .map_err(|error| format!("{}: {error}", entry.display()))?;
+    Ok(())
 }
 
 pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
@@ -151,6 +122,7 @@ mod tests {
         let runtime = Runtime::new(
             editor,
             rx,
+            tx.clone(),
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -165,11 +137,70 @@ mod tests {
     }
 
     #[test]
-    fn embedded_core_loads_and_interrupts() {
+    fn scheme_buffers_get_highlight_runs() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
         let (runtime, _tx) = test_runtime();
         let mut engine = create_engine(&runtime);
-        load_core(&mut engine, None).expect("embedded core");
+        load_core(&mut engine, None).expect("core from disk");
+
+        engine
+            .run(
+                r#"
+                (let ((buffer (get-buffer-create "*highlight-test*")))
+                  (set-buffer buffer)
+                  (insert "(define x 1) ; note")
+                  (%set-buffer-language! buffer "scheme")
+                  (%redisplay))
+                "#
+                .to_string(),
+            )
+            .expect("highlight pass");
+
+        let editor = runtime.editor.lock();
+        let buffer = editor
+            .buffers
+            .get(editor.current_buffer)
+            .expect("current buffer");
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let keyword = editor.faces.id("keyword").expect("keyword face");
+        let comment = editor.faces.id("comment").expect("comment face");
+        assert!(
+            layer.runs.iter().any(|run| run.face == keyword),
+            "no keyword run: {:?}",
+            layer.runs
+        );
+        assert!(
+            layer.runs.iter().any(|run| run.face == comment),
+            "no comment run: {:?}",
+            layer.runs
+        );
+    }
+
+    #[test]
+    fn async_events_reach_the_event_stream() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+
+        runtime.post("test-topic", "42");
+        let value = engine
+            .run("(let ((event (%next-event))) (vector-ref event 1))".to_string())
+            .expect("async event should be queued")
+            .pop()
+            .expect("one value");
+        match value {
+            steel::SteelVal::StringV(text) => assert_eq!(text.as_str(), "test-topic"),
+            other => panic!("unexpected event value: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn core_loads_and_interrupts() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
 
         engine
             .run("(define (zako-runaway) (let loop () (loop)))".to_string())

@@ -4,6 +4,9 @@
 ;;; by value while `define-key` still mutates the same map. Commands are
 ;;; stored as symbols; `run-command` resolves the symbol at call time.
 
+(require "util.scm")
+(require "vars.scm")
+
 (define (make-keymap)
   (vector 'keymap '()))
 
@@ -35,7 +38,9 @@
 ;; Buffer-local overlay map. `#f` means "use the global map only".
 (define-buffer-local *local-keymap* #f)
 
-(define *key-prefix* '())
+(define *key-prefix* (box '()))
+(define (key-prefix) (unbox *key-prefix*))
+(define (set-key-prefix! value) (set-box! *key-prefix* value))
 
 (define (kbd spec)
   (vector->list (%kbd spec)))
@@ -70,4 +75,9 @@
         (keymap-prefix? global-map key))))
 
 (define (current-key-prefix)
-  *key-prefix*)
+  (key-prefix))
+
+(provide
+  *local-keymap* define-key global-map kbd key-prefix key-prefix?
+  key-sequence-string keymap-clear! keymap-entries lookup-key-exact
+  make-keymap set-key-prefix! use-local-map)

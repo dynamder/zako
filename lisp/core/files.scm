@@ -1,5 +1,9 @@
 ;;; files.scm --- visiting, saving and loading files.
 
+(require "util.scm")
+(require "messages.scm")
+(require "buffer.scm")
+
 (define (expand-file-name path) (%expand-file-name path))
 (define (file-exists? path) (%file-exists? path))
 (define (file-directory? path) (%file-directory? path))
@@ -39,3 +43,8 @@
       (error-message (string-append "Load error: " (value->string error))))
     (load (expand-file-name path))
     (message (string-append "Loaded " path))))
+
+(provide
+  basename default-directory dirname directory-files expand-file-name
+  file-directory? file-exists? insert-file-contents load-scheme-file
+  save-buffer-to-file save-current-buffer visit-file)

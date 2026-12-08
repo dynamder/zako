@@ -1,5 +1,8 @@
 ;;; buffer.scm --- wrappers around the native buffer primitives.
 
+(require "util.scm")
+(require "vars.scm")
+
 (define (current-buffer) (%current-buffer))
 (define (set-buffer buffer) (%focus-buffer buffer) buffer)
 (define (buffer-name buffer) (%buffer-name buffer))
@@ -58,3 +61,10 @@
   (car (line-bounds (current-line-index))))
 (define (end-of-line-position)
   (car (cdr (line-bounds (current-line-index)))))
+
+(provide
+  beginning-of-line-position buffer-char-at buffer-file-name buffer-list
+  buffer-modified? buffer-name buffer-names buffer-substring buffer-text
+  char-line current-buffer current-line-index delete-region find-buffer
+  get-buffer-create goto-char insert kill-buffer-object line-bounds
+  line-number-at-pos point point-max region set-buffer set-buffer-file-name!)

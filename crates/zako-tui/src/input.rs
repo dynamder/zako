@@ -126,19 +126,19 @@ mod tests {
             map_key(press(KeyCode::Tab, KeyModifiers::empty()))
                 .unwrap()
                 .key,
-            "C-i"
+            "Tab"
         );
         assert_eq!(
             map_key(press(KeyCode::Enter, KeyModifiers::empty()))
                 .unwrap()
                 .key,
-            "C-m"
+            "Enter"
         );
         assert_eq!(
             map_key(press(KeyCode::Esc, KeyModifiers::empty()))
                 .unwrap()
                 .key,
-            "C-["
+            "Esc"
         );
         assert_eq!(
             map_key(press(KeyCode::Left, KeyModifiers::SHIFT))

@@ -73,7 +73,8 @@ window → undo → files → modes → minibuffer → commands → scm → comm
 - keymap：可变 vector `#(keymap ALIST)`；global + buffer-local，key 是 canonical
   chord 串（`"C-x C-s"`）；prefix 查询 local/global 取并集。
 - `kbd` 走 Rust `%kbd`（`zako_core::key::parse_kbd`），TUI 与 `kbd` 共用同一套
-  canonical alias：`Tab→C-i`、`Enter→C-m`、`Esc→C-[`、`C-Space→C-@`。
+  canonical 拼写：命名键保留自己的名字（`Enter`/`Tab`/`Esc`/`Backspace`），**不再**
+  折叠成 `C-m`/`C-i`/`C-[`；只有 `C-Space`/`C-@` 归一成 `C-@`。
 - minibuffer：普通 Scheme 循环，内部调 `%next-event`/`%redisplay`；支持 C-g、Backspace、
   TAB 公共前缀补全、paste、resize。
 - buffer-local：显式表 + `define-buffer-local` / `setq-local` / `with-buffer-locals`。
@@ -124,9 +125,48 @@ window → undo → files → modes → minibuffer → commands → scm → comm
 7. **`C-x C-c` 只保存有文件的 buffer**；未命名 buffer 会被直接放弃，后续应逐 buffer 询问。
 8. **owner panic 时**：`QuitOnDrop` 会通知 UI 退终端；但如果 panic 发生在 native 持锁
    期间，`parking_lot::Mutex` 不会 poison，后续无人再访问，安全。
-9. **Steel 跨编译单元重定义**：`load` 新单元不会更新旧单元已编译的调用点。命令表
-   存 symbol + 调用时 `eval` 让命令级重定义生效；改 helper/macro 需重启进程。
-   详见 [`scheme-mode.md`](scheme-mode.md) 第 1 节。
+9. **Steel 跨编译单元重定义**：`load` 新单元不会更新旧单元已编译的调用点；改
+   helper/macro 仍需重启进程。命令表改为**存函数闭包**（`register-command!` 的第三
+   参数），因为模块内的绑定带 mangling，从 `vars.scm` 里 `eval` 符号拿不到。`load`
+   会重跑顶层注册，所以"改命令定义后重新 load"仍然有效；单独 `eval` 一个已注册命令
+   的 `define` 不会再刷新命令表。
+10. **core 完全从磁盘加载**（M6-0）：16 个 core 文件都是 `require` 模块，各自声明
+    `require`/`provide`；`init.scm` 是组合根，被 Rust `load` 后把其余模块拉进全局
+    环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`（`ZAKO_CORE_DIR`、当前目录
+    或可执行文件祖先），找不到会明确报错。模块缓存意味着 `C-c C-l` 重载 core 文件只在
+    首次生效——热重载语义待单独设计，见 [`language.md`](language.md) 4.5。
+11. **发布布局**：由于 core 在磁盘上，发布时 `lisp/` 必须和二进制一起分发（放在
+    二进制旁边即可被找到）。打包/首次解压策略尚未决定。
+12. **大文件高亮（暂缓，后续专项处理）**：文件超过 500k 字符时关闭语法高亮。实测
+    （release）：509 KiB 每次按键重解析 13 ms、2.1 MiB 73 ms；成本来自 tree-sitter
+    对整篇文档的词法扫描（`tree.edit` 只省子树构造，不省扫描），可视区查询本身只有
+    3–11 ms 且只在滚动时发生。500k 是按「13 ms/键仍在手感临界点」定的保守值，不是
+    硬性技术边界；debug 构建大约再慢 3–4 倍。后续两条路：`Parser::set_included_ranges`
+    只解析可视区（需要一套降级模式，此时结构导航/缩进不可用），或把解析挪到后台线程。
+    等 L2 落地、有大文件真实用例后再评估，见 [`language.md`](language.md) 6.4。
+13. **LSP 请求等待会阻塞 owner**：`M-.` / hover 在 native 里同步等响应（3 s 超时），
+    期间 C-g 不生效。server 正常时毫秒级；设计里的「事件泵」尚未实现。
+14. **LSP 启动会先等 server 索引工作区**（steel-language-server 在 initialize 之前
+    遍历 cwd 下所有 `.scm`），大仓库启动慢；超时 15 s。默认不自动启动，`M-x lsp-start`。
+15. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能
+    不受影响；`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
+
+## 8.1 构建注意（Windows / tree-sitter）
+
+tree-sitter 的 grammar 是 C 代码，由 `cc` crate 编译。本机 MSVC 的 `cl.exe` 会失败：
+
+```
+cl: 命令行 error D8050 :无法执行 c1.dll: 未能将命令行放入调试记录中
+```
+
+`/Z7`、`/Zi`、`CFLAGS=/Z0` 都试过无效；换 clang-cl（ABI 兼容，仍用 MSVC 的 link.exe）：
+
+```powershell
+$env:CC = "C:\Program Files\LLVM\bin\clang-cl.exe"
+cargo build --offline -p zako
+```
+
+产物会缓存，之后不需要再设置。详见 [`language.md`](language.md) 6.5。
 
 ## 9. 验证命令
 

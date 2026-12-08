@@ -21,6 +21,55 @@ fn id_of(value: usize) -> zako_core::BufferId {
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     {
         let rt = rt.clone();
+        engine.register_fn(
+            "%set-buffer-language!",
+            move |buffer: usize, language: String| -> Result<(), SteelErr> {
+                let mut editor = rt.editor.lock();
+                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+                buffer.language = if language.is_empty() {
+                    None
+                } else {
+                    Some(language)
+                };
+                // Force a rehighlight against the new grammar.
+                buffer.highlight = None;
+                Ok(())
+            },
+        );
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn(
+            "%overlay-add",
+            move |buffer: usize,
+                  start: usize,
+                  end: usize,
+                  face: String|
+                  -> Result<usize, SteelErr> {
+                let mut editor = rt.editor.lock();
+                let face = editor
+                    .faces
+                    .id(&face)
+                    .ok_or_else(|| err(format!("unknown face: {face}")))?;
+                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+                if start > end || end > buffer.rope.len_chars() {
+                    return Err(err("overlay range out of bounds"));
+                }
+                Ok(buffer.overlays.add(start, end, face.0) as usize)
+            },
+        );
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn("%overlay-clear", move |buffer: usize| -> Result<(), SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+            buffer.overlays.clear();
+            Ok(())
+        });
+    }
+    {
+        let rt = rt.clone();
         engine.register_fn("%current-buffer", move || -> usize {
             key_to_u64(rt.editor.lock().current_buffer) as usize
         });

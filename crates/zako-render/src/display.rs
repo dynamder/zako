@@ -6,7 +6,7 @@ use std::sync::Arc;
 use parking_lot::{Condvar, Mutex};
 use zako_core::Rect as CoreRect;
 
-use crate::face::{FaceId, FaceTable};
+use zako_core::face::{FaceId, FaceTable};
 
 pub type Rect = CoreRect;
 

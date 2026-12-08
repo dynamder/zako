@@ -10,6 +10,9 @@ pub enum InputEvent {
     Paste(String),
     Focus(bool),
     Quit,
+    /// Posted by a background subsystem (LSP, timers, ...). Scheme dispatches
+    /// it by topic before the next key is read; it never reaches the keymap.
+    Async { topic: String, payload: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

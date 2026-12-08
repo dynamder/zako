@@ -11,6 +11,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::encoding::{self, Eol, TextEncoding};
 use crate::error::{CoreError, Result};
 use crate::grapheme;
+use crate::diagnostics::Diagnostic;
+use crate::highlight::HighlightLayer;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
 use crate::undo::UndoLog;
@@ -32,6 +34,12 @@ pub struct Buffer {
     pub encoding: TextEncoding,
     pub read_only: bool,
     pub mode_name: String,
+    /// Grammar to highlight with; set by the major mode, `None` disables it.
+    pub language: Option<String>,
+    /// Filled by `zako-lang`; the renderer only reads it.
+    pub highlight: Option<HighlightLayer>,
+    /// Pushed by the language server; the renderer underlines the ranges.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Buffer {
@@ -52,6 +60,9 @@ impl Buffer {
             encoding: TextEncoding::utf8(),
             read_only: false,
             mode_name: "fundamental-mode".to_string(),
+            language: None,
+            highlight: None,
+            diagnostics: Vec::new(),
         }
     }
 

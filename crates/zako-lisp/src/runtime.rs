@@ -5,19 +5,33 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use zako_core::{Editor, InputEvent};
+
+use crate::lang::LangState;
+use crate::lsp::Session;
 use zako_render::{Chrome, FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
     pub editor: Arc<Mutex<Editor>>,
     pub input: Receiver<InputEvent>,
+    /// Sending half of the same channel, so background threads can inject
+    /// events through [`Runtime::post`].
+    pub input_tx: Sender<InputEvent>,
     pub render: Arc<RenderSlot>,
     /// True while the owner is blocked in `%next-event`.
     pub waiting: Arc<AtomicBool>,
     pub quit: Arc<AtomicBool>,
     chrome: Mutex<ChromeState>,
+    /// Parsers, trees and highlight layers, one per buffer.
+    pub(crate) lang: Mutex<LangState>,
+    /// The language server, once started.
+    pub(crate) lsp: Mutex<Option<Arc<Session>>>,
+    pub(crate) lsp_status: Mutex<String>,
+    /// Globals defined in the running engine, exported to the language server
+    /// so host-provided natives are not reported as free identifiers.
+    pub(crate) globals: Mutex<Vec<String>>,
     pub started: Instant,
 }
 
@@ -32,6 +46,7 @@ impl Runtime {
     pub fn new(
         editor: Arc<Mutex<Editor>>,
         input: Receiver<InputEvent>,
+        input_tx: Sender<InputEvent>,
         render: Arc<RenderSlot>,
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
@@ -39,12 +54,26 @@ impl Runtime {
         Arc::new(Self {
             editor,
             input,
+            input_tx,
             render,
             waiting,
             quit,
             chrome: Mutex::new(ChromeState::default()),
+            lang: Mutex::new(LangState::default()),
+            lsp: Mutex::new(None),
+            lsp_status: Mutex::new("off".to_string()),
+            globals: Mutex::new(Vec::new()),
             started: Instant::now(),
         })
+    }
+
+    /// Inject an asynchronous event into the owner's stream. Callable from
+    /// any thread; ordering is preserved by the channel.
+    pub fn post(&self, topic: impl Into<String>, payload: impl Into<String>) {
+        let _ = self.input_tx.send(InputEvent::Async {
+            topic: topic.into(),
+            payload: payload.into(),
+        });
     }
 
     pub fn set_minibuffer(&self, state: Option<(String, String)>) {
@@ -75,10 +104,79 @@ impl Runtime {
         self.quit.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    pub fn set_globals(&self, globals: Vec<String>) {
+        *self.globals.lock() = globals;
+    }
+
+    pub fn globals(&self) -> Vec<String> {
+        self.globals.lock().clone()
+    }
+
+    pub fn lsp_session(&self) -> Option<Arc<Session>> {
+        self.lsp.lock().clone()
+    }
+
+    pub fn set_lsp(&self, session: Option<Arc<Session>>, status: impl Into<String>) {
+        *self.lsp.lock() = session;
+        *self.lsp_status.lock() = status.into();
+    }
+
+    pub fn lsp_status(&self) -> String {
+        self.lsp_status.lock().clone()
+    }
+
+    /// Feed server notifications into buffer state.
+    pub fn pump_lsp(&self, editor: &mut Editor) {
+        let Some(session) = self.lsp_session() else {
+            return;
+        };
+        let (notifications, _logs, exited) = session.drain();
+        for (method, params) in notifications {
+            if std::env::var_os("ZAKO_LSP_DEBUG").is_some() {
+                eprintln!("lsp: event {method}");
+            }
+            if method == "textDocument/publishDiagnostics" {
+                crate::lsp::apply_diagnostics(editor, &params);
+            }
+        }
+        if let Some(reason) = exited {
+            self.set_lsp(None, format!("exited: {reason}"));
+        }
+        // stderr is drained but deliberately not surfaced: servers log timings
+        // and progress on every change and would drown the echo area.
+    }
+
+    /// Queue full-text sync for every visible buffer with a language.
+    pub fn sync_lsp(&self, editor: &Editor) {
+        let Some(session) = self.lsp_session() else {
+            return;
+        };
+        for (_, buffer) in editor.buffers.iter() {
+            let Some(path) = buffer.file.as_ref() else {
+                continue;
+            };
+            // Fall back to the extension: buffers can be opened programmatically
+            // without a major mode running.
+            let Some(language) = crate::lang::buffer_language(buffer) else {
+                continue;
+            };
+            let uri = crate::lsp::path_to_uri(path);
+            session.queue_update(
+                &uri,
+                language.id,
+                buffer.rope.to_string(),
+                buffer.version,
+            );
+        }
+    }
+
     pub fn redisplay(&self) {
         let chrome = self.chrome();
         let frame = {
             let mut editor = self.editor.lock();
+            self.pump_lsp(&mut editor);
+            self.sync_lsp(&editor);
+            self.lang.lock().refresh(&mut editor);
             let selected = editor.selected_window_id();
             editor.ensure_point_visible(selected);
             build_frame(&editor, &chrome)

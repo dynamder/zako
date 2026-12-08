@@ -168,6 +168,31 @@
 (check "with-handler value" 7
        (with-handler (lambda (error) 0) (+ 3 4)))
 
+;; --- faces and overlays ----------------------------------------------------
+
+(check-true "define-face returns a user id"
+            (>= (%define-face "accent" "red" "default" #t #f #f #f) 7))
+(check "face-id is stable" (%face-id "accent") (%define-face "accent" "red" "default" #t #f #f #f))
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "abcdef")
+(let ((id (%overlay-add (current-buffer) 1 4 "accent")))
+  (check-true "overlay-add returns an id" (>= id 0))
+  (%overlay-clear (current-buffer))
+  (%redisplay))
+
+;; --- async events ----------------------------------------------------------
+
+(let ((seen ""))
+  (on-async 'ping (lambda (payload) (set! seen payload)))
+  (dispatch-async! "ping" "42")
+  (check "async handler runs" "42" seen))
+
+(off-async 'ping)
+(dispatch-async! "ping" "ignored")
+(check "unhandled async reports" "Unhandled async event: ping" (current-message))
+
 ;; --- summary -------------------------------------------------------------
 
 (message (string-append "core tests passed: " (number->string *checks*) " checks"))

@@ -1,6 +1,13 @@
 ;;; modes.scm --- major/minor modes, buffer-local policy and shared editing
 ;;; helpers.
 
+(require "util.scm")
+(require "vars.scm")
+(require "messages.scm")
+(require "hooks.scm")
+(require "keymap.scm")
+(require "buffer.scm")
+
 (define-buffer-local major-mode 'fundamental-mode)
 (define-buffer-local mode-name "Fundamental")
 (define-buffer-local comment-start "#")
@@ -32,6 +39,8 @@
 ;; as an alias for older init files and documentation.
 (define-derived-mode scm-mode "Scheme"
   (setq-local comment-start ";")
+  ;; The grammar is a buffer-local decision, not a global default.
+  (%set-buffer-language! (current-buffer) "scheme")
   (run-hooks 'scm-mode-hook))
 
 (define scheme-mode scm-mode)
@@ -163,3 +172,10 @@
 
 ;; v1 has no highlighting; scm-mode only sets buffer-local policy.
 (define (font-lock-mode . ignored) #t)
+
+(provide
+  comment-start define-minor-mode electric-indent-mode
+  electric-pair-close-skip? electric-pair-delete-backward
+  electric-pair-insert-char electric-pair-mode fundamental-mode
+  indent-line-function major-mode maybe-set-auto-mode-for-name
+  minor-mode-enabled? mode-name scm-mode set-auto-mode)

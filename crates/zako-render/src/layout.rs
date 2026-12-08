@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+use zako_core::overlay::Overlay;
+use zako_core::highlight::HighlightRun;
 use zako_core::{Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
-use crate::face::{FaceId, FaceTable};
+use zako_core::face::FaceId;
 
 /// State that lives in Scheme (minibuffer, echo area) and is passed in at
 /// redisplay time. Rust does not store Scheme values.
@@ -23,7 +25,7 @@ pub struct Chrome {
 
 pub fn build_frame(editor: &Editor, chrome: &Chrome) -> FrameDisplay {
     let size = editor.size;
-    let faces = Arc::new(FaceTable::default());
+    let faces = Arc::new(editor.faces.clone());
     let mut windows = Vec::new();
 
     for window_id in editor.selected_frame().leaves() {
@@ -40,9 +42,9 @@ pub fn build_frame(editor: &Editor, chrome: &Chrome) -> FrameDisplay {
             Some(TextLine::new(
                 clip_text(&text, window.rect.w as usize),
                 if selected {
-                    FaceId::ModeLine
+                    FaceId::MODE_LINE
                 } else {
-                    FaceId::ModeLineInactive
+                    FaceId::MODE_LINE_INACTIVE
                 },
             ))
         } else {
@@ -83,35 +85,86 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 
     for row in 0..rows {
         let line_index = start_line + row;
-        let text = if line_index < buffer.line_count() {
+        let (text, faces) = if line_index < buffer.line_count() {
             let (start, end) = buffer.line_bounds(line_index);
+            let overlays = buffer.overlays.overlapping(start, end);
+            let highlight: Vec<HighlightRun> = buffer
+                .highlight
+                .as_ref()
+                .map(|layer| layer.overlapping(start, end).copied().collect())
+                .unwrap_or_default();
+            let diagnostics: Vec<HighlightRun> = buffer
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.start < end && diagnostic.end > start)
+                .filter_map(|diagnostic| {
+                    let name = match diagnostic.severity {
+                        1 => "error",
+                        2 => "warning",
+                        _ => "info",
+                    };
+                    let face = editor.faces.id(name)?;
+                    Some(HighlightRun {
+                        start: diagnostic.start,
+                        end: diagnostic.end,
+                        face,
+                    })
+                })
+                .collect();
             render_line(
                 &buffer.rope.slice(start..end).to_string(),
+                start,
+                &highlight,
+                &diagnostics,
+                &overlays,
                 window.hscroll,
                 width,
                 tab_width,
             )
         } else {
-            String::new()
+            (String::new(), Vec::new())
         };
         lines.push(LineDisplay {
             row: window.rect.y + row as u16,
             text,
-            faces: Vec::<FaceRun>::new(),
+            faces,
         });
     }
     lines
 }
 
-fn render_line(text: &str, hscroll: usize, width: usize, tab_width: usize) -> String {
+/// Render one buffer line to display text and collect face runs from overlays.
+///
+/// Overlay ranges are buffer char indices, while `FaceRun` offsets index the
+/// rendered string (tabs expanded, horizontal scroll applied). Every emitted
+/// grapheme records both ranges so the two coordinate systems cannot drift
+/// apart.
+fn render_line(
+    text: &str,
+    base: usize,
+    highlight: &[HighlightRun],
+    diagnostics: &[HighlightRun],
+    overlays: &[Overlay],
+    hscroll: usize,
+    width: usize,
+    tab_width: usize,
+) -> (String, Vec<FaceRun>) {
     if width == 0 {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let tab_width = tab_width.max(1);
     let mut out = String::new();
     let mut column = 0usize;
     let mut visible = 0usize;
+    let mut char_index = base;
+    let mut out_chars = 0usize;
+    // (buffer start, buffer end, display start, display len)
+    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
+
     for grapheme in text.graphemes(true) {
+        let grapheme_chars = grapheme.chars().count();
+        let start_char = char_index;
+        char_index += grapheme_chars;
         let advance = if grapheme == "\t" {
             tab_width - (column % tab_width)
         } else {
@@ -132,13 +185,74 @@ fn render_line(text: &str, hscroll: usize, width: usize, tab_width: usize) -> St
         }
         if grapheme == "\t" {
             out.push_str(&" ".repeat(advance));
+            spans.push((start_char, char_index, out_chars, advance));
+            out_chars += advance;
         } else {
             out.push_str(grapheme);
+            spans.push((start_char, char_index, out_chars, grapheme_chars));
+            out_chars += grapheme_chars;
         }
         column += advance;
         visible += advance;
     }
-    out
+
+    if (highlight.is_empty() && diagnostics.is_empty() && overlays.is_empty()) || out_chars == 0 {
+        return (out, Vec::new());
+    }
+
+    // Paint overlays in ascending priority: later entries overwrite earlier
+    // ones, matching `OverlaySet::overlapping` order.
+    let mut slots: Vec<Option<FaceId>> = vec![None; out_chars];
+    // Syntax first, then overlays: later writes win per character.
+    for run in highlight {
+        for &(from, to, display_start, display_len) in &spans {
+            if to <= run.start || from >= run.end {
+                continue;
+            }
+            for slot in &mut slots[display_start..display_start + display_len] {
+                *slot = Some(run.face);
+            }
+        }
+    }
+    for run in diagnostics {
+        for &(from, to, display_start, display_len) in &spans {
+            if to <= run.start || from >= run.end {
+                continue;
+            }
+            for slot in &mut slots[display_start..display_start + display_len] {
+                *slot = Some(run.face);
+            }
+        }
+    }
+    for overlay in overlays {
+        for &(from, to, display_start, display_len) in &spans {
+            if to <= overlay.start || from >= overlay.end {
+                continue;
+            }
+            for slot in &mut slots[display_start..display_start + display_len] {
+                *slot = Some(FaceId(overlay.face));
+            }
+        }
+    }
+
+    let mut runs: Vec<FaceRun> = Vec::new();
+    let mut index = 0;
+    while index < slots.len() {
+        let Some(face) = slots[index] else {
+            index += 1;
+            continue;
+        };
+        let start = index;
+        while index < slots.len() && slots[index] == Some(face) {
+            index += 1;
+        }
+        runs.push(FaceRun {
+            start,
+            len: index - start,
+            face,
+        });
+    }
+    (out, runs)
 }
 
 fn clip_text(text: &str, width: usize) -> String {
@@ -174,7 +288,7 @@ fn chrome_lines(
             vec![FaceRun {
                 start: 0,
                 len: prompt_chars,
-                face: FaceId::MinibufferPrompt,
+                face: FaceId::MINIBUFFER_PROMPT,
             }]
         } else {
             Vec::new()
@@ -184,7 +298,7 @@ fn chrome_lines(
         cursor = Some((column as u16, bottom));
         TextLine {
             text: clip_text(&text, width),
-            face: FaceId::Minibuffer,
+            face: FaceId::MINIBUFFER,
             runs,
         }
     });
@@ -194,9 +308,9 @@ fn chrome_lines(
             TextLine::new(
                 clip_text(message, width),
                 if chrome.echo_error {
-                    FaceId::EchoError
+                    FaceId::ECHO_ERROR
                 } else {
-                    FaceId::Echo
+                    FaceId::ECHO
                 },
             )
         })
@@ -274,6 +388,29 @@ mod tests {
         // 12 columns: 世界 is 4 cells, 3 CJK would be 6 + ... clipped safely.
         assert!(UnicodeWidthStr::width(lines[1].text.as_str()) <= 12);
         assert_eq!(lines[1].text, "你好世界");
+    }
+
+    #[test]
+    fn overlays_become_face_runs() {
+        use zako_core::{Color, Face};
+
+        let mut editor = editor_with("a\tbc\n", (20, 6));
+        let accent = editor.faces.define("accent", Face::fg(Color::Red));
+        let id = editor.current_buffer;
+        editor.buffers[id].overlays.add(2, 4, accent.0);
+
+        let frame = build_frame(&editor, &Chrome::default());
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "a       bc");
+        // The tab expands to eight columns, so `bc` starts at display char 8.
+        assert_eq!(
+            line.faces,
+            vec![FaceRun {
+                start: 8,
+                len: 2,
+                face: accent,
+            }]
+        );
     }
 
     #[test]

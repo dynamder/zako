@@ -30,9 +30,21 @@
 (let ((buffer (get-buffer-create "fundamental-test")))
   (set-buffer buffer)
   (fundamental-mode)
-  (check "fundamental keeps global C-j" 'newline (lookup-key-exact "C-j"))
+  ;; Emacs binds C-j globally to newline-and-indent; it degrades to a plain
+  ;; newline when the mode has no indent function.
+  (check "fundamental keeps global C-j" 'newline-and-indent (lookup-key-exact "C-j"))
   (check "fundamental clears indent fn" #f (indent-line-function))
   (kill-buffer-object buffer))
+
+;; --- default keymap policy ----------------------------------------------
+;; Chords that crossterm cannot deliver distinctly must not be bound: C-i is
+;; Tab, C-m is Enter, C-[ is Esc, and 0x1F (C-_ / C-/) arrives as C-7.
+
+(check "C-m is not bound" #f (lookup-key-exact "C-m"))
+(check "C-i is not bound" #f (lookup-key-exact "C-i"))
+(check "C-[ is not bound" #f (lookup-key-exact "C-["))
+(check "C-_ is not bound" #f (lookup-key-exact "C-_"))
+(check "undo has a reliable binding" 'undo (lookup-key-exact "C-x u"))
 
 ;; --- indentation ---------------------------------------------------------
 
@@ -88,7 +100,7 @@
 
 (reset-buffer! "(define (f)")
 (goto-char (point-max))
-(handle-key "C-m")
+(handle-key "Enter")
 (check "RET auto-indents in code"
        "(define (f)\n  "
        (buffer-text (current-buffer)))
@@ -125,6 +137,38 @@
 (check "backward sexp" 0 (point))
 (kill-sexp)
 (check "kill sexp" " c" (buffer-text (current-buffer)))
+
+;; --- structural navigation (syntax tree) ---------------------------------
+
+(reset-buffer! "(a b) c")
+(forward-node)
+(check "forward node over a form" 5 (point))
+(backward-node)
+(check "backward node to form start" 0 (point))
+
+(reset-buffer! "(define (f x)\n  (+ x 1))\n")
+(goto-char 19)
+(up-node)
+(check "up node to enclosing form" 16 (point))
+
+(goto-char 19)
+(mark-node)
+(check "mark node keeps point at end" 20 (point))
+(check "mark node sets mark at start" 19 (car (region)))
+
+(let ((buffer (current-buffer)))
+  (goto-char 19)
+  (describe-node)
+  (check "describe node reports kind" #t (string-prefix? "symbol" (current-message))))
+
+;; --- indentation inside literals -----------------------------------------
+
+(reset-buffer! "(display \"one\n  two\")\n")
+(goto-char (line-start 1))
+(scm-indent-line)
+(check "multi-line string line is left alone"
+       "(display \"one\n  two\")\n"
+       (buffer-text (current-buffer)))
 
 ;; --- evaluation ----------------------------------------------------------
 

@@ -244,22 +244,83 @@ pub struct LineDisplay {
 `execute!` batch。Windows 上 `PopKeyboardEnhancementFlags` 返回 `Unsupported`；
 放在前面会让 leave 永远不执行。旧 spike 就是这样，除 WT 的 ConPTY 自动兜底外都会残留。
 
-### 5.3 按键
+### 5.3 键位
 
-- Windows 上 crossterm 的 kitty keyboard enhancement 恒为 false；Alacritty 默认也不区分。
-  TUI 不能依赖 kitty。
-- keymap lookup 先做 canonical alias：
+#### 总原则：默认键位照抄 Emacs
 
-```
-Tab      -> C-i
-Enter    -> C-m
-Esc      -> C-[
-C-Space  -> C-@
-```
+默认表以 Emacs 为基准。只有两类情况才偏离：
 
-- `Ctrl-Backspace`、`Shift-Left` 等按终端实际事件建别名；不假设所有终端一致。
-- `kbd` 解析出的 key 与事件归一化后的 key 使用同一套 canonical 表示。
-- GUI 再提供完整区分；TUI 的 alias 规则保留。
+1. **Emacs 的键在终端上有歧义**（crossterm 会把控制字符改写成命名键，绑上去等于没绑）；
+2. **功能在 Emacs 里不存在**，没有可抄的绑定。
+
+偏离必须在下面两张表里登记理由；新增命令先查 Emacs，模式内命令走 `C-c` 前缀。
+
+#### 终端歧义：哪些 chord 不能进默认表
+
+crossterm 在 raw 模式下对字节的改写：
+
+- `0x09` → `Tab`，所以 `C-i` 永远收不到；
+- `0x0D` → `Enter`，所以 `C-m` 永远收不到（Unix pty）；
+- `0x1B` → `Esc`，所以 `C-[` 永远收不到；
+- `0x7F` → `Backspace`，所以 `C-?` 永远收不到；
+- `0x1C..0x1F` → `C-4`..`C-7`，所以 `C-\`、`C-]`、`C-^`、`C-_`、`C-/` 都不可靠。
+
+可用的控制键是 `0x01..0x1A` 里没被命名键占用的 `C-a`..`C-z`。`C-j` 属于这一档，
+但只在 raw 模式下成立——TUI 始终开 raw 模式，所以它算可靠，这个前提写在实现里。
+
+`C-@`（`0x00`）保留：`Ctrl-Space` / `Ctrl-@` / `Ctrl-2` 发出的是同一个事件，属于
+"一个事件的多个物理键"，不是"按 A 触发 B"的冲突，Emacs 也是这么处理的。
+
+#### 与 Emacs 一致的默认绑定
+
+| 键 | 命令 | Emacs 对应 |
+|---|---|---|
+| `C-f/b` `C-n/p` `C-a/e` | 字符 / 行移动 | 同 |
+| `M-f/b` | 词移动 | 同 |
+| `C-v` / `M-v` | 翻页 / 反向翻页 | 同 |
+| `M-<` / `M->` | buffer 首尾 | 同 |
+| `C-l` | recenter | 同 |
+| `C-d` / `Backspace` / `C-k` | 删字符 / 退格 / kill 行 | 同 |
+| `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank | 同 |
+| `C-x u` | undo | 同 |
+| `C-x C-f/s/w` `C-x i` `C-x C-c` | 文件 | 同 |
+| `C-x b/k` | buffer | 同 |
+| `C-x 2/3/o/0/1` | window | 同 |
+| `C-x C-e` | eval-last-sexp | 同 |
+| `M-x` `M-;` | 命令 / 注释 | 同 |
+| `C-g` | keyboard-quit | 同 |
+| `Enter` / `Tab` / `C-j` | newline / indent / newline-and-indent | `RET` / `TAB` / `C-j` |
+
+#### 已登记的偏离
+
+| 命令 | Emacs | zako | 理由 |
+|---|---|---|---|
+| undo | `C-/`（另 `C-_`、`C-x u`） | 只留 `C-x u` | 前两个会被终端改写成 `C-7`；`C-x u` 是 Emacs 原有绑定 |
+| 退格 | `DEL` / `C-h`（终端擦除字符为 `^H` 时） | `Backspace` 与 `C-h` 都绑 `delete-backward-char` | 复刻 Emacs `normal-erase-is-backspace` 对 `erase=^H` 终端的处理 |
+| 取消 | `ESC ESC ESC` | `Esc`、`C-g` | 终端里 Esc 是独立命名键；Emacs 的三连 Esc 在终端上同样受 ESC 前缀影响 |
+| 结构节点移动 | `C-M-n/p/u` = 前进列表 / 后退列表 / 上一层列表 | `C-M-n/p/u` = forward-node / backward-node / up-node | Emacs 没有通用语法节点导航；`C-M-u` 语义与上一层一致 |
+| scm-mode 的 `C-c` 命令组 | scheme-mode 的 binding 更杂 | `C-c C-e/r/b/l/k/p/i` | 这些是 zako 特有的求值/加载命令 |
+
+#### 层级沿用 Emacs
+
+同一条命令的三种粒度用同一个字母区分，这一点与 Emacs 相同：
+
+| 修饰 | 粒度 | 例子 |
+|---|---|---|
+| `C-` | 字符 / 行 | `C-f`、`C-d` |
+| `M-` | 词 / 句子 | `M-f`、`M-d` |
+| `C-M-` | 结构（sexp / form） | `C-M-f`、`C-M-k` |
+
+同时存在 `C-x` 与 `M-x` 时，`M-x` 必须是同一动作的更粗粒度版本，不能是无关命令。
+新增命令先确定它属于哪一层。
+
+#### 其他
+
+- Windows 上 crossterm 的 kitty keyboard enhancement 为 false，Alacritty 默认也不支持；
+  TUI 不依赖 kitty。
+- 命名键保留自己的拼写，不折叠成控制字符。
+- `kbd` 解析和 TUI 的规范拼写是同一套：`zako_core::key`。
+- GUI 后端以后提供真键盘事件，这套规则只约束默认表。
 
 ### 5.4 IME
 

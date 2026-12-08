@@ -242,3 +242,6 @@ C-Space  -> C-@      （终端可能送 NUL/空格，按终端实测调整）
    grapheme cluster。
 6. **颜色检测是启发式**：最终应支持 `--color=truecolor|256|16` 覆盖，并读取终端能力
    （Windows Terminal 可用 OSC 查询，但跨终端复杂）。
+
+> 注：上表的 `Enter→C-m` / `Tab→C-i` / `Esc→C-[` 别名已在 M6 取消，命名键保留自己的
+> 拼写，理由见 [`design.md`](design.md) 5.3。本文其余部分是当时的实测记录，未改动。

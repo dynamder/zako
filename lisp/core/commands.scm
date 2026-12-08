@@ -1,11 +1,29 @@
 ;;; commands.scm --- the v1 command set and the per-event dispatcher.
 
-(define *running* #t)
-(define *kill-ring* "")
-(define *mark-active* #f)
+(require "util.scm")
+(require "vars.scm")
+(require "messages.scm")
+(require "keymap.scm")
+(require "buffer.scm")
+(require "window.scm")
+(require "undo.scm")
+(require "files.scm")
+(require "modes.scm")
+(require "minibuffer.scm")
+
+(define *running* (box #t))
+(define (running?) (unbox *running*))
+(define (set-running! value) (set-box! *running* value))
+
+(define *kill-ring* (box ""))
+(define (kill-ring) (unbox *kill-ring*))
+(define (set-kill-ring! value) (set-box! *kill-ring* value))
+
+(define *mark-active* (box #f))
+(define (set-mark-active! value) (set-box! *mark-active* value))
 
 (define (zako-quit)
-  (set! *running* #f)
+  (set-running! #f)
   (%quit!))
 
 (define (run-command command)
@@ -41,24 +59,24 @@
 (define (handle-key key)
   (clear-echo)
   (cond
-    ((and (not (null? *key-prefix*))
-          (or (string=? key "C-g") (string=? key "C-[")))
-     (set! *key-prefix* '())
+    ((and (not (null? (key-prefix)))
+          (or (string=? key "C-g") (string=? key "Esc")))
+     (set-key-prefix! '())
      (message "Quit"))
     (else
-      (let* ((sequence (append *key-prefix* (list key)))
+      (let* ((sequence (append (key-prefix) (list key)))
              (key-string (key-sequence-string sequence))
              (command (lookup-key-exact key-string)))
         (cond
           (command
-           (set! *key-prefix* '())
+           (set-key-prefix! '())
            (run-command command))
           ((key-prefix? key-string)
-           (set! *key-prefix* sequence)
+           (set-key-prefix! sequence)
            (message (string-append key-string " -")))
           (else
-           (let ((was-prefix (not (null? *key-prefix*))))
-             (set! *key-prefix* '())
+           (let ((was-prefix (not (null? (key-prefix)))))
+             (set-key-prefix! '())
              (if (and (not was-prefix) (self-insert-key key))
                  #t
                  (message (string-append key-string " is undefined"))))))))))
@@ -78,6 +96,50 @@
       ((string=? kind "focus") #f)
       ((string=? kind "mouse") #f)
       (else #f))))
+
+;; --- structural navigation ------------------------------------------------
+;; Grammar-agnostic: positions come from the syntax tree, so a new major mode
+;; inherits these commands without new Rust code.
+
+(define (forward-node)
+  (let ((position (%tree-forward-node (current-buffer) (point))))
+    (if (= position (point))
+        (message "No next node")
+        (goto-char position))))
+
+(define (backward-node)
+  (let ((position (%tree-backward-node (current-buffer) (point))))
+    (if (= position (point))
+        (message "No previous node")
+        (goto-char position))))
+
+(define (up-node)
+  (let ((range (%tree-node-parent (current-buffer) (point))))
+    (if (= (vector-length range) 0)
+        (message "No enclosing node")
+        (goto-char (vector-ref range 0)))))
+
+(define (mark-node)
+  (let ((range (%tree-node-range (current-buffer) (point))))
+    (if (= (vector-length range) 0)
+        (message "No node at point")
+        (begin
+          (%set-buffer-mark! (current-buffer) (vector-ref range 0))
+          (set-mark-active! #t)
+          (goto-char (vector-ref range 1))
+          (message "Marked node")))))
+
+(define (describe-node)
+  (let* ((buffer (current-buffer))
+         (kind (%tree-node-kind buffer (point)))
+         (range (%tree-node-range buffer (point))))
+    (if (or (string=? kind "") (= (vector-length range) 0))
+        (message "No node at point")
+        (message (string-append kind
+                                " "
+                                (number->string (vector-ref range 0))
+                                "-"
+                                (number->string (vector-ref range 1)))))))
 
 ;; --- movement -------------------------------------------------------------
 
@@ -190,14 +252,14 @@
 
 (define (set-mark-command)
   (%set-buffer-mark! (current-buffer) (point))
-  (set! *mark-active* #t)
+  (set-mark-active! #t)
   (message "Mark set"))
 
 (define (kill-region)
   (let ((bounds (region)))
     (if bounds
         (let ((start (car bounds)) (end (car (cdr bounds))))
-          (set! *kill-ring* (buffer-substring start end))
+          (set-kill-ring! (buffer-substring start end))
           (delete-region start end)
           (%clear-buffer-mark! (current-buffer))
           (message "Killed region"))
@@ -207,12 +269,12 @@
   (let ((bounds (region)))
     (if bounds
         (let ((start (car bounds)) (end (car (cdr bounds))))
-          (set! *kill-ring* (buffer-substring start end))
+          (set-kill-ring! (buffer-substring start end))
           (message "Saved region"))
         (message "No mark set"))))
 
 (define (yank)
-  (insert *kill-ring*))
+  (insert (kill-ring)))
 
 (define (kill-line)
   (let* ((line (current-line-index))
@@ -221,7 +283,7 @@
          (start (point)))
     (cond
       ((< start end)
-       (set! *kill-ring* (buffer-substring start end))
+       (set-kill-ring! (buffer-substring start end))
        (delete-region start end))
       ((< start (point-max))
        (delete-region start (+ start 1)))
@@ -362,14 +424,14 @@
         (load-scheme-file path))))
 
 (define (keyboard-quit)
-  (set! *key-prefix* '())
+  (set-key-prefix! '())
   (message "Quit"))
 
 (define (view-messages)
   (let ((buffer (get-buffer-create "*messages*")))
     (set-buffer buffer)
     (delete-region 0 (point-max))
-    (insert (string-join (reverse *messages*) "\n"))
+    (insert (string-join (reverse (messages-list)) "\n"))
     (goto-char 0)
     (message "Viewing *messages*")))
 
@@ -447,3 +509,15 @@
 (register-command! 'load-file "Load a Scheme file." load-file-command)
 (register-command! 'keyboard-quit "Cancel the current prefix or command." keyboard-quit)
 (register-command! 'view-messages "Show the *messages* log." view-messages)
+
+(provide
+  backward-char backward-word copy-region delete-backward-char delete-char
+  delete-other-windows eval-last-sexp execute-extended-command find-file
+  backward-node describe-node forward-char forward-node forward-word
+  handle-event handle-key indent-for-tab-command mark-node up-node
+  insert-file keyboard-quit kill-buffer kill-line kill-region
+  move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
+  move-end-of-line newline newline-and-indent next-line previous-line
+  run-command running? save-buffer save-buffers-kill-emacs scroll-down
+  scroll-up set-kill-ring! set-mark-active! set-mark-command set-running!
+  switch-to-buffer write-file yank)

@@ -1,6 +1,6 @@
 use std::env;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn home_dir() -> PathBuf {
     env::var_os("USERPROFILE")
@@ -45,13 +45,36 @@ pub fn init_file() -> PathBuf {
     config_dir().join("init.scm")
 }
 
-/// Development checkout core directory, if it exists.
-pub fn core_dev_dir() -> Option<PathBuf> {
+/// Directory holding the Scheme core (`init.scm` plus its modules).
+///
+/// The core always comes from disk; there is no embedded copy. Search order:
+/// `ZAKO_CORE_DIR`, the checkout under the current directory, then `lisp/core`
+/// beside the executable and at each parent (which covers both `target/debug`
+/// and a packaged install that ships `lisp/` next to the binary).
+pub fn core_dir() -> Option<PathBuf> {
     if let Some(value) = env::var_os("ZAKO_CORE_DIR") {
         return Some(PathBuf::from(value));
     }
-    let local = env::current_dir().ok()?.join("lisp").join("core");
-    if local.is_dir() { Some(local) } else { None }
+    if let Ok(cwd) = env::current_dir() {
+        let local = cwd.join("lisp").join("core");
+        if is_core(&local) {
+            return Some(local);
+        }
+    }
+    let mut dir = env::current_exe().ok()?.parent()?.to_path_buf();
+    // Test binaries live several levels deep (target/debug/build/<crate>/<hash>/out).
+    for _ in 0..8 {
+        let candidate = dir.join("lisp").join("core");
+        if is_core(&candidate) {
+            return Some(candidate);
+        }
+        dir = dir.parent()?.to_path_buf();
+    }
+    None
+}
+
+fn is_core(dir: &Path) -> bool {
+    dir.join("init.scm").is_file()
 }
 
 /// Create the Steel package directory and point `STEEL_HOME` at it.

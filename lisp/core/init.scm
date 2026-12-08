@@ -1,8 +1,26 @@
 ;;; init.scm --- default key bindings and startup state.
 
+(require "util.scm")
+(require "faces.scm")
+(require "vars.scm")
+(require "messages.scm")
+(require "events.scm")
+(require "hooks.scm")
+(require "keymap.scm")
+(require "buffer.scm")
+(require "window.scm")
+(require "undo.scm")
+(require "files.scm")
+(require "modes.scm")
+(require "minibuffer.scm")
+(require "commands.scm")
+(require "lsp.scm")
+(require "scm.scm")
+(require "command-loop.scm")
+
 (define (install-default-keymap)
   (keymap-clear! global-map)
-  (set! *key-prefix* '())
+  (set-key-prefix! '())
 
   ;; Movement
   (define-key global-map (kbd "C-f") 'forward-char)
@@ -22,16 +40,17 @@
   ;; Editing
   (define-key global-map (kbd "C-d") 'delete-char)
   (define-key global-map (kbd "Backspace") 'delete-backward-char)
-  (define-key global-map (kbd "C-m") 'newline)
-  (define-key global-map (kbd "C-j") 'newline)
-  (define-key global-map (kbd "C-i") 'indent-for-tab-command)
+  ;; Some terminals send ^H for the Backspace key; accept it as the same
+  ;; action instead of leaving those users unable to delete backwards.
+  (define-key global-map (kbd "C-h") 'delete-backward-char)
+  (define-key global-map (kbd "Enter") 'newline)
+  (define-key global-map (kbd "C-j") 'newline-and-indent)
+  (define-key global-map (kbd "Tab") 'indent-for-tab-command)
   (define-key global-map (kbd "C-k") 'kill-line)
   (define-key global-map (kbd "C-@") 'set-mark-command)
   (define-key global-map (kbd "C-w") 'kill-region)
   (define-key global-map (kbd "M-w") 'copy-region)
   (define-key global-map (kbd "C-y") 'yank)
-  (define-key global-map (kbd "C-/") 'undo)
-  (define-key global-map (kbd "C-_") 'undo)
 
   ;; Files and buffers
   (define-key global-map (kbd "C-x C-f") 'find-file)
@@ -53,11 +72,12 @@
 
   ;; Misc
   (define-key global-map (kbd "M-x") 'execute-extended-command)
+  (define-key global-map (kbd "M-.") 'lsp-goto-definition)
   (define-key global-map (kbd "C-g") 'keyboard-quit)
-  (define-key global-map (kbd "C-[") 'keyboard-quit))
+  (define-key global-map (kbd "Esc") 'keyboard-quit))
 
 (define (zako-init)
-  (set! *running* #t)
+  (set-running! #t)
   (install-default-keymap)
   (if (buffer-file-name (current-buffer))
       (set-auto-mode)

@@ -1,9 +1,15 @@
 //! Canonical key spelling shared by the TUI backend, `kbd` and keymaps.
 //!
-//! TUI terminals cannot distinguish `Tab`/`C-i`, `Enter`/`C-m` or
-//! `Esc`/`C-[`; those all collapse to the canonical control spelling. Named
-//! keys keep their capitalisation (`Backspace`, `S-Left`, `F5`), printable
-//! characters stay literal (`A`, `你`, ` `) unless a modifier is present.
+//! Named keys keep their own name (`Enter`, `Tab`, `Esc`, `Backspace`, `F5`).
+//! They are deliberately *not* folded into `C-m`/`C-i`/`C-[`: most terminals
+//! send Enter as CR, which is indistinguishable from Ctrl-M, so binding `C-m`
+//! would silently mean "Enter" on those terminals and never fire as Ctrl-M.
+//! Keeping the two spellings apart lets a terminal that does report Ctrl-M
+//! (kitty keyboard protocol) bind it separately, and makes the common binding
+//! ("Enter inserts a newline") say what the user actually presses.
+//!
+//! Printable characters stay literal (`A`, `你`, ` `) unless a modifier is
+//! present.
 
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -12,17 +18,8 @@ use unicode_segmentation::UnicodeSegmentation;
 /// `base` is either a single character or one of the named keys
 /// (`Backspace`, `Left`, `F5`, ...).
 pub fn chord(base: &str, ctrl: bool, alt: bool, shift: bool) -> String {
-    // Aliases mandated by the terminal matrix in docs/design.md 5.3.
-    if !alt {
-        match base {
-            "Tab" if !shift => return "C-i".to_string(),
-            "Enter" if !ctrl => return "C-m".to_string(),
-            "Esc" if !ctrl => return "C-[".to_string(),
-            " " if ctrl => return "C-@".to_string(),
-            _ => {}
-        }
-    }
-    if ctrl && !alt && base.eq_ignore_ascii_case("space") {
+    // Ctrl-Space arrives as NUL on every terminal, so it has one spelling.
+    if ctrl && !alt && (base == " " || base.eq_ignore_ascii_case("space")) {
         return "C-@".to_string();
     }
 
@@ -166,10 +163,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn terminal_aliases() {
-        assert_eq!(chord("Tab", false, false, false), "C-i");
-        assert_eq!(chord("Enter", false, false, false), "C-m");
-        assert_eq!(chord("Esc", false, false, false), "C-[");
+    fn named_keys_keep_their_own_spelling() {
+        assert_eq!(chord("Tab", false, false, false), "Tab");
+        assert_eq!(chord("Enter", false, false, false), "Enter");
+        assert_eq!(chord("Esc", false, false, false), "Esc");
+        // Ctrl-M / Ctrl-I stay separate: a terminal that reports them can bind
+        // them, and Enter/Tab are not silently aliased onto them.
+        assert_eq!(chord("m", true, false, false), "C-m");
+        assert_eq!(chord("i", true, false, false), "C-i");
         assert_eq!(chord(" ", true, false, false), "C-@");
         assert_eq!(chord("i", true, false, false), "C-i");
         assert_eq!(chord("x", false, true, false), "M-x");

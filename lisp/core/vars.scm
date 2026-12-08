@@ -1,5 +1,7 @@
 ;;; vars.scm --- buffer-local variables, command registry, define-command.
 
+(require "util.scm")
+
 (define *buffer-local-defaults* '())
 (define *buffer-locals* '())
 (define *commands* '())
@@ -37,18 +39,22 @@
 (define (clear-buffer-locals! buffer)
   (set! *buffer-locals* (alist-remove buffer *buffer-locals*)))
 
-(define (register-command! symbol doc . ignored)
-  ;; Keymaps and M-x store symbols, and the function is resolved at call time.
-  ;; That makes redefining a command through `eval`/`load` take effect without
-  ;; rebuilding the command table. The old function argument is accepted and
-  ;; ignored for compatibility with the first prototype.
-  (set! *commands* (cons (list symbol doc) (alist-remove symbol *commands*)))
-  symbol)
+(define (register-command! symbol doc . rest)
+  ;; Store the function value rather than resolving the symbol later: a module
+  ;; mangles its own bindings, so evaluating the symbol from here would not find
+  ;; a command defined inside a module. Two-argument registrations still fall
+  ;; back to symbol resolution in `command-lookup`.
+  (let ((function (if (null? rest) #f (car rest))))
+    (set! *commands* (cons (list symbol doc function)
+                           (alist-remove symbol *commands*)))
+    symbol))
 
 (define (command-lookup symbol)
-  (if (assq symbol *commands*)
-      (with-handler (lambda (error) #f) (eval symbol))
-      #f))
+  (let ((entry (assq symbol *commands*)))
+    (cond
+      ((not entry) #f)
+      ((car (cdr (cdr entry))) (car (cdr (cdr entry))))
+      (else (with-handler (lambda (error) #f) (eval symbol))))))
 
 (define (command-doc symbol)
   (let ((entry (assq symbol *commands*)))
@@ -82,3 +88,9 @@
      (begin
        (define (name) body ...)
        (register-command! 'name doc name))]))
+
+(provide
+  register-buffer-local-default! buffer-local-table buffer-local-value
+  set-buffer-local! buffer-local-bound? clear-buffer-locals!
+  register-command! command-lookup command-doc command-symbols command-names
+  define-buffer-local setq-local with-buffer-locals define-command)

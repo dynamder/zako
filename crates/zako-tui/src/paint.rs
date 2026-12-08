@@ -23,7 +23,7 @@ pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
                     line.row,
                     rect.width,
                     &line.text,
-                    FaceId::Default,
+                    FaceId::DEFAULT,
                     &line.faces,
                     &display.faces,
                 );

@@ -1,5 +1,9 @@
 ;;; minibuffer.scm --- a small Scheme event loop for prompts.
 
+(require "util.scm")
+(require "messages.scm")
+(require "events.scm")
+
 (define (set-minibuffer! active prompt input)
   (%set-minibuffer! active prompt input))
 
@@ -26,7 +30,7 @@
   (set-minibuffer! #t prompt initial)
   (%redisplay)
   (let loop ((text initial))
-    (let* ((event (%next-event))
+    (let* ((event (next-event))
            (kind (vector-ref event 0)))
       (cond
         ((string=? kind "key")
@@ -35,10 +39,10 @@
              ((string=? key "C-g")
               (minibuffer-finish)
               (error "Quit"))
-             ((string=? key "C-m")
+             ((string=? key "Enter")
               (minibuffer-finish)
               text)
-             ((string=? key "C-i")
+             ((string=? key "Tab")
               (let ((completed (minibuffer-complete text table)))
                 (set-minibuffer! #t prompt completed)
                 (%redisplay)
@@ -75,3 +79,6 @@
 
 (define (completing-read prompt initial table)
   (minibuffer-loop prompt initial table))
+
+(provide
+  completing-read minibuffer-finish read-from-minibuffer)

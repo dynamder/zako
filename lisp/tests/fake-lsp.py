@@ -1,0 +1,112 @@
+"""A minimal LSP server used by the zako integration checks.
+
+Not a real analyzer: it answers initialize/definition/hover and publishes one
+fixed diagnostic whenever a document is opened or changed, which is enough to
+exercise the client end to end.
+"""
+
+import json
+import sys
+
+URI = None
+
+
+def read_message():
+    headers = {}
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.decode("ascii", "replace").strip()
+        if not line:
+            break
+        key, _, value = line.partition(":")
+        headers[key.strip().lower()] = value.strip()
+    length = int(headers.get("content-length", "0"))
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def write_message(message):
+    body = json.dumps(message).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body))
+    sys.stdout.buffer.write(body)
+    sys.stdout.buffer.flush()
+
+
+def publish(uri):
+    write_message(
+        {
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": uri,
+                "diagnostics": [
+                    {
+                        "range": {
+                            "start": {"line": 0, "character": 0},
+                            "end": {"line": 0, "character": 3},
+                        },
+                        "severity": 1,
+                        "message": "fake error",
+                    }
+                ],
+            },
+        }
+    )
+
+
+def main():
+    global URI
+    while True:
+        message = read_message()
+        if message is None:
+            return
+        method = message.get("method")
+        if method == "initialize":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {"capabilities": {"textDocumentSync": 1}},
+                }
+            )
+        elif method == "initialized":
+            continue
+        elif method == "textDocument/didOpen":
+            URI = message["params"]["textDocument"]["uri"]
+            publish(URI)
+        elif method == "textDocument/didChange":
+            URI = message["params"]["textDocument"]["uri"]
+            publish(URI)
+        elif method == "textDocument/definition":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "uri": URI,
+                        "range": {
+                            "start": {"line": 1, "character": 2},
+                            "end": {"line": 1, "character": 7},
+                        },
+                    },
+                }
+            )
+        elif method == "textDocument/hover":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {"contents": {"kind": "plaintext", "value": "fake hover"}},
+                }
+            )
+        elif method == "shutdown":
+            write_message({"jsonrpc": "2.0", "id": message["id"], "result": None})
+        elif method == "exit":
+            return
+        elif "id" in message:
+            write_message({"jsonrpc": "2.0", "id": message["id"], "result": None})
+
+
+if __name__ == "__main__":
+    main()

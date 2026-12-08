@@ -1,0 +1,20 @@
+;;; faces.scm --- default colours for syntax highlighting.
+;;;
+;;; A face that is never defined simply does not paint, which is how `variable`
+;;; stays plain text instead of colouring every symbol.
+
+(%define-face "keyword" "cyan" "" #t #f #f #f)
+(%define-face "string" "green" "" #f #f #f #f)
+(%define-face "comment" "gray" "" #f #t #f #f)
+(%define-face "number" "magenta" "" #f #f #f #f)
+(%define-face "constant" "light-magenta" "" #f #f #f #f)
+(%define-face "function" "light-blue" "" #f #f #f #f)
+(%define-face "operator" "light-yellow" "" #f #f #f #f)
+(%define-face "delimiter" "dark-gray" "" #f #f #f #f)
+(%define-face "type" "light-cyan" "" #f #f #f #f)
+
+;; Diagnostics are underlined rather than recoloured: crossterm has no wavy
+;; underline, so severity is carried by colour plus a solid underline.
+(%define-face "error" "light-red" "" #f #f #t #f)
+(%define-face "warning" "light-yellow" "" #f #f #t #f)
+(%define-face "info" "light-blue" "" #f #f #t #f)

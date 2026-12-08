@@ -5,6 +5,16 @@
 ;;; All heavy syntax scanning is in Rust; this file only encodes scheme-mode
 ;;; policy.
 
+(require "util.scm")
+(require "vars.scm")
+(require "messages.scm")
+(require "hooks.scm")
+(require "keymap.scm")
+(require "buffer.scm")
+(require "files.scm")
+(require "modes.scm")
+(require "commands.scm")
+
 ;; --- syntax helpers ------------------------------------------------------
 
 (define (syntax-state-at position)
@@ -70,45 +80,38 @@
     (cons 'do 2)
     (cons 'receive 1)))
 
-(define (scm-align-first-arg open first-arg open-col fallback)
-  (if (and (>= first-arg 0)
-           (= (char-line first-arg) (char-line open)))
-      (%buffer-display-col (current-buffer) first-arg)
-      fallback))
-
+;; The policy table stays here; `%tree-indent-context` only reports generic
+;; facts about the enclosing branch node (columns, head text, completed args).
 (define (scm-indent-column)
-  (let* ((bol (beginning-of-line-position))
-         (state (syntax-state-at bol))
-         (depth (vector-ref state 0))
-         (open (vector-ref state 1))
-         (in-string (vector-ref state 2))
-         (in-comment (vector-ref state 3)))
+  (let ((context (%tree-indent-context (current-buffer) (beginning-of-line-position))))
     (cond
-      ((or in-string in-comment) #f)
-      ((= depth 0) 0)
-      ((< open 0) 0)
-      ((line-starts-with-close?)
-       (%buffer-display-col (current-buffer) open))
+      ;; Inside a multi-line string or comment: leave the line alone.
+      ((= (vector-length context) 0) 0)
+      ((vector-ref context 5) #f)
       (else
-       (let* ((open-col (%buffer-display-col (current-buffer) open))
-              (arg-index (vector-ref state 4))
-              (first-arg (vector-ref state 5))
-              (head (vector-ref state 6))
-              (head-is-list (vector-ref state 7))
-              (spec (if (string=? head "")
-                        #f
-                        (assq (string->symbol head) *scm-indent-specs*))))
+       (let ((open-col (vector-ref context 0))
+             (first-arg-col (vector-ref context 1))
+             (head (vector-ref context 2))
+             (arg-index (vector-ref context 3))
+             (head-is-branch (vector-ref context 4)))
          (cond
-           ((and spec (eq? (cdr spec) 'body))
-            (+ open-col 2))
-           ((and spec (number? (cdr spec)))
-            (if (< arg-index (cdr spec))
-                (scm-align-first-arg open first-arg open-col (+ open-col 2))
-                (+ open-col 2)))
-           (head-is-list
-            (scm-align-first-arg open first-arg open-col (+ open-col 1)))
+           ((< open-col 0) 0)
+           ((line-starts-with-close?) open-col)
            (else
-            (scm-align-first-arg open first-arg open-col (+ open-col 2)))))))))
+            (let ((spec (if (string=? head "")
+                            #f
+                            (assq (string->symbol head) *scm-indent-specs*))))
+              (cond
+                ((and spec (eq? (cdr spec) 'body))
+                 (+ open-col 2))
+                ((and spec (number? (cdr spec)))
+                 (if (< arg-index (cdr spec))
+                     (if (>= first-arg-col 0) first-arg-col (+ open-col 2))
+                     (+ open-col 2)))
+                (head-is-branch
+                 (if (>= first-arg-col 0) first-arg-col (+ open-col 1)))
+                (else
+                 (if (>= first-arg-col 0) first-arg-col (+ open-col 2))))))))))))
 
 (define (scm-indent-line)
   (let ((column (scm-indent-column)))
@@ -164,7 +167,7 @@
         (message "No sexp")
         (begin
           (%set-buffer-mark! (current-buffer) start)
-          (set! *mark-active* #t)
+          (set-mark-active! #t)
           (goto-char end)
           (message "Mark set")))))
 
@@ -174,7 +177,7 @@
     (if (< end 0)
         (message "No sexp")
         (begin
-          (set! *kill-ring* (buffer-substring start end))
+          (set-kill-ring! (buffer-substring start end))
           (delete-region start end)
           (message "Killed sexp")))))
 
@@ -199,7 +202,7 @@
     (if bounds
         (begin
           (%set-buffer-mark! (current-buffer) (vector-ref bounds 0))
-          (set! *mark-active* #t)
+          (set-mark-active! #t)
           (goto-char (vector-ref bounds 1))
           (message "Mark set"))
         (message "No defun at point"))))
@@ -371,6 +374,9 @@
 (define-key scm-mode-map (kbd "C-M-e") 'end-of-defun)
 (define-key scm-mode-map (kbd "C-M-h") 'mark-defun)
 (define-key scm-mode-map (kbd "C-M-SPC") 'mark-sexp)
+(define-key scm-mode-map (kbd "C-M-n") 'forward-node)
+(define-key scm-mode-map (kbd "C-M-p") 'backward-node)
+(define-key scm-mode-map (kbd "C-M-u") 'up-node)
 (define-key scm-mode-map (kbd "C-M-x") 'eval-defun)
 
 (define-key scm-mode-map (kbd "C-c C-e") 'eval-defun)
@@ -380,12 +386,19 @@
 (define-key scm-mode-map (kbd "C-c C-k") 'check-parens)
 (define-key scm-mode-map (kbd "C-c C-p") 'match-paren)
 (define-key scm-mode-map (kbd "C-c C-i") 'indent-region)
+(define-key scm-mode-map (kbd "C-c C-h") 'lsp-hover)
+(define-key scm-mode-map (kbd "C-c C-d") 'lsp-show-diagnostics)
 
 ;; --- registration and mode hook -----------------------------------------
 
 (register-command! 'forward-sexp "Move over the next sexp." forward-sexp)
 (register-command! 'backward-sexp "Move over the previous sexp." backward-sexp)
 (register-command! 'mark-sexp "Set mark after the next sexp." mark-sexp)
+(register-command! 'forward-node "Move over the next syntax node." forward-node)
+(register-command! 'backward-node "Move before the previous syntax node." backward-node)
+(register-command! 'up-node "Move to the start of the enclosing node." up-node)
+(register-command! 'mark-node "Mark the syntax node at point." mark-node)
+(register-command! 'describe-node "Show the node kind and range at point." describe-node)
 (register-command! 'kill-sexp "Kill the next sexp." kill-sexp)
 (register-command! 'beginning-of-defun "Move to the start of the defun." beginning-of-defun)
 (register-command! 'end-of-defun "Move to the end of the defun." end-of-defun)
@@ -406,3 +419,7 @@
   (electric-indent-mode 1))
 
 (add-hook 'scm-mode-hook scm-mode-setup)
+
+(provide
+  backward-sexp check-parens comment-dwim eval-defun eval-region
+  forward-sexp indent-region kill-sexp match-paren scm-indent-line)

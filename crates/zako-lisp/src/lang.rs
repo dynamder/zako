@@ -1,0 +1,148 @@
+//! Per-buffer parsing and highlighting.
+//!
+//! Owned by the owner thread (behind a mutex only because natives reach it
+//! through `Arc<Runtime>`). Parsing happens under the editor lock for now; the
+//! buffer text is small and `zako-lang` only reads a snapshot.
+
+use std::collections::HashMap;
+use std::ops::Range;
+
+use zako_core::face::FaceTable;
+use zako_core::highlight::HighlightLayer;
+use zako_core::ids::BufferId;
+use zako_core::{Buffer, Editor};
+use zako_lang::highlight::Highlighter;
+use zako_lang::parse::Document;
+use zako_lang::{Language, language_for_id, language_for_path};
+use zako_lang::Tree;
+
+/// Above this size highlighting is skipped: the parse budget is per keystroke.
+const MAX_HIGHLIGHT_CHARS: usize = 500_000;
+
+#[derive(Default)]
+pub struct LangState {
+    documents: HashMap<BufferId, Document>,
+    highlighters: HashMap<&'static str, Highlighter>,
+}
+
+impl LangState {
+    /// Re-highlight every buffer whose version moved. Cheap when nothing
+    /// changed: the layer remembers the version it was built from.
+    pub fn refresh(&mut self, editor: &mut Editor) {
+        // Highlighting is viewport-scoped: only what is on screen is queried
+        // again, so cost tracks the window instead of the file size.
+        let mut visible: HashMap<BufferId, Range<usize>> = HashMap::new();
+        for window in editor.windows.values() {
+            let Some(buffer) = editor.buffers.get(window.buffer) else {
+                continue;
+            };
+            let range = visible_range(buffer, window);
+            let entry = visible.get_mut(&window.buffer);
+            match entry {
+                Some(current) => {
+                    current.start = current.start.min(range.start);
+                    current.end = current.end.max(range.end);
+                }
+                None => {
+                    visible.insert(window.buffer, range);
+                }
+            }
+        }
+
+        let Editor { buffers, faces, .. } = editor;
+        for (id, buffer) in buffers.iter_mut() {
+            match visible.get(&id) {
+                Some(range) => self.refresh_buffer(id, buffer, faces, range.clone()),
+                None => buffer.highlight = None,
+            }
+        }
+    }
+
+    /// Reparse the buffer when its version moved, then run `f` on the tree.
+    ///
+    /// Used by indentation and structural navigation: they must never see a
+    /// stale tree after an edit.
+    pub fn with_tree<T>(
+        &mut self,
+        id: BufferId,
+        buffer: &Buffer,
+        f: impl FnOnce(&Tree, &str) -> T,
+    ) -> Option<T> {
+        let language = buffer_language(buffer)?;
+        let text = buffer.rope.to_string();
+        let document = self
+            .documents
+            .entry(id)
+            .or_insert_with(|| Document::new((language.grammar)()));
+        let tree = document.reparse(&text, buffer.version)?;
+        Some(f(tree, &text))
+    }
+
+    fn refresh_buffer(
+        &mut self,
+        id: BufferId,
+        buffer: &mut Buffer,
+        faces: &FaceTable,
+        range: Range<usize>,
+    ) {
+        let Some(language) = buffer_language(buffer) else {
+            buffer.highlight = None;
+            return;
+        };
+        if buffer.rope.len_chars() > MAX_HIGHLIGHT_CHARS {
+            buffer.highlight = None;
+            return;
+        }
+        let version = buffer.version;
+        if buffer
+            .highlight
+            .as_ref()
+            .is_some_and(|layer| layer.is_current(version) && layer.covers(&range))
+        {
+            return;
+        }
+
+        let text = buffer.rope.to_string();
+        let LangState {
+            documents,
+            highlighters,
+        } = self;
+        let highlighter = highlighters
+            .entry(language.id)
+            .or_insert_with(|| Highlighter::new(language));
+        let document = documents
+            .entry(id)
+            .or_insert_with(|| Document::new((language.grammar)()));
+        let Some(tree) = document.reparse(&text, version) else {
+            return;
+        };
+        let runs = highlighter.runs(tree, &text, faces, Some(range.clone()));
+        buffer.highlight = Some(HighlightLayer {
+            runs,
+            version,
+            covered: range,
+        });
+    }
+}
+
+/// Char range of the lines the window shows, plus one line of margin so
+/// scrolling by a line does not always trigger a re-query.
+fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> Range<usize> {
+    let start_line = buffer.char_line(window.start);
+    let rows = window.text_rows() + 1;
+    let end_line = (start_line + rows).min(buffer.line_count().saturating_sub(1));
+    let (from, _) = buffer.line_bounds(start_line);
+    let (_, to) = buffer.line_bounds(end_line);
+    from..to.max(from)
+}
+
+/// Explicit buffer language wins; otherwise infer from the file extension.
+pub(crate) fn buffer_language(buffer: &Buffer) -> Option<&'static Language> {
+    if let Some(id) = buffer.language.as_deref() {
+        if let Some(language) = language_for_id(id) {
+            return Some(language);
+        }
+    }
+    let path = buffer.file.as_ref()?.to_string_lossy().into_owned();
+    language_for_path(&path)
+}

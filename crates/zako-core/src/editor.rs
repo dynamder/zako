@@ -8,6 +8,7 @@ use slotmap::SlotMap;
 
 use crate::buffer::Buffer;
 use crate::error::{CoreError, Result};
+use crate::face::FaceTable;
 use crate::frame::Frame;
 use crate::ids::{BufferId, FrameId, WindowId};
 use crate::options::DisplayOptions;
@@ -21,6 +22,8 @@ pub struct Editor {
     pub selected_frame: FrameId,
     pub current_buffer: BufferId,
     pub options: DisplayOptions,
+    /// Named faces; ids are what overlays and the renderer carry.
+    pub faces: FaceTable,
     pub size: (u16, u16),
 }
 
@@ -43,6 +46,7 @@ impl Editor {
             selected_frame: frame,
             current_buffer: scratch,
             options: DisplayOptions::new(),
+            faces: FaceTable::default(),
             size,
         };
         editor.relayout();

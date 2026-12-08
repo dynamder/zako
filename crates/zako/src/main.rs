@@ -69,7 +69,7 @@ fn run(args: &[String]) -> Result<(), String> {
         index += 1;
     }
 
-    let core_dir = zako_platform::core_dev_dir();
+    let core_dir = zako_platform::core_dir();
 
     if let Some(script) = batch {
         let outcome = run_headless(HeadlessOptions {
@@ -142,6 +142,7 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
 
     let handle = zako_lisp::spawn(
         input_rx,
+        input_tx.clone(),
         render.clone(),
         editor,
         waiting.clone(),
@@ -190,7 +191,7 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
 }
 
 fn core_dir() -> Option<PathBuf> {
-    zako_platform::core_dev_dir()
+    zako_platform::core_dir()
 }
 
 fn print_frame(frame: &Option<Arc<zako_render::FrameDisplay>>) {

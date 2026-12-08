@@ -1,4 +1,4 @@
 M-x
 text: move-end-of-buffer
-C-m
+Enter
 text: Z

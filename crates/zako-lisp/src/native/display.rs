@@ -11,7 +11,81 @@ use zako_core::ids::buffer_from_u64;
 use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
+/// Parse a Scheme-side colour name into a resolved colour.
+fn parse_color(value: &str) -> Option<zako_core::Color> {
+    use zako_core::Color;
+    let name = value.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("none")
+    {
+        return None;
+    }
+    if let Some(hex) = name.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+            return Some(Color::Rgb(r, g, b));
+        }
+        return None;
+    }
+    Some(match name.to_ascii_lowercase().as_str() {
+        "black" => Color::Black,
+        "red" => Color::Red,
+        "green" => Color::Green,
+        "yellow" => Color::Yellow,
+        "blue" => Color::Blue,
+        "magenta" => Color::Magenta,
+        "cyan" => Color::Cyan,
+        "gray" | "grey" => Color::Gray,
+        "dark-gray" | "dark-grey" => Color::DarkGray,
+        "light-red" => Color::LightRed,
+        "light-green" => Color::LightGreen,
+        "light-yellow" => Color::LightYellow,
+        "light-blue" => Color::LightBlue,
+        "light-magenta" => Color::LightMagenta,
+        "light-cyan" => Color::LightCyan,
+        "white" => Color::White,
+        _ => return None,
+    })
+}
+
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
+    {
+        let rt = rt.clone();
+        engine.register_fn(
+            "%define-face",
+            move |name: String,
+                  fg: String,
+                  bg: String,
+                  bold: bool,
+                  italic: bool,
+                  underline: bool,
+                  dim: bool|
+                  -> usize {
+                let mut editor = rt.editor.lock();
+                let face = zako_core::Face {
+                    fg: parse_color(&fg),
+                    bg: parse_color(&bg),
+                    bold,
+                    italic,
+                    underline,
+                    dim,
+                };
+                editor.faces.define(&name, face).0 as usize
+            },
+        );
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn("%face-id", move |name: String| -> Result<usize, SteelErr> {
+            rt.editor
+                .lock()
+                .faces
+                .id(&name)
+                .map(|id| id.0 as usize)
+                .ok_or_else(|| err(format!("unknown face: {name}")))
+        });
+    }
     {
         let rt = rt.clone();
         engine.register_fn("%redisplay", move || {
