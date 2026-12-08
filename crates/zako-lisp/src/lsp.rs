@@ -394,9 +394,9 @@ mod tests {
 
     #[test]
     fn uri_round_trips_windows_paths() {
-        let path = PathBuf::from("D:/Soul Plan/zako-editor/lisp/core/scm.scm");
+        let path = PathBuf::from("D:/project dir/lisp/core/scm.scm");
         let uri = path_to_uri(&path);
-        assert_eq!(uri, "file:///D:/Soul%20Plan/zako-editor/lisp/core/scm.scm");
+        assert_eq!(uri, "file:///D:/project%20dir/lisp/core/scm.scm");
         let back = uri_to_path(&uri).expect("path");
         assert_eq!(back, path);
     }

@@ -10,14 +10,10 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn discover(offline: bool) -> Result<Self, String> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .ok_or("xtask 必须位于工作区根目录的 xtask/ 下")?
-            .to_path_buf();
-        if !root.join("Cargo.toml").is_file() {
-            return Err(format!("{} 不是工作区根目录", root.display()));
-        }
-        Ok(Self { root, offline })
+        Ok(Self {
+            root: discover_root()?,
+            offline,
+        })
     }
 
     pub fn target_dir(&self) -> PathBuf {
@@ -90,6 +86,41 @@ impl Workspace {
     }
 }
 
+/// 运行时定位工作区根目录。
+///
+/// 不能用 `env!("CARGO_MANIFEST_DIR")`：它在编译期把绝对路径写死，整个 checkout
+/// 被移动后 cargo 未必重编 xtask，于是每条命令都会拿着旧路径报"不是工作区根目录"。
+/// 这里从当前目录和可执行文件位置向上找带 `[workspace]` 的 `Cargo.toml`。
+fn discover_root() -> Result<PathBuf, String> {
+    let mut starts = Vec::new();
+    if let Ok(cwd) = env::current_dir() {
+        starts.push(cwd);
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            starts.push(dir.to_path_buf());
+        }
+    }
+    starts
+        .iter()
+        .flat_map(|start| start.ancestors())
+        .find(|dir| is_workspace_root(dir))
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            let searched: Vec<String> =
+                starts.iter().map(|dir| dir.display().to_string()).collect();
+            format!(
+                "找不到工作区根目录；已从 {} 向上查找带 [workspace] 的 Cargo.toml",
+                searched.join("、")
+            )
+        })
+}
+
+fn is_workspace_root(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("Cargo.toml"))
+        .is_ok_and(|manifest| manifest.lines().any(|line| line.trim() == "[workspace]"))
+}
+
 pub fn find_clang_cl() -> Option<PathBuf> {
     static CLANG_CL: OnceLock<Option<PathBuf>> = OnceLock::new();
     CLANG_CL.get_or_init(discover_clang_cl).clone()
@@ -133,5 +164,25 @@ pub fn version_of(program: &str) -> String {
             .to_string(),
         Ok(_) => format!("{program}: 无法获取版本"),
         Err(error) => format!("{program}: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovers_the_workspace_root_at_runtime() {
+        let root = discover_root().expect("workspace root");
+        assert!(is_workspace_root(&root));
+        assert!(root.join("xtask").join("Cargo.toml").is_file());
+        assert!(root.join("lisp").join("core").join("init.scm").is_file());
+    }
+
+    #[test]
+    fn crate_manifests_are_not_workspace_roots() {
+        let root = discover_root().expect("workspace root");
+        assert!(!is_workspace_root(&root.join("xtask")));
+        assert!(!is_workspace_root(&root.join("crates").join("zako")));
     }
 }
