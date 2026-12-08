@@ -88,7 +88,6 @@ mod tests {
         let runtime = Runtime::new(
             editor,
             rx,
-            tx.clone(),
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -153,6 +152,55 @@ mod tests {
             steel::SteelVal::StringV(text) => assert_eq!(text.as_str(), "test-topic"),
             other => panic!("unexpected event value: {other:?}"),
         }
+    }
+
+    #[test]
+    fn input_events_reach_the_event_pump() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, tx) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+
+        tx.send(zako_core::InputEvent::Key(zako_core::KeyInput::press(
+            "C-f",
+        )))
+        .expect("queue key");
+        let value = engine
+            .run("(let ((event (%next-event))) (vector-ref event 1))".to_string())
+            .expect("key should be delivered")
+            .pop()
+            .expect("one value");
+        match value {
+            steel::SteelVal::StringV(text) => assert_eq!(text.as_str(), "C-f"),
+            other => panic!("unexpected event value: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn async_is_delivered_before_queued_input() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, tx) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+
+        runtime.post("test-topic", "payload");
+        tx.send(zako_core::InputEvent::Key(zako_core::KeyInput::press(
+            "C-f",
+        )))
+        .expect("queue key");
+
+        let first = engine
+            .run("(vector-ref (%next-event) 0)".to_string())
+            .expect("async should be delivered")
+            .pop()
+            .expect("one value");
+        assert!(matches!(first, steel::SteelVal::StringV(ref text) if text.as_str() == "async"));
+        let second = engine
+            .run("(vector-ref (%next-event) 1)".to_string())
+            .expect("key should follow")
+            .pop()
+            .expect("one value");
+        assert!(matches!(second, steel::SteelVal::StringV(ref text) if text.as_str() == "C-f"));
     }
 
     #[test]

@@ -5,43 +5,80 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crossbeam_channel::RecvTimeoutError;
+use crossbeam_channel::select;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::event::{InputEvent, KeyKind};
 
 use super::{n, s, vector};
-use crate::runtime::Runtime;
+use crate::runtime::{Runtime, ScriptStep};
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     {
         let rt = rt.clone();
         engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
-            if !rt.run_due_checks() {
-                rt.request_quit();
-                return Ok(event_value(InputEvent::Quit));
+            // Async events are dispatched before the next scripted step, so a
+            // check always observes background work that has already arrived.
+            loop {
+                if rt.session_failed() {
+                    rt.request_quit();
+                    return Ok(event_value(InputEvent::Quit));
+                }
+                if let Ok(event) = rt.async_rx.try_recv() {
+                    return Ok(event_value(event));
+                }
+                match rt.next_script() {
+                    ScriptStep::Continue => continue,
+                    ScriptStep::Event(event) => {
+                        if matches!(event, InputEvent::Quit) {
+                            rt.request_quit();
+                        }
+                        return Ok(event_value(event));
+                    }
+                    ScriptStep::Eval { source, .. } => {
+                        return Ok(event_value(InputEvent::Async {
+                            topic: "zako-session/eval".to_string(),
+                            payload: source,
+                        }));
+                    }
+                    ScriptStep::Done => {
+                        if rt.has_session() {
+                            rt.request_quit();
+                            return Ok(event_value(InputEvent::Quit));
+                        }
+                        break;
+                    }
+                }
             }
-            if rt.is_quit() {
-                return Ok(event_value(InputEvent::Quit));
-            }
+
             rt.waiting.store(true, Ordering::SeqCst);
             let event = loop {
-                match rt.input.recv_timeout(Duration::from_millis(100)) {
-                    Ok(event) => break event,
-                    Err(RecvTimeoutError::Timeout) => {
-                        if rt.is_quit() {
+                if rt.is_quit() {
+                    break InputEvent::Quit;
+                }
+                if let Ok(event) = rt.async_rx.try_recv() {
+                    break event;
+                }
+                select! {
+                    recv(rt.async_rx) -> message => match message {
+                        Ok(event) => break event,
+                        Err(_) => {
+                            rt.request_quit();
                             break InputEvent::Quit;
                         }
-                    }
-                    Err(RecvTimeoutError::Disconnected) => {
-                        rt.request_quit();
-                        break InputEvent::Quit;
-                    }
+                    },
+                    recv(rt.input) -> message => match message {
+                        Ok(event) => break event,
+                        Err(_) => {
+                            rt.request_quit();
+                            break InputEvent::Quit;
+                        }
+                    },
+                    default(Duration::from_millis(100)) => {}
                 }
             };
             rt.waiting.store(false, Ordering::SeqCst);
-            rt.advance_session();
             if matches!(event, InputEvent::Quit) {
                 rt.request_quit();
             }
@@ -52,6 +89,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         let rt = rt.clone();
         engine.register_fn("%post-async", move |topic: String, payload: String| {
             rt.post(topic, payload);
+        });
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn("%session-eval-failed!", move |message: String| {
+            rt.session_eval_failed(message);
         });
     }
 }

@@ -1,0 +1,9 @@
+# H3: M-x load-file evaluates a Scheme file into the running engine.
+size: 80x24
+M-x
+text: load-file
+Enter
+text: lisp/tests/fixtures/load-me.scm
+Enter
+expect-echo: "Loaded lisp/tests/fixtures/load-me.scm"
+eval: "(if (= (eval 'session-loaded) 99) #t (error \"load missing\"))"

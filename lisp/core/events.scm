@@ -37,5 +37,13 @@
           (loop (%next-event)))
         event)))
 
+;; Headless `eval:` steps arrive as async events so they run between two
+;; commands, where the Steel engine is not already executing.
+(on-async 'zako-session/eval
+  (lambda (source)
+    (with-handler
+      (lambda (error) (%session-eval-failed! (value->string error)))
+      (eval (read (open-input-string source))))))
+
 (provide
   on-async off-async next-event dispatch-async!)

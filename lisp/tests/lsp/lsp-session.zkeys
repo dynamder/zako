@@ -1,0 +1,21 @@
+# K1/K2/K3/K4/K7: fake LSP server -> diagnostics face, definition, hover and
+# stop. The Rust test provides the server via ZAKO_LSP_*.
+size: 80x24
+open: target/lsp-work/sample.scm
+eval: "(lsp-start)"
+eval: "(lsp-status)"
+expect-echo: "LSP: running"
+eval: "(let loop ((n 0)) (if (and (< n 40) (= (%lsp-diagnostics-count (current-buffer)) 0)) (begin (%sleep-ms 50) (%redisplay) (loop (+ n 1))) #t))"
+eval: "(message (number->string (%lsp-diagnostics-count (current-buffer))))"
+expect-echo: "1"
+expect-face: 1 1 error
+eval: "(goto-char 22)"
+M-.
+expect-point: 2:3
+expect-echo: "Definition"
+C-c C-h
+expect-echo: "fake hover"
+eval: "(lsp-stop)"
+expect-echo: "LSP: off"
+eval: "(message (number->string (%lsp-diagnostics-count (current-buffer))))"
+expect-echo: "0"

@@ -1,0 +1,12 @@
+# D3: C-k kills to end of line, or the newline when point is already at EOL.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"abc\\ndef\")"
+eval: "(goto-char 1)"
+C-k
+expect-buffer: "a\ndef"
+C-y
+expect-buffer: "abc\ndef"
+C-e
+C-k
+expect-buffer: "abcdef"

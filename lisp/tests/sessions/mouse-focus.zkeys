@@ -1,0 +1,13 @@
+# C4/C5: mouse and focus events reach the command loop and must not disturb
+# the buffer. The editor does not act on them yet; this pins the plumbing.
+size: 80x24
+eval: "(insert \"abc\")"
+expect-line: 1 "abc"
+mouse: 2 1 down
+mouse: 2 1 drag
+mouse: 2 1 up
+mouse: 2 1 scroll-down
+focus: out
+focus: in
+expect-line: 1 "abc"
+expect-cursor: 4:1

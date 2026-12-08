@@ -1,0 +1,6 @@
+# K5: a missing server is a visible error, not a crash; the command loop keeps
+# working afterwards.
+eval: "(lsp-start)"
+eval: "(if (string-prefix? \"LSP: error:\" (current-message)) #t (error \"expected LSP error\"))"
+text: ok
+expect-line: 1 "ok"

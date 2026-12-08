@@ -52,7 +52,8 @@ target\release\zako.exe --panic
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
 target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
-target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-frame path\to\file.scm
+target\release\zako.exe --keys lisp\tests\sessions\ui-faces.zkeys --dump-frame=ansi
+target\release\zako.exe --keys lisp\tests\sessions\ui-layout.zkeys --bless
 
 # 全量检查：rustfmt、clippy、Rust/Scheme/按键测试、LSP 端到端
 cargo xtask ci
@@ -77,7 +78,8 @@ cargo xtask ci
 - **LSP**——stdio JSON-RPC 客户端，支持诊断、跳转定义和 hover。
 - **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、paste、
   focus、resize），针对 Windows 终端调优。
-- **无终端**——`--batch`、`--keys`、`--dump-frame`、`--dump-buffer`，方便脚本化测试和 CI。
+- **无终端**——`--batch`、`--keys`、彩色帧 dump、光标/窗口/face 断言，以及可提交的
+  `.frame` 整屏基线和 `--bless`，方便脚本化 UI 测试和 CI。
 
 ## 配置
 
@@ -145,7 +147,9 @@ CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR �
 工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
 
 `cargo xtask test` 覆盖 Rust 单元测试、通过 `zako --batch` 跑的 Scheme 断言，以及
-按键回放端到端测试。`lisp/tests/sessions/*.zkeys` 是边回放边断言的 session 脚本，
+走真实命令循环的 session 脚本。`lisp/tests/sessions/*.zkeys` 可以注入按键、粘贴、
+resize、mouse、focus，在屏障处执行 Scheme、等待异步，再断言 buffer/point/光标/
+窗口/face 或整屏快照；
 规则见 [`docs/testing.md`](docs/testing.md)。fake LSP server 场景由
 `cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
 

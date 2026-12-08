@@ -1,0 +1,18 @@
+# C6/F1/F4: split, resize, and assert the exact rectangles, faces and cursor.
+size: 80x24
+C-x 2
+expect-window: 1 1:1 80x11 "*scratch*" unselected
+expect-window: 2 1:12 80x12 "*scratch*" selected
+expect-face: 11 1 mode-line-inactive
+expect-face: 23 1 mode-line
+C-x o
+expect-window: 1 1:1 80x11 "*scratch*" selected
+expect-window: 2 1:12 80x12 "*scratch*" unselected
+C-x o
+expect-window: 1 1:1 80x11 "*scratch*" unselected
+expect-window: 2 1:12 80x12 "*scratch*" selected
+resize: 40x20
+expect-window: 1 1:1 40x9 "*scratch*" unselected
+expect-window: 2 1:10 40x10 "*scratch*" selected
+expect-cursor: 1:10
+snapshot: narrow

@@ -1,0 +1,38 @@
+# zako frame snapshot v1
+size 80x24
+cursor 1 4
+window 1 1:1 80x23 selected "*scratch*"
+row 1 "#| block ; comment |#"
+face 1 1 21 comment
+row 2 "(display \"a;b\")"
+face 2 1 1 delimiter
+face 2 2 7 function
+face 2 10 5 string
+face 2 15 1 delimiter
+row 3 "#(1 2)"
+face 3 3 1 number
+face 3 5 1 number
+face 3 6 1 delimiter
+row 4 ""
+row 5 ""
+row 6 ""
+row 7 ""
+row 8 ""
+row 9 ""
+row 10 ""
+row 11 ""
+row 12 ""
+row 13 ""
+row 14 ""
+row 15 ""
+row 16 ""
+row 17 ""
+row 18 ""
+row 19 ""
+row 20 ""
+row 21 ""
+row 22 ""
+row 23 " *scratch*  Scheme  L4:1  *"
+face 23 1 27 mode-line
+row 24 "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"
+face 24 1 64 echo

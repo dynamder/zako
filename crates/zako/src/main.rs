@@ -46,19 +46,19 @@ fn run(args: &[String]) -> Result<(), String> {
         Input::Batch { script } => {
             let outcome = run_headless(HeadlessOptions {
                 core_dir,
-                init_file: None,
-                load_init: false,
                 script: Some(script),
                 steps: Vec::new(),
                 steps_source: String::new(),
                 open_file: None,
+                snapshot_dir: None,
+                bless: false,
+                init_file: options.init.clone(),
+                load_init: options.init.is_some(),
             })?;
             if options.dump_buffer {
                 println!("{}", outcome.buffer_text);
             }
-            if options.dump_frame {
-                print_frame(&outcome.frame);
-            }
+            print_frame(&outcome.frame, &options.dump_frame);
             Ok(())
         }
         Input::Keys { script, file } => {
@@ -66,22 +66,28 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map_err(|error| format!("{}: {error}", script.display()))?;
             let steps = zako_lisp::session::parse(&text)
                 .map_err(|error| format!("{}: {error}", script.display()))?;
+            let snapshot_dir = options.snapshots.clone().unwrap_or_else(|| {
+                script
+                    .parent()
+                    .map(|parent| parent.join("snapshots"))
+                    .unwrap_or_else(|| PathBuf::from("snapshots"))
+            });
             let outcome = run_headless(HeadlessOptions {
                 core_dir,
-                init_file: None,
-                load_init: false,
                 script: None,
                 steps,
                 steps_source: script.display().to_string(),
                 open_file: file,
+                snapshot_dir: Some(snapshot_dir),
+                bless: options.bless,
+                init_file: options.init.clone(),
+                load_init: options.init.is_some(),
             })?;
-            if options.dump_frame {
-                print_frame(&outcome.frame);
-            }
+            print_frame(&outcome.frame, &options.dump_frame);
             if options.dump_buffer {
                 println!("{}", outcome.buffer_text);
             }
-            if !options.dump_frame && !options.dump_buffer {
+            if options.dump_frame == FrameDump::None && !options.dump_buffer {
                 println!(
                     "ok ({} bytes in {})",
                     outcome.buffer_text.len(),
@@ -187,10 +193,20 @@ enum Invocation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+enum FrameDump {
+    None,
+    Text,
+    Ansi,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct Options {
     input: Input,
-    dump_frame: bool,
+    dump_frame: FrameDump,
     dump_buffer: bool,
+    bless: bool,
+    snapshots: Option<PathBuf>,
+    init: Option<PathBuf>,
     core_dir: Option<PathBuf>,
 }
 
@@ -216,6 +232,8 @@ enum CliError {
     ConflictingModes,
     BatchTakesNoFile,
     PanicNeedsTui,
+    SessionOnlyOption(&'static str),
+    InitNeedsHeadless,
 }
 
 impl fmt::Display for CliError {
@@ -228,6 +246,10 @@ impl fmt::Display for CliError {
                 write!(f, "--batch runs a script; pass the file to --keys instead")
             }
             Self::PanicNeedsTui => write!(f, "--panic only applies to the TUI"),
+            Self::SessionOnlyOption(option) => {
+                write!(f, "{option} only applies to --keys session scripts")
+            }
+            Self::InitNeedsHeadless => write!(f, "--init only applies to headless modes"),
         }
     }
 }
@@ -244,8 +266,11 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
     let mut keys = None;
     let mut file = None;
     let mut core_dir = None;
-    let mut dump_frame = false;
+    let mut dump_frame = FrameDump::None;
     let mut dump_buffer = false;
+    let mut bless = false;
+    let mut snapshots = None;
+    let mut init = None;
     let mut panic_after_start = false;
 
     let mut index = 0;
@@ -256,8 +281,13 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             "--batch" => batch = Some(path_value(args, &mut index, "--batch")?),
             "--keys" => keys = Some(path_value(args, &mut index, "--keys")?),
             "--core" => core_dir = Some(path_value(args, &mut index, "--core")?),
-            "--dump-frame" => dump_frame = true,
+            "--snapshots" => snapshots = Some(path_value(args, &mut index, "--snapshots")?),
+            "--init" => init = Some(path_value(args, &mut index, "--init")?),
+            "--dump-frame" => dump_frame = FrameDump::Text,
+            "--dump-frame=text" => dump_frame = FrameDump::Text,
+            "--dump-frame=ansi" => dump_frame = FrameDump::Ansi,
             "--dump-buffer" => dump_buffer = true,
+            "--bless" => bless = true,
             "--panic" => panic_after_start = true,
             other if other.starts_with('-') => {
                 return Err(CliError::UnknownOption(other.to_string()));
@@ -276,6 +306,12 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             if panic_after_start {
                 return Err(CliError::PanicNeedsTui);
             }
+            if bless {
+                return Err(CliError::SessionOnlyOption("--bless"));
+            }
+            if snapshots.is_some() {
+                return Err(CliError::SessionOnlyOption("--snapshots"));
+            }
             Input::Batch { script }
         }
         (None, Some(script)) => {
@@ -284,16 +320,30 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             }
             Input::Keys { script, file }
         }
-        (None, None) => Input::Tui {
-            file,
-            panic_after_start,
-        },
+        (None, None) => {
+            if bless {
+                return Err(CliError::SessionOnlyOption("--bless"));
+            }
+            if snapshots.is_some() {
+                return Err(CliError::SessionOnlyOption("--snapshots"));
+            }
+            if init.is_some() {
+                return Err(CliError::InitNeedsHeadless);
+            }
+            Input::Tui {
+                file,
+                panic_after_start,
+            }
+        }
     };
 
     Ok(Invocation::Run(Options {
         input,
         dump_frame,
         dump_buffer,
+        bless,
+        snapshots,
+        init,
         core_dir,
     }))
 }
@@ -308,10 +358,17 @@ fn path_value(
     Ok(PathBuf::from(value))
 }
 
-fn print_frame(frame: &Option<Arc<zako_render::FrameDisplay>>) {
-    match frame {
-        Some(display) => print!("{}", zako_tui::render_text(display)),
-        None => println!("<no frame>"),
+fn print_frame(frame: &Option<Arc<zako_render::FrameDisplay>>, format: &FrameDump) {
+    let Some(display) = frame else {
+        if *format != FrameDump::None {
+            println!("<no frame>");
+        }
+        return;
+    };
+    match format {
+        FrameDump::None => {}
+        FrameDump::Text => print!("{}", zako_tui::render_text(display)),
+        FrameDump::Ansi => print!("{}", zako_tui::render_ansi(display)),
     }
 }
 
@@ -323,12 +380,16 @@ fn print_help() {
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
-    println!("  --dump-frame    print the final frame as text");
+    println!("  --dump-frame[=text|ansi]  print the final frame (plain or colored)");
     println!("  --dump-buffer   print the final buffer contents");
+    println!("  --bless         session: write missing snapshots instead of comparing");
+    println!("  --snapshots DIR session: where snapshot baselines live");
+    println!("  --init FILE     headless: load a user init file before the session");
     println!("  --core DIR      load the Scheme core from DIR instead of searching");
     println!("  --panic         TUI only: panic after the first frame (terminal restore test)");
     println!();
-    println!("session: text:/paste:/chords, with expect-* checks (docs/testing.md)");
+    println!("session: text:/paste:/eval:/sleep:/resize:/mouse:, with expect-* checks");
+    println!("         and snapshot: baselines (docs/testing.md)");
     println!();
     println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-g quit");
 }
@@ -356,8 +417,11 @@ mod tests {
                     file: Some(PathBuf::from("notes.scm")),
                     panic_after_start: false,
                 },
-                dump_frame: false,
+                dump_frame: FrameDump::None,
                 dump_buffer: false,
+                bless: false,
+                snapshots: None,
+                init: None,
                 core_dir: None,
             })
         );
@@ -405,6 +469,11 @@ mod tests {
     fn missing_option_values_are_reported() {
         assert_eq!(parse(&["--batch"]), Err(CliError::MissingValue("--batch")));
         assert_eq!(parse(&["--core"]), Err(CliError::MissingValue("--core")));
+        assert_eq!(
+            parse(&["--snapshots"]),
+            Err(CliError::MissingValue("--snapshots"))
+        );
+        assert_eq!(parse(&["--init"]), Err(CliError::MissingValue("--init")));
     }
 
     #[test]
@@ -422,8 +491,57 @@ mod tests {
         let Invocation::Run(options) = invocation else {
             panic!("expected run");
         };
-        assert!(options.dump_frame);
+        assert_eq!(options.dump_frame, FrameDump::Text);
         assert!(options.dump_buffer);
+    }
+
+    #[test]
+    fn ansi_frame_dump_is_parsed() {
+        let invocation = parse(&["--keys", "k.zkeys", "--dump-frame=ansi"]).unwrap();
+        let Invocation::Run(options) = invocation else {
+            panic!("expected run");
+        };
+        assert_eq!(options.dump_frame, FrameDump::Ansi);
+    }
+
+    #[test]
+    fn session_only_options_are_rejected_elsewhere() {
+        assert_eq!(
+            parse(&["--batch", "t.scm", "--bless"]),
+            Err(CliError::SessionOnlyOption("--bless"))
+        );
+        assert_eq!(
+            parse(&["--bless"]),
+            Err(CliError::SessionOnlyOption("--bless"))
+        );
+        assert_eq!(
+            parse(&["--snapshots", "dir"]),
+            Err(CliError::SessionOnlyOption("--snapshots"))
+        );
+    }
+
+    #[test]
+    fn init_is_headless_only() {
+        assert_eq!(
+            parse(&["--init", "init.scm"]),
+            Err(CliError::InitNeedsHeadless)
+        );
+        let invocation = parse(&["--keys", "k.zkeys", "--init", "init.scm"]).unwrap();
+        let Invocation::Run(options) = invocation else {
+            panic!("expected run");
+        };
+        assert_eq!(options.init, Some(PathBuf::from("init.scm")));
+    }
+
+    #[test]
+    fn keys_accepts_bless_and_snapshot_dir() {
+        let invocation =
+            parse(&["--keys", "k.zkeys", "--bless", "--snapshots", "baselines"]).unwrap();
+        let Invocation::Run(options) = invocation else {
+            panic!("expected run");
+        };
+        assert!(options.bless);
+        assert_eq!(options.snapshots, Some(PathBuf::from("baselines")));
     }
 
     #[test]

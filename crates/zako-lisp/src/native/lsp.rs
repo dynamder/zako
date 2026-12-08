@@ -78,6 +78,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         let rt = rt.clone();
         engine.register_fn("%lsp-stop", move || -> String {
             rt.set_lsp(None, "off");
+            let mut editor = rt.editor.lock();
+            for (_, buffer) in editor.buffers.iter_mut() {
+                buffer.diagnostics.clear();
+            }
             "off".to_string()
         });
     }

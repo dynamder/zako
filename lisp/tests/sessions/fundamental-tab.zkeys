@@ -1,0 +1,8 @@
+# D1: a fundamental-mode buffer has no indent function, so Tab inserts a tab.
+size: 80x24
+eval: "(set-buffer (get-buffer-create \"*fundamental*\"))"
+eval: "(delete-region 0 (point-max))"
+text: abc
+Tab
+expect-buffer: "abc\t"
+expect-mode-line: " *fundamental*  fundamental-mode  L1:5  *"

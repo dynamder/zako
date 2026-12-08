@@ -1,0 +1,4 @@
+# H6: an init error is visible in the echo area but does not block startup.
+expect-echo-prefix: "init error:"
+text: ok
+expect-line: 1 "ok"

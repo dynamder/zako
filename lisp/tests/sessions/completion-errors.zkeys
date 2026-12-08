@@ -1,0 +1,15 @@
+# G1: completion reports no match, and reports an incomplete common prefix
+# without changing the minibuffer.
+size: 80x24
+M-x
+text: zz
+Tab
+expect-echo: "No match"
+expect-minibuffer: "M-x zz"
+C-g
+M-x
+text: lsp-
+Tab
+expect-echo: "Incomplete"
+expect-minibuffer: "M-x lsp-"
+C-g

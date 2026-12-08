@@ -130,3 +130,91 @@ pub fn render_text(display: &FrameDisplay) -> String {
     }
     out
 }
+
+/// Headless helper: paint the frame and emit it as ANSI SGR, so a human can
+/// inspect colors and backgrounds without opening the TUI.
+pub fn render_ansi(display: &FrameDisplay) -> String {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::style::Style;
+    let (width, height) = display.size;
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
+    terminal
+        .draw(|frame| paint::paint(frame, display))
+        .expect("draw frame");
+    let buffer = terminal.backend().buffer();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        out.push_str("\x1b[0m");
+        let mut current = Style::default();
+        for x in 0..buffer.area.width {
+            let cell = &buffer[(x, y)];
+            let style = cell.style();
+            if style != current {
+                out.push_str(&style_sgr(style));
+                current = style;
+            }
+            let symbol = cell.symbol();
+            if !symbol.is_empty() {
+                out.push_str(symbol);
+            }
+        }
+        out.push_str("\x1b[0m\n");
+    }
+    out
+}
+
+fn style_sgr(style: ratatui::style::Style) -> String {
+    use ratatui::style::Modifier;
+    let mut codes = vec!["0".to_string()];
+    if let Some(color) = style.fg {
+        codes.push(color_code(color, false));
+    }
+    if let Some(color) = style.bg {
+        codes.push(color_code(color, true));
+    }
+    let modifiers = [
+        (Modifier::BOLD, "1"),
+        (Modifier::DIM, "2"),
+        (Modifier::ITALIC, "3"),
+        (Modifier::UNDERLINED, "4"),
+        (Modifier::REVERSED, "7"),
+    ];
+    for (flag, code) in modifiers {
+        if style.add_modifier.contains(flag) {
+            codes.push(code.to_string());
+        }
+    }
+    format!("\x1b[{}m", codes.join(";"))
+}
+
+fn color_code(color: ratatui::style::Color, background: bool) -> String {
+    use ratatui::style::Color;
+    let base = if background { 40 } else { 30 };
+    let bright = if background { 100 } else { 90 };
+    match color {
+        Color::Reset => (if background { "49" } else { "39" }).to_string(),
+        Color::Black => (base).to_string(),
+        Color::Red => (base + 1).to_string(),
+        Color::Green => (base + 2).to_string(),
+        Color::Yellow => (base + 3).to_string(),
+        Color::Blue => (base + 4).to_string(),
+        Color::Magenta => (base + 5).to_string(),
+        Color::Cyan => (base + 6).to_string(),
+        Color::Gray => (base + 7).to_string(),
+        Color::DarkGray => (bright).to_string(),
+        Color::LightRed => (bright + 1).to_string(),
+        Color::LightGreen => (bright + 2).to_string(),
+        Color::LightYellow => (bright + 3).to_string(),
+        Color::LightBlue => (bright + 4).to_string(),
+        Color::LightMagenta => (bright + 5).to_string(),
+        Color::LightCyan => (bright + 6).to_string(),
+        Color::White => (bright + 7).to_string(),
+        Color::Indexed(index) => {
+            format!("{};5;{index}", if background { 48 } else { 38 })
+        }
+        Color::Rgb(r, g, b) => {
+            format!("{};2;{r};{g};{b}", if background { 48 } else { 38 })
+        }
+    }
+}

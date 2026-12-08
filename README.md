@@ -56,7 +56,8 @@ target\release\zako.exe --panic
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
 target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
-target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-frame path\to\file.scm
+target\release\zako.exe --keys lisp\tests\sessions\ui-faces.zkeys --dump-frame=ansi
+target\release\zako.exe --keys lisp\tests\sessions\ui-layout.zkeys --bless
 
 # Full check: rustfmt, clippy, Rust/Scheme/key tests, LSP end-to-end
 cargo xtask ci
@@ -83,8 +84,8 @@ Add `--offline` to any xtask command when building without network access.
 - **LSP** — stdio JSON-RPC client with diagnostics, go-to-definition, and hover.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, paste, focus, resize), tuned for Windows terminals.
-- **Headless** — `--batch`, `--keys`, `--dump-frame`, and `--dump-buffer` for scripted
-  tests and CI without a TTY.
+- **Headless** — `--batch`, `--keys`, colored frame dumps, cursor/window/face assertions,
+  and committed `.frame` snapshots with `--bless` for scripted UI tests without a TTY.
 
 ## Configuration
 
@@ -154,10 +155,13 @@ builds `cargo xtask dist` on Windows and Linux and publishes the archives plus
 archive holds the binary, `lisp/`, the README, and the license.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through
-`zako --batch`, and key-replay end-to-end tests. Session scripts in
-`lisp/tests/sessions/*.zkeys` assert while they replay; the rules are documented in
-[`docs/testing.md`](docs/testing.md). The fake LSP server scenario runs separately via
-`cargo xtask lsp-smoke` so that ordinary tests do not depend on Python.
+`zako --batch`, and session scripts replayed through the real command loop. Scripts in
+`lisp/tests/sessions/*.zkeys` can inject keys, paste, resize, mouse and focus events,
+run Scheme at barriers, sleep for async work, and assert buffer/point/cursor/window/face
+state or a whole-frame snapshot; the rules live in [`docs/testing.md`](docs/testing.md).
+Regenerate baselines with `--bless` and inspect colors with `--dump-frame=ansi`. The fake
+LSP server scenario runs separately via `cargo xtask lsp-smoke` so that ordinary tests do
+not depend on Python.
 
 ## Project layout
 

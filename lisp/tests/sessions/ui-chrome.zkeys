@@ -1,0 +1,15 @@
+# Minibuffer and echo are first-class screen rows: their base faces and prompt
+# run must be visible to `expect-face` and snapshots.
+size: 80x24
+M-x
+text: un
+expect-minibuffer: "M-x un"
+expect-face: 24 1 minibuffer-prompt
+expect-face: 24 5 minibuffer
+snapshot: minibuffer
+C-g
+expect-echo: "Quit"
+eval: "(error-message \"boom\")"
+expect-echo: "boom"
+expect-face: 24 1 echo-error
+snapshot: echo-error

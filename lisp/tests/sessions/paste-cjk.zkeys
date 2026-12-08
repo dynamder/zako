@@ -1,0 +1,10 @@
+# C3: a terminal paste is inserted as one event (not key replay), keeps line
+# breaks, and undo removes the whole paste in one step.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+paste: "第一行\n第二行"
+expect-buffer: "第一行\n第二行"
+expect-line: 1 "第一行"
+expect-line: 2 "第二行"
+C-x u
+expect-buffer: ""

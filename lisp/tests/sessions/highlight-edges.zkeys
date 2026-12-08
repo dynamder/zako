@@ -1,0 +1,13 @@
+# J5: block comments, semicolons inside strings and vector literals get the
+# right faces and do not bleed into each other.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"#| block ; comment |#\\n(display \\\"a;b\\\")\\n#(1 2)\\n\")"
+expect-face: 1 1 comment
+expect-face: 1 10 comment
+expect-face: 2 2 function
+expect-face: 2 10 string
+expect-face: 2 13 string
+expect-face: 3 3 number
+expect-face: 3 5 number
+snapshot: edges

@@ -429,12 +429,15 @@ impl Buffer {
     }
 
     pub fn save_as(&mut self, path: &Path) -> std::io::Result<usize> {
+        let written = encoding::write_file(path, &self.rope.to_string(), self.eol, self.encoding)?;
         self.file = Some(path.to_path_buf());
         self.name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        self.save()
+        self.modified = false;
+        self.version = self.version.wrapping_add(1);
+        Ok(written)
     }
 
     pub fn insert_file(&mut self, path: &Path) -> std::io::Result<usize> {
@@ -533,6 +536,16 @@ mod tests {
         buffer.set_point(4);
         buffer.move_vertical(1, 8);
         assert_eq!(buffer.point, 7 + 2);
+    }
+
+    #[test]
+    fn failed_save_as_keeps_name_and_file() {
+        let dir = crate::test_support::dir("buffer-save-as-fail");
+        let mut buffer = Buffer::from_text("old.txt", "x");
+        buffer.file = Some(std::path::PathBuf::from("old.txt"));
+        assert!(buffer.save_as(&dir).is_err());
+        assert_eq!(buffer.name, "old.txt");
+        assert_eq!(buffer.file, Some(std::path::PathBuf::from("old.txt")));
     }
 
     #[test]

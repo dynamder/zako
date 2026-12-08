@@ -1,0 +1,15 @@
+# I6: C-M-a/e move to the defun edges; C-M-h marks it and C-w kills it.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"(define (f x)\\n  (+ x 1))\")"
+eval: "(goto-char 20)"
+C-M-a
+expect-point: 1:1
+C-M-e
+expect-point: 2:11
+C-M-h
+expect-point: 2:11
+expect-echo: "Mark set"
+C-w
+expect-buffer: ""
+expect-echo: "Killed region"

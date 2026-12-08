@@ -1,6 +1,7 @@
 //! Shared owner-thread state. Natives capture `Arc<Runtime>` so they can lock
 //! the editor, read input and publish frames.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -11,15 +12,17 @@ use zako_core::{Editor, InputEvent};
 
 use crate::lang::LangState;
 use crate::lsp::Session;
-use crate::session::{self, Check, Session as ScriptSession};
+use crate::session::{self, Check, CheckKind, Session as ScriptSession, Step as ScriptStepKind};
 use zako_render::{Chrome, FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
     pub editor: Arc<Mutex<Editor>>,
+    /// Real TUI input. Headless sessions do not use it.
     pub input: Receiver<InputEvent>,
-    /// Sending half of the same channel, so background threads can inject
-    /// events through [`Runtime::post`].
-    pub input_tx: Sender<InputEvent>,
+    /// Background events (`%post-async`, LSP, timers). They are delivered
+    /// before the next scripted event so tests can observe them in order.
+    pub(crate) async_rx: Receiver<InputEvent>,
+    async_tx: Sender<InputEvent>,
     pub render: Arc<RenderSlot>,
     /// True while the owner is blocked in `%next-event`.
     pub waiting: Arc<AtomicBool>,
@@ -33,11 +36,27 @@ pub struct Runtime {
     /// Globals defined in the running engine, exported to the language server
     /// so host-provided natives are not reported as free identifiers.
     pub(crate) globals: Mutex<Vec<String>>,
-    /// Checks from a headless session script; `None` in the TUI.
+    /// Steps from a headless session script; `None` in the TUI.
     session: Mutex<Option<ScriptSession>>,
-    /// First check failure of the session, if any.
+    /// First failure of the session, if any.
     session_failure: Mutex<Option<String>>,
+    /// Script line of the `eval:` currently running, for error attribution.
+    eval_line: Mutex<Option<usize>>,
     pub started: Instant,
+}
+
+/// What the event pump should do next for a session script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScriptStep {
+    /// A check, a sleep or an action ran; the caller should drain async events
+    /// and ask again.
+    Continue,
+    Event(InputEvent),
+    Eval {
+        line: usize,
+        source: String,
+    },
+    Done,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -51,15 +70,16 @@ impl Runtime {
     pub fn new(
         editor: Arc<Mutex<Editor>>,
         input: Receiver<InputEvent>,
-        input_tx: Sender<InputEvent>,
         render: Arc<RenderSlot>,
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
     ) -> Arc<Self> {
+        let (async_tx, async_rx) = crossbeam_channel::unbounded();
         Arc::new(Self {
             editor,
             input,
-            input_tx,
+            async_rx,
+            async_tx,
             render,
             waiting,
             quit,
@@ -70,41 +90,56 @@ impl Runtime {
             globals: Mutex::new(Vec::new()),
             session: Mutex::new(None),
             session_failure: Mutex::new(None),
+            eval_line: Mutex::new(None),
             started: Instant::now(),
         })
     }
 
-    /// Attach a headless session's check schedule. Only the headless runner
-    /// calls this; the TUI never has expectations to evaluate.
+    /// Attach a headless session. Only the headless runner calls this; the TUI
+    /// never has expectations to evaluate.
     pub fn attach_session(&self, script: ScriptSession) {
         *self.session.lock() = Some(script);
     }
 
-    /// Count one delivered event, so checks scheduled after it become due.
-    pub fn advance_session(&self) {
-        if let Some(script) = self.session.lock().as_mut() {
-            script.advance();
+    pub fn has_session(&self) -> bool {
+        self.session.lock().is_some()
+    }
+
+    /// Advance the script by one step. Checks and sleeps are executed here;
+    /// events and evals are handed back to the caller.
+    pub fn next_script(&self) -> ScriptStep {
+        *self.eval_line.lock() = None;
+        let step = {
+            let mut session = self.session.lock();
+            session.as_mut().and_then(ScriptSession::advance)
+        };
+        let Some(step) = step else {
+            return ScriptStep::Done;
+        };
+        match step {
+            ScriptStepKind::Check(check) => {
+                if let Err(message) = self.evaluate_check(&check) {
+                    self.record_check_failure(&check, &message);
+                    return ScriptStep::Done;
+                }
+                ScriptStep::Continue
+            }
+            ScriptStepKind::Sleep(duration) => {
+                std::thread::sleep(duration);
+                ScriptStep::Continue
+            }
+            ScriptStepKind::Eval { line, source } => {
+                *self.eval_line.lock() = Some(line);
+                ScriptStep::Eval { line, source }
+            }
+            ScriptStepKind::Event(event) => ScriptStep::Event(event),
         }
     }
 
-    /// Evaluate checks that belong after the events delivered so far. Called by
-    /// `%next-event` before it blocks, i.e. exactly between two events.
-    /// Returns false once a check has failed; the caller should stop the script.
-    pub fn run_due_checks(&self) -> bool {
-        let (source, due) = match self.session.lock().as_mut() {
-            Some(script) => (script.source().to_string(), script.take_due()),
-            None => return true,
-        };
-        self.evaluate_checks(&source, due)
-    }
-
-    /// Evaluate checks that follow the last event of the script.
+    /// Evaluate the checks left after the command loop stopped (for example
+    /// after `C-x C-c`). Events and evals cannot run without the engine.
     pub fn finish_session(&self) {
-        let (source, rest) = match self.session.lock().as_mut() {
-            Some(script) => (script.source().to_string(), script.take_remaining()),
-            None => return,
-        };
-        self.evaluate_checks(&source, rest);
+        while let ScriptStep::Continue = self.next_script() {}
     }
 
     /// Why the session failed, formatted as `file:line: expected/got`.
@@ -112,29 +147,112 @@ impl Runtime {
         self.session_failure.lock().clone()
     }
 
-    fn evaluate_checks(&self, source: &str, checks: Vec<Check>) -> bool {
-        if checks.is_empty() {
-            return true;
-        }
-        let frame = self.build_display();
-        let chrome = self.chrome();
-        let editor = self.editor.lock();
-        for check in checks {
-            if let Err(message) = session::evaluate(&check.kind, &editor, &chrome, &frame) {
-                let mut failure = self.session_failure.lock();
-                if failure.is_none() {
-                    *failure = Some(format!("{source}:{}: {message}", check.line));
-                }
-                return false;
+    pub fn session_failed(&self) -> bool {
+        self.session_failure.lock().is_some()
+    }
+
+    /// Record a Scheme `eval:` error. The line is set by `next_script` right
+    /// before the eval event is handed to the command loop.
+    pub fn session_eval_failed(&self, message: String) {
+        let line = self.eval_line.lock().take();
+        let source = self.session_source();
+        let formatted = match line {
+            Some(line) => format!("{source}:{line}: eval: {message}"),
+            None => format!("{source}: eval: {message}"),
+        };
+        self.record_failure(formatted);
+    }
+
+    fn session_source(&self) -> String {
+        self.session
+            .lock()
+            .as_ref()
+            .map(|session| session.source().to_string())
+            .unwrap_or_default()
+    }
+
+    fn evaluate_check(&self, check: &Check) -> Result<(), String> {
+        match &check.kind {
+            CheckKind::Snapshot { name } => self.evaluate_snapshot(name),
+            kind => {
+                let frame = self.build_display();
+                let chrome = self.chrome();
+                let editor = self.editor.lock();
+                session::evaluate(kind, &editor, &chrome, &frame)
             }
         }
-        true
+    }
+
+    fn evaluate_snapshot(&self, name: &str) -> Result<(), String> {
+        let frame = self.build_display();
+        let (path, bless) = {
+            let session = self.session.lock();
+            let session = session
+                .as_ref()
+                .ok_or_else(|| "snapshot 需要 session 上下文".to_string())?;
+            (session.snapshot_path(name), session.bless())
+        };
+        let editor = self.editor.lock();
+        let actual = session::snapshot(&frame, &editor);
+        drop(editor);
+
+        if bless {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("创建快照目录 {} 失败: {error}", parent.display()))?;
+            }
+            let unchanged = std::fs::read_to_string(&path)
+                .map(|previous| previous.replace("\r\n", "\n") == actual)
+                .unwrap_or(false);
+            if !unchanged {
+                std::fs::write(&path, &actual)
+                    .map_err(|error| format!("写快照 {} 失败: {error}", path.display()))?;
+            }
+            return Ok(());
+        }
+
+        let expected = std::fs::read_to_string(&path)
+            .map(|text| text.replace("\r\n", "\n"))
+            .map_err(|error| {
+                format!(
+                    "读取快照 {} 失败: {error}\n  用 --bless 生成基线",
+                    path.display()
+                )
+            })?;
+        session::compare_snapshot(&expected, &actual)
+            .map_err(|message| format!("{message}\n  快照: {}", path.display()))
+    }
+
+    fn record_check_failure(&self, check: &Check, message: &str) {
+        let source = self.session_source();
+        let message = format!("{source}:{}: {message}", check.line);
+        let frame = self.build_display();
+        let editor = self.editor.lock();
+        let actual = session::snapshot(&frame, &editor);
+        let text = session::frame_text(&frame);
+        drop(editor);
+
+        let dir = artifact_dir(&source);
+        let mut message = message;
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("actual.frame"), &actual);
+        let _ = std::fs::write(dir.join("actual.txt"), &text);
+        let _ = std::fs::write(dir.join("failure.txt"), &message);
+        message.push_str(&format!("\n  完整帧: {}", dir.join("actual.txt").display()));
+        self.record_failure(message);
+    }
+
+    fn record_failure(&self, message: String) {
+        let mut failure = self.session_failure.lock();
+        if failure.is_none() {
+            *failure = Some(message);
+        }
     }
 
     /// Inject an asynchronous event into the owner's stream. Callable from
     /// any thread; ordering is preserved by the channel.
     pub fn post(&self, topic: impl Into<String>, payload: impl Into<String>) {
-        let _ = self.input_tx.send(InputEvent::Async {
+        let _ = self.async_tx.send(InputEvent::Async {
             topic: topic.into(),
             payload: payload.into(),
         });
@@ -205,6 +323,9 @@ impl Runtime {
         }
         if let Some(reason) = exited {
             self.set_lsp(None, format!("exited: {reason}"));
+            for (_, buffer) in editor.buffers.iter_mut() {
+                buffer.diagnostics.clear();
+            }
         }
         // stderr is drained but deliberately not surfaced: servers log timings
         // and progress on every change and would drown the echo area.
@@ -244,6 +365,14 @@ impl Runtime {
         let frame = self.build_display();
         self.render.publish(Arc::new(frame));
     }
+}
+
+fn artifact_dir(source: &str) -> PathBuf {
+    let stem = Path::new(source)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "session".to_string());
+    Path::new("target").join("zako-sessions").join(stem)
 }
 
 /// Draw an empty frame once the owner is ready.

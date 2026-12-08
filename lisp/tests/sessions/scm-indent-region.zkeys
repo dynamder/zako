@@ -1,0 +1,9 @@
+# I10: C-c C-i reindents every line of the active region.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"(define (f)\\n1\\n    )\\n\")"
+eval: "(goto-char 0)"
+C-@
+M->
+C-c C-i
+expect-buffer: "(define (f)\n  1\n)\n"

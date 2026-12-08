@@ -1,0 +1,8 @@
+# E4: a GBK file decodes to the right text and is written back as GBK.
+size: 80x24
+open: target/encoding-gbk.txt
+expect-line: 1 "中文"
+C-e
+text: "!"
+C-x C-s
+expect-line: 1 "中文!"

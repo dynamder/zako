@@ -1,0 +1,27 @@
+# zako frame snapshot v1
+size 40x20
+cursor 1 10
+window 1 1:1 40x9 unselected "*scratch*"
+window 2 1:10 40x10 selected "*scratch*"
+row 1 ""
+row 2 ""
+row 3 ""
+row 4 ""
+row 5 ""
+row 6 ""
+row 7 ""
+row 8 ""
+row 9 " *scratch*  Scheme  L1:1  -"
+face 9 1 27 mode-line-inactive
+row 10 ""
+row 11 ""
+row 12 ""
+row 13 ""
+row 14 ""
+row 15 ""
+row 16 ""
+row 17 ""
+row 18 ""
+row 19 " *scratch*  Scheme  L1:1  -"
+face 19 1 27 mode-line
+row 20 ""

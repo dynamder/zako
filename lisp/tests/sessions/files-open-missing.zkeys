@@ -1,0 +1,9 @@
+# E8: visiting a missing path creates an empty visiting buffer with the
+# auto-detected mode, and says so in the echo area.
+size: 80x24
+C-x C-f
+text: target/session-missing.scm
+Enter
+expect-mode-line: " session-missing.scm  Scheme  L1:1  -"
+expect-buffer: ""
+expect-echo: "Opened session-missing.scm"

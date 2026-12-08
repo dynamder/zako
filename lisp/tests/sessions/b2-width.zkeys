@@ -1,0 +1,19 @@
+# B2/B7: emoji and ZWJ families are one grapheme for editing; the display
+# width stays unicode-width's 2 columns, and U+00B7 is one column.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+paste: "🙂"
+expect-buffer: "🙂"
+expect-point: 1:2
+Backspace
+expect-buffer: ""
+paste: "👨‍👩‍👧‍👦"
+expect-buffer: "👨‍👩‍👧‍👦"
+Backspace
+expect-buffer: ""
+eval: "(message (number->string (%display-width \"🙂\")))"
+expect-echo: "2"
+eval: "(message (number->string (%display-width \"👨‍👩‍👧‍👦\")))"
+expect-echo: "2"
+eval: "(message (number->string (%display-width \"·\")))"
+expect-echo: "1"

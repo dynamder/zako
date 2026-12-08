@@ -82,36 +82,44 @@
 
 ;; The policy table stays here; `%tree-indent-context` only reports generic
 ;; facts about the enclosing branch node (columns, head text, completed args).
+(define (scm-literal-at-line-start?)
+  (let ((state (%parse-partial-sexp (current-buffer) (beginning-of-line-position))))
+    (or (vector-ref state 2) (vector-ref state 3))))
+
 (define (scm-indent-column)
-  (let ((context (%tree-indent-context (current-buffer) (beginning-of-line-position))))
-    (cond
-      ;; Inside a multi-line string or comment: leave the line alone.
-      ((= (vector-length context) 0) 0)
-      ((vector-ref context 5) #f)
-      (else
-       (let ((open-col (vector-ref context 0))
-             (first-arg-col (vector-ref context 1))
-             (head (vector-ref context 2))
-             (arg-index (vector-ref context 3))
-             (head-is-branch (vector-ref context 4)))
-         (cond
-           ((< open-col 0) 0)
-           ((line-starts-with-close?) open-col)
-           (else
-            (let ((spec (if (string=? head "")
-                            #f
-                            (assq (string->symbol head) *scm-indent-specs*))))
-              (cond
-                ((and spec (eq? (cdr spec) 'body))
-                 (+ open-col 2))
-                ((and spec (number? (cdr spec)))
-                 (if (< arg-index (cdr spec))
-                     (if (>= first-arg-col 0) first-arg-col (+ open-col 2))
-                     (+ open-col 2)))
-                (head-is-branch
-                 (if (>= first-arg-col 0) first-arg-col (+ open-col 1)))
-                (else
-                 (if (>= first-arg-col 0) first-arg-col (+ open-col 2))))))))))))
+  ;; A line that begins inside a string or comment is never re-indented. The
+  ;; tree context cannot see this for text after an unclosed quote, so ask the
+  ;; parser first.
+  (if (scm-literal-at-line-start?)
+      #f
+      (let ((context (%tree-indent-context (current-buffer) (beginning-of-line-position))))
+        (cond
+          ((= (vector-length context) 0) 0)
+          ((vector-ref context 5) #f)
+          (else
+           (let ((open-col (vector-ref context 0))
+                 (first-arg-col (vector-ref context 1))
+                 (head (vector-ref context 2))
+                 (arg-index (vector-ref context 3))
+                 (head-is-branch (vector-ref context 4)))
+             (cond
+               ((< open-col 0) 0)
+               ((line-starts-with-close?) open-col)
+               (else
+                (let ((spec (if (string=? head "")
+                                #f
+                                (assq (string->symbol head) *scm-indent-specs*))))
+                  (cond
+                    ((and spec (eq? (cdr spec) 'body))
+                     (+ open-col 2))
+                    ((and spec (number? (cdr spec)))
+                     (if (< arg-index (cdr spec))
+                         (if (>= first-arg-col 0) first-arg-col (+ open-col 2))
+                         (+ open-col 2)))
+                    (head-is-branch
+                     (if (>= first-arg-col 0) first-arg-col (+ open-col 1)))
+                    (else
+                     (if (>= first-arg-col 0) first-arg-col (+ open-col 2)))))))))))))
 
 (define (scm-indent-line)
   (let ((column (scm-indent-column)))

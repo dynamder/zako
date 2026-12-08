@@ -1,0 +1,2 @@
+# H6: an init file is evaluated before the session and its message is visible.
+expect-echo: "init loaded"

@@ -316,8 +316,9 @@ pub enum InputEvent {
   `core-test.scm` 覆盖 handler 分发与未注册 topic 的提示。
 - 全量 `cargo xtask test --offline` 与 `core-test` / `scm-test` / 按键回放全绿。
 
-`--dump-frame` 只输出文本、不带样式，所以无法从命令行确认 `FaceRun`；样式链路的
-验证放在 `zako-render` 的单测里。
+`--dump-frame=ansi`、`expect-face` 和整屏 `snapshot` 都能从命令行确认 `FaceRun`；
+`--dump-frame` 纯文本仍只输出字符。`zako-render` 的单测继续覆盖 overlay → run 的
+底层映射。
 
 
 ## 6. L1：tree-sitter 高亮（已实现）
@@ -563,6 +564,7 @@ server 只支持 `TextDocumentSyncKind::Full`，所以每次发全文：
 - `render_line` 先铺语法 run、再铺诊断、最后铺 Scheme overlay；诊断是**下划线**，
   颜色按 severity（error/warning/info）。crossterm 没有波浪线，所以用实线。
 - 面在 `lisp/core/faces.scm` 里定义（`error` / `warning` / `info`）。
+- `lsp-stop` 会清空所有 buffer 的诊断，避免残留下划线。
 
 ### 8.7 命令与键位
 

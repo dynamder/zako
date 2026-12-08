@@ -1,0 +1,15 @@
+# I5: M-; toggles one line, and toggles every line in the active region.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"(foo)\\n(bar)\\n\")"
+eval: "(goto-char 0)"
+M-;
+expect-buffer: "; (foo)\n(bar)\n"
+M-;
+expect-buffer: "(foo)\n(bar)\n"
+C-@
+C-n
+M-;
+expect-buffer: "; (foo)\n; (bar)\n"
+M-;
+expect-buffer: "(foo)\n(bar)\n"

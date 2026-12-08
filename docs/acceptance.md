@@ -1,7 +1,7 @@
 # 手工验收清单（2026-12-08）
 
 zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust 单测、Scheme 断言、
-按键回放和 fake LSP；剩下**只能在真终端里由人确认**的行为都列在这里。
+按键/事件回放、整屏快照和 fake LSP；剩下**只能在真终端里由人确认**的行为都列在这里。
 
 终端能力本身的差异（kitty 协议、ambiguous width、alternate screen 恢复契约）在
 [`tui-spike.md`](tui-spike.md) 有实测记录，本文不重复；这里只验**编辑器**的表现。

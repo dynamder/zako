@@ -1,0 +1,8 @@
+# A2: answering "n" at the quit prompt discards the modified scratch buffer and
+# exits cleanly instead of hanging on the prompt.
+size: 80x24
+text: scratch
+C-x C-c
+expect-minibuffer: "Save modified buffers? (y/n) "
+text: n
+Enter

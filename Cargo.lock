@@ -2144,6 +2144,7 @@ dependencies = [
  "parking_lot",
  "serde_json",
  "steel-core",
+ "unicode-width 0.2.3",
  "zako-core",
  "zako-lang",
  "zako-lsp",

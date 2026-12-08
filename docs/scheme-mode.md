@@ -108,6 +108,7 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 - 如果 point 正好在闭括号前（electric-pair 留下的 `|)`），回车会先插入换行和
   主体缩进，闭括号留在行尾，避免出现“把闭括号当成当前行”的 0 缩进。
 - 不希望 Enter 自动缩进时，`M-x electric-indent-mode` 关掉即可；`C-j` 仍然显式缩进。
+  字符串/注释里 `scm-indent-column` 返回 `#f`，Enter 和 `C-j` 都不会动缩进。
 
 ### 4.4 electric-pair-mode
 

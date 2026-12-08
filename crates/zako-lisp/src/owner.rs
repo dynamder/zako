@@ -31,6 +31,11 @@ pub struct HeadlessOptions {
     /// Name used in check failures, e.g. `lisp/tests/sessions/typing.zkeys`.
     pub steps_source: String,
     pub open_file: Option<PathBuf>,
+    /// Where `snapshot:` baselines live. Defaults to `snapshots` next to the
+    /// script's directory.
+    pub snapshot_dir: Option<PathBuf>,
+    /// Rewrite snapshot baselines instead of comparing them.
+    pub bless: bool,
 }
 
 /// Ensure the UI leaves the alternate screen even if the owner panics.
@@ -80,14 +85,14 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
 
     let OwnerChannels {
         input,
-        input_tx,
+        input_tx: _input_tx,
         render,
         editor,
         waiting,
         quit,
         ready,
     } = channels;
-    let runtime = Runtime::new(editor, input, input_tx, render.clone(), waiting, quit);
+    let runtime = Runtime::new(editor, input, render.clone(), waiting, quit);
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
@@ -155,15 +160,8 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
 pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
-    let (script, events, opens) =
-        crate::session::Session::split(options.steps_source, options.steps);
-    if opens.len() > 1 {
-        return Err("一个脚本只能 open 一个文件".to_string());
-    }
-
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
-    let open = options.open_file.or_else(|| opens.into_iter().next());
-    if let Some(path) = open.as_ref() {
+    if let Some(path) = options.open_file.as_ref() {
         editor
             .lock()
             .open_file(path)
@@ -172,27 +170,26 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         editor.lock().resize(80, 24);
     }
     let render = RenderSlot::new();
-    let (tx, rx) = crossbeam_channel::unbounded();
-    for event in events {
-        tx.send(event).map_err(|error| error.to_string())?;
-    }
-    if options.script.is_none() {
-        tx.send(InputEvent::Quit)
-            .map_err(|error| error.to_string())?;
-    }
+    let (input_tx, rx) = crossbeam_channel::unbounded();
+    let _keep_input_alive = input_tx;
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let runtime = Runtime::new(
-        editor.clone(),
-        rx,
-        tx.clone(),
-        render.clone(),
-        waiting,
-        quit.clone(),
-    );
+    let runtime = Runtime::new(editor.clone(), rx, render.clone(), waiting, quit.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
-    runtime.attach_session(script);
+    let snapshot_dir = options.snapshot_dir.clone().unwrap_or_else(|| {
+        PathBuf::from(&options.steps_source)
+            .parent()
+            .map(|parent| parent.join("snapshots"))
+            .unwrap_or_else(|| PathBuf::from("snapshots"))
+    });
+    let session = crate::session::Session::new(
+        options.steps_source.clone(),
+        options.steps,
+        snapshot_dir,
+        options.bless,
+    );
+    runtime.attach_session(session);
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
     runtime.set_globals(
@@ -204,7 +201,10 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     );
     if options.load_init {
         if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
-            engine::load_file(&mut engine, &path)?;
+            if let Err(error) = engine::load_file(&mut engine, &path) {
+                runtime.set_echo(Some(format!("init error: {error}")), true);
+                eprintln!("zako: init error in {}:\n{error}", path.display());
+            }
         }
     }
 
@@ -218,6 +218,9 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
             match engine.call_function_by_name_with_args("command-loop", vec![]) {
                 Ok(_) => break,
                 Err(error) => {
+                    if let Some(failure) = runtime.session_failure() {
+                        return Err(failure);
+                    }
                     let message = error.to_string();
                     if message.contains("Interrupted by user") {
                         controller.resume();
@@ -253,11 +256,10 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
 pub fn eval_once(source: &str) -> Result<String, String> {
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
     let render = RenderSlot::new();
-    let (tx, rx) = crossbeam_channel::unbounded();
+    let (_tx, rx) = crossbeam_channel::unbounded();
     let runtime = Runtime::new(
         editor,
         rx,
-        tx,
         render,
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),

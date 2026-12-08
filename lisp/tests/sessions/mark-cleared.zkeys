@@ -1,0 +1,12 @@
+# D4: killing a region clears the mark, so a second C-w reports that no mark is
+# set instead of reusing the old region.
+size: 80x24
+eval: "(delete-region 0 (point-max))"
+text: abc
+C-a
+C-@
+C-e
+C-w
+expect-buffer: ""
+C-w
+expect-echo: "No mark set"
