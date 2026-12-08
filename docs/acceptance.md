@@ -16,10 +16,6 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
    cargo xtask build --release --offline
    ```
 
-   跑之前先确认没有 zako 实例：Windows 上运行中的 exe 会锁住 `target`，`cargo` 会以
-   `os error 5`（拒绝访问）失败，看起来像权限问题。`cargo xtask doctor` 的「zako 进程」
-   一行会显示运行中的 PID；有就先关掉编辑器。
-
 2. 按组做，**A 组先做**——终端恢复有问题的话，后面每组都会污染你的 shell。
 
 3. 每条填 `实测` 和 `结论`：
@@ -34,6 +30,9 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 5. 同一项在不同终端上可以不同结论。建议至少跑 WT 和 WezTerm，Alacritty 可选；
    可以复制本文件为 `acceptance-wt.md` / `acceptance-wezterm.md` 分别填。
 
+截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
+自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。
+
 ## 0. 环境
 
 | 项                            | 值                           |
@@ -42,44 +41,44 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 | OS / 版本                      | Windows 11 25H2, 26200.9711 |
 | 终端 / 版本                      | Wezterm nightly             |
 | 终端字体                         | JetBrainsMonoNL Nerd Font   |
-| `zako --version` 输出          |                             |
+| `zako --version` 输出          | 0.1.0                       |
 | `lisp/core` 来源               | 仓库内 / 与 exe 同目录（L 组）        |
-| 是否装了 `steel-language-server` | 是 / 否（K 组）                  |
+| 是否装了 `steel-language-server` | 是（K 组）                      |
 
 ## A. 启动 / 退出 / 终端恢复
 
-- [ ] **A1 首帧内容**
+- [x] **A1 首帧内容**
   
   - 操作：在目标终端运行 `target\release\zako.exe`。
   - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现空白 `*scratch*`；mode-line 为
     ` *scratch*  Scheme  L1:1  -`；底部提示行
     `zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands`；无闪烁、无残影。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-18-59-57-image.png)
+  - 结论：时间对人类不可感知，体感是瞬间
 
-- [ ] **A2 正常退出 `C-x C-c`**
+- [x] **A2 正常退出 `C-x C-c`**
   
   - 操作：`*scratch*` 里输入几个字，按 `C-x C-c`。
   - 期望：回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
     已知限制：未关联文件的 buffer 被直接放弃、不提示（`impl.md` 第 8 节第 7 条）——
     确认这就是实际行为。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-00-45-image.png)![](assets/2026-12-08-19-01-04-image.png)
+  - 结论：通过，但是退出时是有prompt提示的
 
-- [ ] **A3 兜底退出**
+- [x] **A3 兜底退出**
   
   - 操作：重开，按 `F10`；再重开，按 `Ctrl-Q`。
   - 期望：两条都直接退出并恢复终端，不保存、不提示（UI 层兜底，owner 卡住时 2 s 内也拆终端）。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-01-56-image.png)
+  - 结论：通过
 
-- [ ] **A4 panic 恢复（`--panic`）**
+- [x] **A4 panic 恢复（`--panic`）**
   
   - 操作：`target\release\zako.exe --panic`。
   - 期望：进入 alternate screen、画完首帧后 panic；回到 shell 时 app 画面已清除、
     cursor 可见、panic 文本是正常亮度（不是暗灰）、shell 可继续输入。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-03-02-image.png)
+  - 结论：通过，但是否进入alternate screen无法由人类观测到，panic发生很快
 
 - [ ] **A5 `--panic` 的边界**
   
@@ -87,31 +86,31 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
     `target\release\zako.exe --panic --batch lisp\tests\core-test.scm`。
   - 期望：前者报 `not a terminal; use --batch or --keys`；
     后者报 `--panic only applies to the TUI`。都不进入 raw mode。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-04-16-image.png)
+  - 结论：存疑，前者期望行为不一致
 
 - [ ] **A6 直接关闭终端窗口**
   
   - 操作：运行中直接关标签页 / Alt+F4。
   - 期望：不在保证范围（进程被杀不恢复，见 `design.md` 5.2）；仅记录 shell 是否残留异常状态。
   - 实测：
-  - 结论：
+  - 结论：无法测试，杀掉窗口会一并杀掉shell，操作系统一定会清理
 
-- [ ] **A7 崩溃后再启动**
+- [x] **A7 崩溃后再启动**
   
   - 操作：`--panic` 之后立刻再启动一次。
   - 期望：正常启动，无残留状态 / 锁文件 / 编码错误。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-05-56-image.png)![](assets/2026-12-08-19-06-08-image.png)
+  - 结论：通过
 
 ## B. 中文、宽字符与 grapheme
 
-- [ ] **B1 CJK 输入**
+- [x] **B1 CJK 输入**
   
   - 操作：scratch 里用输入法输入 `你好世界`。
   - 期望：逐字出现，cursor 紧跟最后一字右侧（不落在字中间），无半字残影。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-06-52-image.png)
+  - 结论：通过
 
 - [ ] **B2 emoji 与 ZWJ**
   
@@ -119,60 +118,60 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   - 期望：按 `unicode-width` 布局（ZWJ family 记 2 列）；WezTerm 实际约 8 列，
     后续字符会偏移——已接受的偏差（`impl.md` 第 8 节第 3 条）。记录偏移列数。
   - 实测：
-  - 结论：
+  - 结论：无法测试，无法输入
 
 - [ ] **B3 组合字符**
   
   - 操作：输入 `e` + `U+0301`（即 `e◌́`，可用输入法或粘贴）。
   - 期望：显示为单字符 `é`；cursor 移动/删除都当一个 grapheme。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-09-17-image.png)
+  - 结论：分别复制了上述的组合字符和单字符，组合字符会当成两个grapheme。但组合字符末尾键入backspace就能变成期望的单字符。但在这种情况下，后续backspace会有残留字符
 
-- [ ] **B4 删除不拆 cluster**
+- [x] **B4 删除不拆 cluster**
   
   - 操作：光标放在 `👨‍👩‍👧‍👦` 或 `é` 后面，连按 Backspace。
   - 期望：一次删一整个 grapheme；不会删出「半个」emoji 或孤立组合符。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-10-09-image.png)
+  - 结论：通过，特殊情况见上
 
-- [ ] **B5 移动单位**
+- [x] **B5 移动单位**
   
   - 操作：CJK 行上按 `C-f`/`C-b`，再按 `M-f`/`M-b`。
   - 期望：`C-f/b` 一 grapheme 一步；`M-f/b` 一个词一步；cursor 不落在 cluster 中间。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-12-46-image.png)
+  - 结论：符合预期
 
 - [ ] **B6 长行横向滚动**
   
   - 操作：输入 200+ 显示列的一行中文，把光标移到行尾。
   - 期望：不做 soft wrap（`impl.md` 明确不做），视图横向滚动（hscroll），
     行首缩进/对齐不错位。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-15-09-image.png)![](assets/2026-12-08-19-15-41-image.png)
+  - 结论：从超长行M-f到下一行时，左侧显示不全
 
-- [ ] **B7 ambiguous width**
+- [x] **B7 ambiguous width**
   
   - 操作：输入 `·`（U+00B7）。
   - 期望：按 1 列渲染；若终端按 2 列显示，后续对齐会偏移——记录偏差（已知限制）。
-  - 实测：
+  - 实测：![](assets/2026-12-08-19-17-39-image.png)
   - 结论：
 
 ## C. IME / paste / 鼠标 / focus / resize
 
-- [ ] **C1 IME 候选框位置**
+- [x] **C1 IME 候选框位置**
   
   - 操作：在代码行里用输入法打 `nihao`，先不确认。
   - 期望：候选框贴着 cursor（preedit 是终端职责）；WT 最稳，WezTerm 的 preedit
     由终端自绘、不内联但位置跟随 cursor。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-18-14-image.png)
+  - 结论：通过
 
 - [ ] **C2 IME commit**
   
   - 操作：选中 `你好` 上屏。
   - 期望：字符进入 buffer，mode-line 的 `L:C` 列号按显示列前进。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-18-35-image.png)
+  - 结论：通过
 
 - [ ] **C3 粘贴多行中文**
   
@@ -180,45 +179,45 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
     **注意 `C-v` 是翻页**，不是粘贴）。
   - 期望：整段一次性插入；不触发按键命令（不是逐字符回放）；不卡死、不花屏。
     记录：粘贴后按 `C-x u` 能撤销多少（整段还是分段）。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-19-12-image.png)![](assets/2026-12-08-19-19-23-image.png)
+  - 结论：整段撤销，但复制文本含有换行，粘贴丢失
 
-- [ ] **C4 鼠标**
+- [x] **C4 鼠标**
   
   - 操作：左键点击文本、拖动、滚轮。
   - 期望：**当前不开启鼠标捕获**（`impl.md` M5：保留终端原生选择）；所以点击不会移动
     point、拖动是终端选区、滚轮滚终端历史。确认没有半开状态（不乱码、不跳行）。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-20-30-image.png)![](assets/2026-12-08-19-20-45-image.png)
+  - 结论：滚乱的上下会报Undefined，点击确实不会移动
 
-- [ ] **C5 focus 切换**
+- [x] **C5 focus 切换**
   
   - 操作：切到别的窗口再切回来，输入几个键。
   - 期望：不丢键、不重复键，画面不重绘错乱。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-21-51-image.png)
+  - 结论：符合预期
 
-- [ ] **C6 resize**
+- [x] **C6 resize**
   
   - 操作：拖动改变窗口大小（宽、高各试），再 `C-x 2` 分屏后继续 resize。
   - 期望：立即重排；mode-line 贴底、echo 行在底部、cursor 位置正确、无残影。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-22-09-image.png)![](assets/2026-12-08-19-22-36-image.png)![](assets/2026-12-08-19-23-04-image.png)
+  - 结论：通过
 
 - [ ] **C7 `C-g` 取消**
   
   - 操作：`M-x` 后按 `C-g`；再在 `C-x C-f` 提示里输一半按 `C-g`。
   - 期望：回到原 buffer，echo 显示 `Quit`，无残留前缀状态。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-23-31-image.png)
+  - 结论：有额外的显示信息，存疑
 
 - [ ] **C8 `C-g` 中断长命令**
   
   - 操作：`M-x lsp-start`（未启动 server 时）或 `C-c C-h` hover 期间按 `C-g`。
   - 期望：尽量中断；已知 LSP 请求是同步等待（最长 3 s），期间 `C-g` 不生效
     （`impl.md` 第 8 节第 13 条）——记录实际等待时长与手感。
-  - 实测：
-  - 结论：
+  - 实测：![](assets/2026-12-08-19-24-46-image.png)
+  - 结论：无法测试
 
 ## D. 基础编辑
 
@@ -227,17 +226,17 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   - 操作：输入字母、数字、标点；Enter；Tab。
   - 期望：正确插入；Enter 在 scm-mode 代码上下文按 electric-indent 缩进，
     字符串/注释里不缩进；Tab 触发 `indent-for-tab-command`。Enter 细节见 I3。
-  - 实测：
+  - 实测：scm下tab不会键入任何内容，除非自动换行缩进后按了backspace，之后可以tab，但是并不能调整的对齐的位置。fundamental tab会缩进![](assets/2026-12-08-19-26-30-image.png)![](assets/2026-12-08-19-50-50-image.png)
   - 结论：
 
-- [ ] **D2 undo / redo**
+- [x] **D2 undo / redo**
   
   - 操作：输入一行字，按 `C-x u`；再 `M-x redo`。
   - 期望：一次 undo 撤销连续自插入（合并成一组）；redo 恢复；`C-/`、`C-_` **未绑定**
     （README 说明）。已知：连续 Backspace 每次一个 boundary（`impl.md` 第 8 节第 5 条）——
     确认手感。
-  - 实测：
-  - 结论：
+  - 实测：符合预期
+  - 结论：通过
 
 - [ ] **D3 kill / yank 与 region 显示**
   
@@ -246,35 +245,35 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   - 期望：kill 内容进**单槽** kill ring，`C-y` 取最后一次（ring 留到 M4）；
     **region 目前没有高亮**（渲染层未接 mark）。若没有高亮无法确认选区，记 ⚠️。
   - 实测：
-  - 结论：
+  - 结论：难以完成测试，但设mark的两个快捷键都不会有Mark Set，手动调用set-mark-command会有
 
 - [ ] **D4 mark 语义**
   
   - 操作：`C-@` 后向后/向前移动再 `C-w`，重复几次。
   - 期望：region = mark..point，方向无关；kill 后 mark 失效（不会误伤下一次操作）。
   - 实测：
-  - 结论：
+  - 结论：无法完成测试，同上
 
 - [ ] **D5 翻页与首尾**
   
   - 操作：打开长文件，`C-v`/`M-v`/`M-<`/`M->`。
   - 期望：翻一屏、到文件首/尾，point 跟随可视区，mode-line 行列同步。
-  - 实测：
-  - 结论：
+  - 实测：C-v, M-v的行为比较怪，首先他会往上，下移动一行，然后翻页，但翻页的时候两个页面没有任何重复的内容（emacs里是会留末尾的几行），如果连续C-v或M-v，第一次移动一行，后续正常，但只要没有连续，例如中间按了一次M-v在按C-v，又是先移动一行。光标总是在可视区域最后一行，保留相对的列位置
+  - 结论：不通过
 
-- [ ] **D6 recenter**
+- [x] **D6 recenter**
   
   - 操作：`M-x recenter`。
   - 期望：point 回到屏幕中部（顶部/底部边界时行为合理）。
-  - 实测：
-  - 结论：
+  - 实测：顶部recenter无变化，中间recenter会把当前光标行放在可视区域中间，末尾recenter会把最后一行放中间，下部空白。![](assets/2026-12-08-20-00-38-image.png)
+  - 结论：通过
 
-- [ ] **D7 大文件输入手感**
+- [x] **D7 大文件输入手感**
   
   - 操作：用 J4 的命令生成 ~1 MB `.scm`，打开并连续输入。
   - 期望：超过 500k 字符自动关高亮；输入跟手，无每键几十毫秒迟滞；滚动正常。
-  - 实测：
-  - 结论：
+  - 实测：均符合预期，没有观测到性能问题，额外采用了一份3M的中文文档，通用正常![](assets/2026-12-08-20-05-12-image.png)
+  - 结论：通过
 
 ## E. 文件与编码
 
