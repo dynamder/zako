@@ -14,6 +14,8 @@ pub enum Command {
     LspSmoke,
     Check,
     Ci,
+    Dist,
+    Version,
     Fmt,
     Doctor,
     Help,
@@ -23,6 +25,7 @@ pub enum Command {
 pub struct Cli {
     pub command: Command,
     pub offline: bool,
+    pub locked: bool,
     pub release: bool,
 }
 
@@ -35,6 +38,7 @@ impl Cli {
 
         let mut name: Option<String> = None;
         let mut offline = false;
+        let mut locked = false;
         let mut release = false;
         let mut help = false;
         let mut before = Vec::new();
@@ -49,6 +53,7 @@ impl Cli {
             match arg.as_str() {
                 "--" => in_harness = true,
                 "--offline" => offline = true,
+                "--locked" => locked = true,
                 "--release" => release = true,
                 "-h" | "--help" => help = true,
                 _ if name.is_none() && !arg.starts_with('-') => name = Some(arg),
@@ -100,6 +105,16 @@ impl Cli {
                 Reject::empty(&after, "ci 不接受参数")?;
                 Command::Ci
             }
+            "dist" => {
+                Reject::empty(&before, "dist 不接受参数")?;
+                Reject::empty(&after, "dist 不接受参数")?;
+                Command::Dist
+            }
+            "version" => {
+                Reject::empty(&before, "version 不接受参数")?;
+                Reject::empty(&after, "version 不接受参数")?;
+                Command::Version
+            }
             "fmt" => {
                 Reject::empty(&before, "fmt 不接受参数")?;
                 Reject::empty(&after, "fmt 不接受参数")?;
@@ -122,9 +137,14 @@ impl Cli {
             return Err(ParseError::ReleaseNotSupported);
         }
 
+        if locked && matches!(command, Command::Fmt | Command::Doctor | Command::Version) {
+            return Err(ParseError::LockedNotSupported);
+        }
+
         Ok(Self {
             command,
             offline,
+            locked,
             release,
         })
     }
@@ -133,6 +153,7 @@ impl Cli {
         Self {
             command: Command::Help,
             offline: false,
+            locked: false,
             release: false,
         }
     }
@@ -157,6 +178,7 @@ pub enum ParseError {
     UnknownCommand(String),
     UnexpectedArgs { args: Vec<String>, context: String },
     ReleaseNotSupported,
+    LockedNotSupported,
 }
 
 impl fmt::Display for ParseError {
@@ -167,6 +189,7 @@ impl fmt::Display for ParseError {
                 write!(f, "多余的参数 {}（{context}）", args.join(" "))
             }
             Self::ReleaseNotSupported => write!(f, "该命令不支持 --release"),
+            Self::LockedNotSupported => write!(f, "该命令不支持 --locked"),
         }
     }
 }
@@ -186,11 +209,14 @@ pub fn usage() -> &'static str {
   lsp-smoke                用 fake LSP server 跑一遍 LSP 端到端场景
   check                    rustfmt --check + clippy -D warnings
   ci                       check + test + lsp-smoke
+  dist                     release 构建并打包发行归档到 dist/
+  version                  打印工作区版本
   fmt                      格式化整个工作区
   doctor                   打印工具链与环境诊断
 
 选项:
   --offline                给 cargo 加 --offline
+  --locked                 给 cargo 加 --locked
   --release                使用 release profile"
 }
 
@@ -273,5 +299,34 @@ mod tests {
                 harness: vec!["--release".to_string()],
             }
         );
+    }
+
+    #[test]
+    fn locked_applies_to_ci() {
+        let cli = parse(&["ci", "--locked"]);
+        assert!(cli.locked);
+        assert_eq!(cli.command, Command::Ci);
+    }
+
+    #[test]
+    fn locked_is_rejected_for_fmt() {
+        assert_eq!(
+            Cli::parse(["fmt".to_string(), "--locked".to_string()]),
+            Err(ParseError::LockedNotSupported)
+        );
+    }
+
+    #[test]
+    fn dist_is_always_release_and_rejects_the_release_flag() {
+        assert_eq!(parse(&["dist"]).command, Command::Dist);
+        assert_eq!(
+            Cli::parse(["dist".to_string(), "--release".to_string()]),
+            Err(ParseError::ReleaseNotSupported)
+        );
+    }
+
+    #[test]
+    fn version_prints_the_workspace_version() {
+        assert_eq!(parse(&["version"]).command, Command::Version);
     }
 }

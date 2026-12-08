@@ -1,16 +1,17 @@
 use crate::cli::Command;
+use crate::dist;
 use crate::doctor;
 use crate::lsp_smoke;
 use crate::process;
 use crate::workspace::Workspace;
 
-pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), String> {
+pub fn execute(command: Command, offline: bool, locked: bool, release: bool) -> Result<(), String> {
     if matches!(command, Command::Help) {
         println!("{}", crate::cli::usage());
         return Ok(());
     }
 
-    let workspace = Workspace::discover(offline)?;
+    let workspace = Workspace::discover(offline, locked)?;
     let builds = builds_the_binary(&command);
     if builds {
         warn_running_instances();
@@ -24,6 +25,8 @@ pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), Str
         Command::LspSmoke => lsp_smoke::run(&workspace),
         Command::Check => check(&workspace),
         Command::Ci => ci(&workspace),
+        Command::Dist => dist::run(&workspace),
+        Command::Version => version(),
         Command::Fmt => fmt(&workspace),
         Command::Doctor => doctor::run(&workspace),
     };
@@ -37,7 +40,12 @@ pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), Str
 fn builds_the_binary(command: &Command) -> bool {
     matches!(
         command,
-        Command::Build | Command::Run { .. } | Command::Test { .. } | Command::Smoke | Command::Ci
+        Command::Build
+            | Command::Run { .. }
+            | Command::Test { .. }
+            | Command::Smoke
+            | Command::Ci
+            | Command::Dist
     )
 }
 
@@ -54,6 +62,11 @@ fn explain_locked_binary(error: String) -> String {
         ),
         None => error,
     }
+}
+
+fn version() -> Result<(), String> {
+    println!("{}", env!("CARGO_PKG_VERSION"));
+    Ok(())
 }
 
 pub fn build(workspace: &Workspace, release: bool) -> Result<(), String> {

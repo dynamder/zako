@@ -1,4 +1,5 @@
 mod cli;
+mod dist;
 mod doctor;
 mod lsp_smoke;
 mod process;
@@ -17,7 +18,7 @@ fn main() -> ExitCode {
         }
     };
 
-    match tasks::execute(cli.command, cli.offline, cli.release) {
+    match tasks::execute(cli.command, cli.offline, cli.locked, cli.release) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("xtask: {error}");

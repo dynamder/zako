@@ -6,13 +6,15 @@ use std::sync::OnceLock;
 pub struct Workspace {
     pub root: PathBuf,
     pub offline: bool,
+    pub locked: bool,
 }
 
 impl Workspace {
-    pub fn discover(offline: bool) -> Result<Self, String> {
+    pub fn discover(offline: bool, locked: bool) -> Result<Self, String> {
         Ok(Self {
             root: discover_root()?,
             offline,
+            locked,
         })
     }
 
@@ -41,6 +43,9 @@ impl Workspace {
         command.current_dir(&self.root).arg(subcommand);
         if self.offline {
             command.arg("--offline");
+        }
+        if self.locked {
+            command.arg("--locked");
         }
         self.pin_temp(&mut command);
         use_clang_cl_if_available(&mut command);
@@ -72,6 +77,10 @@ impl Workspace {
 
     pub fn lisp_core(&self) -> PathBuf {
         self.root.join("lisp").join("core")
+    }
+
+    pub fn dist_dir(&self) -> PathBuf {
+        self.root.join("dist")
     }
 
     pub fn run(&self, mut command: Command, label: &str) -> Result<(), String> {
