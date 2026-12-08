@@ -1,0 +1,172 @@
+# zako
+
+[English](README.md) | **简体中文**
+
+一个 Rust 内核 + Steel Scheme 用户态的终端编辑器。借 Emacs 的 buffer / window /
+mode / keymap 词汇，但不兼容 Elisp 语义。
+
+## 为什么做 zako
+
+Windows 上的 Emacs 总有一堆奇奇怪怪的环境小问题，一些包在 Windows 上也有明显的
+性能问题。但 Emacs 的自定义方式和操作流程确实舒服：buffer 和 window、mode 和
+hook、`M-x`，以及一个可以边用边改的 init 文件，正是我们想要的工作方式。
+
+所以 zako 保留这套流程，但换一种实现分层：
+
+- **Rust 内核**——buffer、window、渲染、输入和平台集成。
+- **Scheme 用户态**——命令、keymap、mode、minibuffer 和配置都用 Steel Scheme 编写，
+  启动时从 `lisp/core` 加载。改完 `.scm` 文件重启即可生效，不用重新编译。
+- **以 Emacs 为参考，而不是规范**——有用的概念直接借，遇到反直觉或难以测试的行为
+  就明确偏离，并把理由记录在 [`docs/design.md`](docs/design.md)。
+
+## 当前状态
+
+zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
+磁盘 Scheme core）已落地。M4 的 isearch 和完整 kill ring 尚未实现，当前 kill/yank
+只有单槽。
+
+目前可用：打开、编辑、保存文件；`scm-mode` 的缩进、electric pair、注释、
+sexp/defun 导航和求值；`define-command`、`M-x`、`C-x C-e`、`load-file`；
+tree-sitter 高亮；LSP 诊断、`M-.` 跳转定义和 hover。真正使用 LSP 需要安装
+`steel-language-server`。
+
+## 快速开始
+
+需要 Rust 1.85+ 和现代终端（Windows Terminal、WezTerm 或 Alacritty）。
+
+```powershell
+# 构建。Windows 首次构建可能用 clang-cl 编译 tree-sitter，xtask 会自动找到它。
+cargo xtask build --release
+
+# 打开 TUI
+target\release\zako.exe
+target\release\zako.exe path\to\file.scm
+
+# 终端恢复测试：进 alternate screen 后故意 panic，退出后 shell 必须完好
+target\release\zako.exe --panic
+
+# 无终端运行
+target\release\zako.exe --batch lisp\tests\core-test.scm
+target\release\zako.exe --batch lisp\tests\scm-test.scm
+target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
+target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-frame path\to\file.scm
+
+# 全量检查：rustfmt、clippy、Rust/Scheme/按键测试、LSP 端到端
+cargo xtask ci
+```
+
+离线环境给 xtask 命令加 `--offline`。
+
+> 直接跑 `cargo build` 而不是 `cargo xtask build` 时，Windows 首次构建仍可能需要
+> `$env:CC = "C:\Program Files\LLVM\bin\clang-cl.exe"`；`cargo xtask build` 会自动设置。
+
+## 功能
+
+- **编辑**——基于 rope 的 buffer、按 grapheme cluster 移动和删除、undo、marker/overlay、
+  UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
+- **窗口**——分屏、minibuffer、mode line、major/minor mode、hook、buffer-local 变量，
+  全部在 Scheme 侧实现。
+- **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
+  `lisp/core`，不在 Rust 里。
+- **scm-mode**——缩进、electric pair、注释切换、sexp/defun 导航、
+  `eval-region` / `eval-defun` / `eval-buffer`、`check-parens`、括号匹配。
+- **语言**——目前提供 Scheme 的 tree-sitter 高亮，以及通用的缩进和结构导航。
+- **LSP**——stdio JSON-RPC 客户端，支持诊断、跳转定义和 hover。
+- **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、paste、
+  focus、resize），针对 Windows 终端调优。
+- **无终端**——`--batch`、`--keys`、`--dump-frame`、`--dump-buffer`，方便脚本化测试和 CI。
+
+## 配置
+
+Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`：`ZAKO_CORE_DIR` →
+当前目录 → 可执行文件所在目录及其祖先。`init.scm` 是组合根，每个文件自己
+`require`/`provide` 模块。改 `lisp/core/*.scm` 只需要重启。发布时 `lisp/` 要和
+二进制一起分发。
+
+用户配置在平台配置目录：
+
+- Windows：`%APPDATA%\zako\init.scm`
+- 其他平台：`$XDG_CONFIG_HOME/zako/init.scm` 或 `~/.config/zako/init.scm`
+
+## 默认键位
+
+常用键位节选，完整绑定见 `lisp/core/init.scm` 与 `lisp/core/scm.scm`。
+
+| 键 | 命令 |
+|---|---|
+| `C-x C-f` / `C-x C-s` / `C-x C-w` | 打开 / 保存 / 另存为 |
+| `C-x C-c` | 保存并退出（`F10`、`Ctrl-Q` 兜底） |
+| `C-x b` / `C-x k` | 切换 / 杀掉 buffer |
+| `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | 分屏 / 切窗口 / 关窗口 |
+| `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动 |
+| `C-v` / `M-v` / `M-<` / `M->` | 翻页 / 文件首尾 |
+| `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
+| `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank |
+| `C-x u` | undo |
+| `M-x` | 执行命令（支持前缀补全） |
+| `C-x C-e` | eval-last-sexp |
+| `M-.` | 跳到定义（需要先 `M-x lsp-start`） |
+| `C-j` | scm-mode：换行并缩进 |
+| `M-;` | scm-mode：注释/取消注释 |
+| `C-M-f/b` `C-M-k` | scm-mode：sexp 前后移动 / kill |
+| `C-M-n` / `C-M-p` / `C-M-u` | 语法节点前进 / 后退 / 回到外层节点 |
+| `C-M-a/e` `C-M-h` | scm-mode：defun 首尾 / mark defun |
+| `C-M-x` / `C-c C-e` | scm-mode：eval-defun |
+| `C-c C-r` / `C-c C-b` | scm-mode：eval-region / eval-buffer |
+| `C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | scm-mode：加载当前文件 / check-parens / 匹配括号 / 缩进 region |
+| `C-c C-h` / `C-c C-d` | scm-mode：LSP hover / 诊断计数 |
+| `C-g` | 取消前缀 / 中断 |
+
+## 开发
+
+`xtask` 是构建和 CI 驱动，入口在 [`xtask/src/main.rs`](xtask/src/main.rs)，
+`cargo xtask --help` 可查看全部命令。
+
+| 命令 | 作用 |
+|---|---|
+| `cargo xtask build [--release]` | 构建 `zako` 可执行文件 |
+| `cargo xtask run [--release] [-- 参数]` | 运行编辑器；编辑器参数放在 `--` 后面 |
+| `cargo xtask test [--release]` | `cargo test --workspace` |
+| `cargo xtask smoke` | headless 端到端测试（zako 集成测试） |
+| `cargo xtask lsp-smoke` | 用 fake LSP server 验证诊断/定义/hover |
+| `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
+| `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask fmt` | 格式化整个工作区 |
+| `cargo xtask doctor` | 打印工具链、clang-cl、Python、core 目录、运行中实例的诊断 |
+
+`cargo xtask test` 覆盖 Rust 单元测试、通过 `zako --batch` 跑的 Scheme 断言，以及
+按键回放端到端测试。`lisp/tests/sessions/*.zkeys` 是边回放边断言的 session 脚本，
+规则见 [`docs/testing.md`](docs/testing.md)。fake LSP server 场景由
+`cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
+
+## 目录
+
+```
+crates/zako-core      rope buffer、grapheme、undo、marker、编码、window/frame
+crates/zako-lang      tree-sitter grammar、解析、高亮、缩进与结构导航
+crates/zako-lisp      Steel facade、native primitives、owner 线程、LSP 会话
+crates/zako-lsp       LSP stdio 传输、JSON-RPC、请求关联
+crates/zako-render    FrameDisplay 快照与构建器
+crates/zako-tui       crossterm 终端守卫、按键规范化、绘制
+crates/zako-platform  STEEL_HOME、配置目录、剪贴板
+crates/zako           CLI 入口
+crates/zako-spike     历史 Steel/TUI spike，保留作终端行为回归参考
+xtask                 构建/测试/CI 驱动
+lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP）
+lisp/tests            Scheme 断言测试、按键脚本、fake LSP server
+```
+
+## 文档
+
+- [设计](docs/design.md)
+- [实现记录](docs/impl.md)
+- [scm-mode](docs/scheme-mode.md)
+- [语言支持与 LSP](docs/language.md)
+- [手工验收清单](docs/acceptance.md)
+- [测试](docs/testing.md)
+
+文档目前以中文撰写。
+
+## 许可证
+
+MIT — 见 [`LICENSE`](LICENSE)。
