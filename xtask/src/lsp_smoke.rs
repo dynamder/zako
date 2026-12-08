@@ -37,6 +37,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
         .env("ZAKO_LSP_HOME", scratch.join("lsp-home"))
         .env("ZAKO_LSP_COMMAND", &python)
         .env("ZAKO_LSP_ARGS", "lisp/tests/fake-lsp.py");
+    workspace.pin_temp(&mut command);
 
     let output = command
         .output()

@@ -46,6 +46,7 @@ impl Workspace {
         if self.offline {
             command.arg("--offline");
         }
+        self.pin_temp(&mut command);
         use_clang_cl_if_available(&mut command);
         command
     }
@@ -53,7 +54,24 @@ impl Workspace {
     pub fn fmt_cargo(&self) -> Command {
         let mut command = Command::new("cargo");
         command.current_dir(&self.root).arg("fmt");
+        self.pin_temp(&mut command);
         command
+    }
+
+    pub fn temp_dir(&self) -> PathBuf {
+        self.target_dir().join("tmp")
+    }
+
+    /// 把子进程的 `TMP`/`TEMP` 钉在工作区内。
+    ///
+    /// 受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`），而 rustdoc 的
+    /// doctest 临时目录、rustc 的中间文件都走 `TMP`/`TEMP`。工作区内可写，
+    /// 也方便一起清理；建不出来就退回继承的环境。
+    pub fn pin_temp(&self, command: &mut Command) {
+        let dir = self.temp_dir();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            command.env("TMP", &dir).env("TEMP", &dir);
+        }
     }
 
     pub fn lisp_core(&self) -> PathBuf {

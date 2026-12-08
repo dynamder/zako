@@ -183,8 +183,15 @@ cargo build --offline -p zako
 （拒绝访问；执行中的镜像）或 `os error 32`（普通文件锁）。这不是权限问题——关掉编辑器
 再构建。`cargo xtask doctor` 会列出运行中的 PID，构建失败时 `xtask` 也会补一句提示。
 
-单元测试不写 `%TEMP%`：受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`）。
-测试目录固定在 `target/test-tmp/`，见 `crates/zako-core/src/test_support.rs`。
+受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`）。两处都避开了：
+
+- `cargo xtask` 把子进程的 `TMP`/`TEMP` 钉在 `target/tmp/`——rustdoc 的 doctest
+  临时目录（`rustdoctestXXXXXX`）、rustc 与 cargo 的中间文件都走这里；
+- 单元测试自己的临时目录固定在 `target/test-tmp/`，见
+  `crates/zako-core/src/test_support.rs`。
+
+直接跑裸 `cargo test` 不受这层保护（rustdoc 会用系统 `%TEMP%`），用
+`cargo xtask test` / `cargo xtask ci`。
 
 ## 9. 验证命令
 

@@ -13,6 +13,10 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
     println!("CC:        {}", describe_cc());
     println!("clang-cl:  {}", describe_clang_cl());
     println!("python:    {}", describe_python());
+    println!(
+        "temp:      {}（子进程的 TMP/TEMP）",
+        workspace.temp_dir().display()
+    );
     println!("zako 进程: {}", describe_running());
     Ok(())
 }
