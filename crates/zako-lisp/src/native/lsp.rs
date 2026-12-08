@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 
+use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::lsp::{Session, char_at, path_to_uri, position_of, uri_to_path};
 use crate::runtime::Runtime;
@@ -32,9 +32,8 @@ fn project_root(file: &Path) -> Option<PathBuf> {
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn("%lsp-start", move || -> Result<String, SteelErr> {
+    prim(engine, &rt, "%lsp-start", |rt| {
+        move || -> Result<String, SteelErr> {
             if rt.lsp_session().is_some() {
                 return Ok(rt.lsp_status());
             }
@@ -72,112 +71,98 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     Err(err(error))
                 }
             }
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%lsp-stop", move || -> String {
+        }
+    });
+    prim(engine, &rt, "%lsp-stop", |rt| {
+        move || -> String {
             rt.set_lsp(None, "off");
             let mut editor = rt.editor.lock();
             for (_, buffer) in editor.buffers.iter_mut() {
                 buffer.diagnostics.clear();
             }
             "off".to_string()
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%lsp-status", move || -> String { rt.lsp_status() });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%lsp-diagnostics-count",
-            move |buffer: usize| -> Result<usize, SteelErr> {
+        }
+    });
+    prim(engine, &rt, "%lsp-status", |rt| {
+        move || -> String { rt.lsp_status() }
+    });
+    prim(engine, &rt, "%lsp-diagnostics-count", |rt| {
+        move |buffer: usize| -> Result<usize, SteelErr> {
+            let editor = rt.editor.lock();
+            let buffer = editor
+                .buffers
+                .get(id_of(buffer))
+                .ok_or_else(|| err("no such buffer"))?;
+            Ok(buffer.diagnostics.len())
+        }
+    });
+    prim(engine, &rt, "%lsp-hover", |rt| {
+        move |buffer: usize, position: usize| -> Result<String, SteelErr> {
+            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let params = {
                 let editor = rt.editor.lock();
                 let buffer = editor
                     .buffers
                     .get(id_of(buffer))
                     .ok_or_else(|| err("no such buffer"))?;
-                Ok(buffer.diagnostics.len())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%lsp-hover",
-            move |buffer: usize, position: usize| -> Result<String, SteelErr> {
-                let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
-                let params = {
-                    let editor = rt.editor.lock();
-                    let buffer = editor
-                        .buffers
-                        .get(id_of(buffer))
-                        .ok_or_else(|| err("no such buffer"))?;
-                    let path = buffer
-                        .file
-                        .as_deref()
-                        .ok_or_else(|| err("buffer has no file"))?;
-                    json!({
-                        "textDocument": { "uri": path_to_uri(path) },
-                        "position": position_of(buffer, position),
-                    })
-                };
-                let result = session.request("textDocument/hover", params).map_err(err)?;
-                Ok(hover_text(&result).unwrap_or_default())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%lsp-definition",
-            move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-                let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
-                let params = {
-                    let editor = rt.editor.lock();
-                    let buffer = editor
-                        .buffers
-                        .get(id_of(buffer))
-                        .ok_or_else(|| err("no such buffer"))?;
-                    let path = buffer
-                        .file
-                        .as_deref()
-                        .ok_or_else(|| err("buffer has no file"))?;
-                    json!({
-                        "textDocument": { "uri": path_to_uri(path) },
-                        "position": position_of(buffer, position),
-                    })
-                };
-                let result = session
-                    .request("textDocument/definition", params)
-                    .map_err(err)?;
-                let Some(location) = first_location(&result) else {
-                    return Ok(vector(vec![]));
-                };
-
-                let path = uri_to_path(&location.0)
-                    .ok_or_else(|| err(format!("unsupported URI: {}", location.0)))?;
-                let (start_line, start_column) = location.1;
-                let (end_line, end_column) = location.2;
-
-                let mut editor = rt.editor.lock();
-                let buffer_id = editor.open_file(&path).map_err(core_err)?;
+                let path = buffer
+                    .file
+                    .as_deref()
+                    .ok_or_else(|| err("buffer has no file"))?;
+                json!({
+                    "textDocument": { "uri": path_to_uri(path) },
+                    "position": position_of(buffer, position),
+                })
+            };
+            let result = session.request("textDocument/hover", params).map_err(err)?;
+            Ok(hover_text(&result).unwrap_or_default())
+        }
+    });
+    prim(engine, &rt, "%lsp-definition", |rt| {
+        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let params = {
+                let editor = rt.editor.lock();
                 let buffer = editor
                     .buffers
-                    .get(buffer_id)
-                    .ok_or_else(|| err("opened buffer vanished"))?;
-                let start = char_at(buffer, start_line, start_column);
-                let end = char_at(buffer, end_line, end_column);
-                Ok(vector(vec![
-                    n(key_to_u64(buffer_id) as usize),
-                    n(start),
-                    n(end),
-                ]))
-            },
-        );
-    }
+                    .get(id_of(buffer))
+                    .ok_or_else(|| err("no such buffer"))?;
+                let path = buffer
+                    .file
+                    .as_deref()
+                    .ok_or_else(|| err("buffer has no file"))?;
+                json!({
+                    "textDocument": { "uri": path_to_uri(path) },
+                    "position": position_of(buffer, position),
+                })
+            };
+            let result = session
+                .request("textDocument/definition", params)
+                .map_err(err)?;
+            let Some(location) = first_location(&result) else {
+                return Ok(vector(vec![]));
+            };
+
+            let path = uri_to_path(&location.0)
+                .ok_or_else(|| err(format!("unsupported URI: {}", location.0)))?;
+            let (start_line, start_column) = location.1;
+            let (end_line, end_column) = location.2;
+
+            let mut editor = rt.editor.lock();
+            let buffer_id = editor.open_file(&path).map_err(core_err)?;
+            let buffer = editor
+                .buffers
+                .get(buffer_id)
+                .ok_or_else(|| err("opened buffer vanished"))?;
+            let start = char_at(buffer, start_line, start_column);
+            let end = char_at(buffer, end_line, end_column);
+            Ok(vector(vec![
+                n(key_to_u64(buffer_id) as usize),
+                n(start),
+                n(end),
+            ]))
+        }
+    });
 }
 
 fn hover_text(result: &Value) -> Option<String> {

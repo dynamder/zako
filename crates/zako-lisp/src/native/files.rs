@@ -8,6 +8,7 @@ use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::key_to_u64;
 
+use super::register::prim;
 use super::{core_err, io_err, s, vector};
 use crate::runtime::Runtime;
 
@@ -23,17 +24,13 @@ fn absolute(path: &str) -> PathBuf {
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%find-file",
-            move |path: String| -> Result<usize, SteelErr> {
-                let path = absolute(&path);
-                let id = rt.editor.lock().open_file(&path).map_err(core_err)?;
-                Ok(key_to_u64(id) as usize)
-            },
-        );
-    }
+    prim(engine, &rt, "%find-file", |rt| {
+        move |path: String| -> Result<usize, SteelErr> {
+            let path = absolute(&path);
+            let id = rt.editor.lock().open_file(&path).map_err(core_err)?;
+            Ok(key_to_u64(id) as usize)
+        }
+    });
     engine.register_fn("%expand-file-name", move |path: String| -> String {
         absolute(&path).to_string_lossy().into_owned()
     });

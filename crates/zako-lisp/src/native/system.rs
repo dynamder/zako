@@ -7,26 +7,20 @@ use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
 
+use super::register::prim;
 use super::{s, vector};
 use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn("%now-ms", move || -> usize {
-            rt.started.elapsed().as_millis() as usize
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%quit!", move || {
+    prim(engine, &rt, "%now-ms", |rt| {
+        move || -> usize { rt.started.elapsed().as_millis() as usize }
+    });
+    prim(engine, &rt, "%quit!", |rt| {
+        move || {
             rt.request_quit();
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%quit?", move || -> bool { rt.is_quit() });
-    }
+        }
+    });
+    prim(engine, &rt, "%quit?", |rt| move || -> bool { rt.is_quit() });
     engine.register_fn("%getenv", |name: String| -> String {
         std::env::var(name).unwrap_or_default()
     });

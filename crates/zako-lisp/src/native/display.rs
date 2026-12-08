@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
 
+use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
@@ -50,110 +50,89 @@ fn parse_color(value: &str) -> Option<zako_core::Color> {
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%define-face",
-            move |name: String,
-                  fg: String,
-                  bg: String,
-                  bold: bool,
-                  italic: bool,
-                  underline: bool,
-                  dim: bool|
-                  -> usize {
-                let mut editor = rt.editor.lock();
-                let face = zako_core::Face {
-                    fg: parse_color(&fg),
-                    bg: parse_color(&bg),
-                    bold,
-                    italic,
-                    underline,
-                    dim,
-                };
-                editor.faces.define(&name, face).0 as usize
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%face-id", move |name: String| -> Result<usize, SteelErr> {
+    prim(engine, &rt, "%define-face", |rt| {
+        move |name: String,
+              fg: String,
+              bg: String,
+              bold: bool,
+              italic: bool,
+              underline: bool,
+              dim: bool|
+              -> usize {
+            let mut editor = rt.editor.lock();
+            let face = zako_core::Face {
+                fg: parse_color(&fg),
+                bg: parse_color(&bg),
+                bold,
+                italic,
+                underline,
+                dim,
+            };
+            editor.faces.define(&name, face).0 as usize
+        }
+    });
+    prim(engine, &rt, "%face-id", |rt| {
+        move |name: String| -> Result<usize, SteelErr> {
             rt.editor
                 .lock()
                 .faces
                 .id(&name)
                 .map(|id| id.0 as usize)
                 .ok_or_else(|| err(format!("unknown face: {name}")))
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%redisplay", move || {
+        }
+    });
+    prim(engine, &rt, "%redisplay", |rt| {
+        move || {
             rt.redisplay();
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-minibuffer!",
-            move |active: bool, prompt: String, input: String| {
-                if active {
-                    rt.set_minibuffer(Some((prompt, input)));
-                } else {
-                    rt.set_minibuffer(None);
-                }
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%set-echo!", move |message: String, error: bool| {
+        }
+    });
+    prim(engine, &rt, "%set-minibuffer!", |rt| {
+        move |active: bool, prompt: String, input: String| {
+            if active {
+                rt.set_minibuffer(Some((prompt, input)));
+            } else {
+                rt.set_minibuffer(None);
+            }
+        }
+    });
+    prim(engine, &rt, "%set-echo!", |rt| {
+        move |message: String, error: bool| {
             rt.set_echo(Some(message), error);
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%frame-size", move || -> SteelVal {
+        }
+    });
+    prim(engine, &rt, "%frame-size", |rt| {
+        move || -> SteelVal {
             let size = rt.editor.lock().size;
             vector(vec![n(size.0 as usize), n(size.1 as usize)])
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%resize-frame!", move |width: usize, height: usize| {
+        }
+    });
+    prim(engine, &rt, "%resize-frame!", |rt| {
+        move |width: usize, height: usize| {
             rt.editor.lock().resize(
                 width.min(u16::MAX as usize) as u16,
                 height.min(u16::MAX as usize) as u16,
             );
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-display-option!",
-            move |name: String, value: usize| -> Result<(), SteelErr> {
-                let mut editor = rt.editor.lock();
-                match name.as_str() {
-                    "tab-width" => editor.options.tab_width = value.max(1),
-                    "truncate-lines" => editor.options.truncate_lines = value != 0,
-                    other => return Err(err(format!("unknown display option: {other}"))),
-                }
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-mode-name!",
-            move |id: usize, name: String| -> Result<(), SteelErr> {
-                rt.editor
-                    .lock()
-                    .buffer_mut(buffer_from_u64(id as u64))
-                    .map_err(core_err)?
-                    .mode_name = name;
-                Ok(())
-            },
-        );
-    }
+        }
+    });
+    prim(engine, &rt, "%set-display-option!", |rt| {
+        move |name: String, value: usize| -> Result<(), SteelErr> {
+            let mut editor = rt.editor.lock();
+            match name.as_str() {
+                "tab-width" => editor.options.tab_width = value.max(1),
+                "truncate-lines" => editor.options.truncate_lines = value != 0,
+                other => return Err(err(format!("unknown display option: {other}"))),
+            }
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%set-mode-name!", |rt| {
+        move |id: usize, name: String| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .buffer_mut(buffer_from_u64(id as u64))
+                .map_err(core_err)?
+                .mode_name = name;
+            Ok(())
+        }
+    });
 }

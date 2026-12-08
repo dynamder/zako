@@ -1,6 +1,8 @@
 //! Native primitives exposed to the Scheme core. Everything here is a plain
 //! data operation: no Scheme values are stored on the Rust side.
 
+mod register;
+
 pub mod buffer;
 pub mod display;
 pub mod events;

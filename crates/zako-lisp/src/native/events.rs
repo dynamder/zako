@@ -7,17 +7,16 @@ use std::time::Duration;
 
 use crossbeam_channel::select;
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::event::{InputEvent, KeyKind};
 
+use super::register::prim;
 use super::{n, s, vector};
 use crate::runtime::{Runtime, ScriptStep};
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
+    prim(engine, &rt, "%next-event", |rt| {
+        move || -> Result<SteelVal, SteelErr> {
             // Async events are dispatched before the next scripted step, so a
             // check always observes background work that has already arrived.
             loop {
@@ -83,20 +82,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 rt.request_quit();
             }
             Ok(event_value(event))
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%post-async", move |topic: String, payload: String| {
+        }
+    });
+    prim(engine, &rt, "%post-async", |rt| {
+        move |topic: String, payload: String| {
             rt.post(topic, payload);
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%session-eval-failed!", move |message: String| {
+        }
+    });
+    prim(engine, &rt, "%session-eval-failed!", |rt| {
+        move |message: String| {
             rt.session_eval_failed(message);
-        });
-    }
+        }
+    });
 }
 
 fn event_value(event: InputEvent) -> SteelVal {

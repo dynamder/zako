@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
-use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
 use zako_core::encoding::Eol;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 use zako_core::marker::InsertionType;
 
+use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
@@ -19,72 +19,51 @@ fn id_of(value: usize) -> zako_core::BufferId {
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-language!",
-            move |buffer: usize, language: String| -> Result<(), SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
-                buffer.language = if language.is_empty() {
-                    None
-                } else {
-                    Some(language)
-                };
-                buffer.highlight = None;
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%overlay-add",
-            move |buffer: usize,
-                  start: usize,
-                  end: usize,
-                  face: String|
-                  -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let face = editor
-                    .faces
-                    .id(&face)
-                    .ok_or_else(|| err(format!("unknown face: {face}")))?;
-                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
-                if start > end || end > buffer.rope.len_chars() {
-                    return Err(err("overlay range out of bounds"));
-                }
-                Ok(buffer.overlays.add(start, end, face.0) as usize)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%overlay-clear",
-            move |buffer: usize| -> Result<(), SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
-                buffer.overlays.clear();
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%current-buffer", move || -> usize {
-            key_to_u64(rt.editor.lock().current_buffer) as usize
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%focus-buffer", move |id: usize| -> Result<(), SteelErr> {
+    prim(engine, &rt, "%set-buffer-language!", |rt| {
+        move |buffer: usize, language: String| -> Result<(), SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+            buffer.language = if language.is_empty() {
+                None
+            } else {
+                Some(language)
+            };
+            buffer.highlight = None;
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%overlay-add", |rt| {
+        move |buffer: usize, start: usize, end: usize, face: String| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let face = editor
+                .faces
+                .id(&face)
+                .ok_or_else(|| err(format!("unknown face: {face}")))?;
+            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+            if start > end || end > buffer.rope.len_chars() {
+                return Err(err("overlay range out of bounds"));
+            }
+            Ok(buffer.overlays.add(start, end, face.0) as usize)
+        }
+    });
+    prim(engine, &rt, "%overlay-clear", |rt| {
+        move |buffer: usize| -> Result<(), SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+            buffer.overlays.clear();
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%current-buffer", |rt| {
+        move || -> usize { key_to_u64(rt.editor.lock().current_buffer) as usize }
+    });
+    prim(engine, &rt, "%focus-buffer", |rt| {
+        move |id: usize| -> Result<(), SteelErr> {
             rt.editor.lock().focus_buffer(id_of(id)).map_err(core_err)
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%buffer-list", move || -> SteelVal {
+        }
+    });
+    prim(engine, &rt, "%buffer-list", |rt| {
+        move || -> SteelVal {
             let editor = rt.editor.lock();
             let ids: Vec<SteelVal> = editor
                 .buffers
@@ -92,159 +71,112 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .map(|id| n(key_to_u64(id) as usize))
                 .collect();
             vector(ids)
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-create",
-            move |name: String| -> Result<usize, SteelErr> {
-                let id = rt.editor.lock().create_buffer(&name);
-                Ok(key_to_u64(id) as usize)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%buffer-find", move |name: String| -> usize {
+        }
+    });
+    prim(engine, &rt, "%buffer-create", |rt| {
+        move |name: String| -> Result<usize, SteelErr> {
+            let id = rt.editor.lock().create_buffer(&name);
+            Ok(key_to_u64(id) as usize)
+        }
+    });
+    prim(engine, &rt, "%buffer-find", |rt| {
+        move |name: String| -> usize {
             rt.editor
                 .lock()
                 .find_buffer_by_name(&name)
                 .map(|id| key_to_u64(id) as usize)
                 .unwrap_or(0)
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%buffer-kill", move |id: usize| -> Result<(), SteelErr> {
+        }
+    });
+    prim(engine, &rt, "%buffer-kill", |rt| {
+        move |id: usize| -> Result<(), SteelErr> {
             rt.editor.lock().kill_buffer(id_of(id)).map_err(core_err)
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-name",
-            move |id: usize| -> Result<String, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .name
-                    .clone())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-name!",
-            move |id: usize, name: String| -> Result<(), SteelErr> {
-                rt.editor
-                    .lock()
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .name = name;
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-file-name",
-            move |id: usize| -> Result<String, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .file
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_default())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-file-name!",
-            move |id: usize, path: String| -> Result<(), SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer.file = if path.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(path))
-                };
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-insert!",
-            move |id: usize, pos: usize, text: String| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer.insert(pos, &text).map_err(core_err)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-delete!",
-            move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer.delete(start, end).map_err(core_err)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-text",
-            move |id: usize| -> Result<String, SteelErr> {
-                Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.text())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-length",
-            move |id: usize| -> Result<usize, SteelErr> {
-                Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.len())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-point",
-            move |id: usize| -> Result<usize, SteelErr> {
-                Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.point)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-point!",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                Ok(buffer.set_point(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn("%buffer-mark", move |id: usize| -> Result<i64, SteelErr> {
+        }
+    });
+    prim(engine, &rt, "%buffer-name", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .name
+                .clone())
+        }
+    });
+    prim(engine, &rt, "%set-buffer-name!", |rt| {
+        move |id: usize, name: String| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .name = name;
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-file-name", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .file
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default())
+        }
+    });
+    prim(engine, &rt, "%set-buffer-file-name!", |rt| {
+        move |id: usize, path: String| -> Result<(), SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            buffer.file = if path.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(path))
+            };
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-insert!", |rt| {
+        move |id: usize, pos: usize, text: String| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            buffer.insert(pos, &text).map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-delete!", |rt| {
+        move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            buffer.delete(start, end).map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-text", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.text())
+        }
+    });
+    prim(engine, &rt, "%buffer-length", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.len())
+        }
+    });
+    prim(engine, &rt, "%buffer-point", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.point)
+        }
+    });
+    prim(engine, &rt, "%set-buffer-point!", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            Ok(buffer.set_point(pos))
+        }
+    });
+    prim(engine, &rt, "%buffer-mark", |rt| {
+        move |id: usize| -> Result<i64, SteelErr> {
             Ok(rt
                 .editor
                 .lock()
@@ -253,428 +185,303 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .mark
                 .map(|mark| mark as i64)
                 .unwrap_or(-1))
-        });
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-mark!",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                Ok(buffer.set_mark(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%clear-buffer-mark!",
-            move |id: usize| -> Result<(), SteelErr> {
-                rt.editor
-                    .lock()
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .clear_mark();
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-region",
-            move |id: usize| -> Result<SteelVal, SteelErr> {
-                let editor = rt.editor.lock();
-                let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
-                match buffer.region() {
-                    Some((start, end)) => Ok(vector(vec![n(start), n(end)])),
-                    None => Ok(vector(Vec::new())),
-                }
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-substring",
-            move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
-                let editor = rt.editor.lock();
-                let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
-                if start > end || end > buffer.len() {
-                    return Err(err("bad substring range"));
-                }
-                Ok(buffer.rope.slice(start..end).to_string())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-modified?",
-            move |id: usize| -> Result<bool, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .modified)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-modified!",
-            move |id: usize, modified: bool| -> Result<(), SteelErr> {
-                rt.editor
-                    .lock()
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .modified = modified;
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-line-count",
-            move |id: usize| -> Result<usize, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .line_count())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-line-text",
-            move |id: usize, line: usize| -> Result<String, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .line_text(line))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-line-bounds",
-            move |id: usize, line: usize| -> Result<SteelVal, SteelErr> {
-                let editor = rt.editor.lock();
-                let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
-                let (start, end) = buffer.line_bounds(line);
-                Ok(vector(vec![n(start), n(end)]))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-char-line",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .char_line(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-char-col",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .char_col(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-display-col",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                let editor = rt.editor.lock();
-                let tab_width = editor.options.tab_width;
-                Ok(editor
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .display_col(pos, tab_width))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-prev-boundary",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .prev_boundary(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-next-boundary",
-            move |id: usize, pos: usize| -> Result<usize, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .next_boundary(pos))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-move-graphemes!",
-            move |id: usize, delta: i64| -> Result<usize, SteelErr> {
-                let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                Ok(buffer.move_graphemes(delta))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-move-vertical!",
-            move |id: usize, delta: i64| -> Result<usize, SteelErr> {
-                let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
-                let mut editor = rt.editor.lock();
-                let tab_width = editor.options.tab_width;
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                Ok(buffer.move_vertical(delta, tab_width))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-move-word!",
-            move |id: usize, direction: i64| -> Result<usize, SteelErr> {
-                let direction = if direction < 0 { -1 } else { 1 };
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                Ok(buffer.move_word(direction))
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-beginning-of-line!",
-            move |id: usize| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                Ok(editor
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .beginning_of_line())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-end-of-line!",
-            move |id: usize| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                Ok(editor
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .end_of_line())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-delete-backward!",
-            move |id: usize| -> Result<bool, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                match buffer.delete_backward().map_err(core_err)? {
-                    Some(_) => Ok(true),
-                    None => Ok(false),
-                }
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-delete-forward!",
-            move |id: usize| -> Result<bool, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                match buffer.delete_forward().map_err(core_err)? {
-                    Some(_) => Ok(true),
-                    None => Ok(false),
-                }
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-undo!",
-            move |id: usize| -> Result<bool, SteelErr> {
-                let mut editor = rt.editor.lock();
-                Ok(editor
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .undo()
-                    .is_some())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-redo!",
-            move |id: usize| -> Result<bool, SteelErr> {
-                let mut editor = rt.editor.lock();
-                Ok(editor
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .redo()
-                    .is_some())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%undo-boundary!",
-            move |id: usize| -> Result<(), SteelErr> {
-                rt.editor
-                    .lock()
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .undo_boundary();
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-save!",
-            move |id: usize| -> Result<usize, SteelErr> {
-                rt.editor.lock().save_buffer(id_of(id)).map_err(core_err)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-save-as!",
-            move |id: usize, path: String| -> Result<usize, SteelErr> {
-                rt.editor
-                    .lock()
-                    .save_buffer_as(id_of(id), &PathBuf::from(path))
-                    .map_err(core_err)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-insert-file!",
-            move |id: usize, path: String| -> Result<usize, SteelErr> {
-                let mut editor = rt.editor.lock();
-                let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer.insert_file(&PathBuf::from(path)).map_err(core_err)
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-eol",
-            move |id: usize| -> Result<String, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .eol
-                    .as_str()
-                    .to_string())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%set-buffer-eol!",
-            move |id: usize, value: String| -> Result<(), SteelErr> {
-                let eol =
-                    Eol::from_name(&value).ok_or_else(|| err(format!("unknown eol: {value}")))?;
-                rt.editor
-                    .lock()
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .eol = eol;
-                Ok(())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-encoding",
-            move |id: usize| -> Result<String, SteelErr> {
-                Ok(rt
-                    .editor
-                    .lock()
-                    .buffer(id_of(id))
-                    .map_err(core_err)?
-                    .encoding
-                    .label()
-                    .to_string())
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-add-marker!",
-            move |id: usize, pos: usize, after: bool| -> Result<usize, SteelErr> {
-                let insertion = if after {
-                    InsertionType::After
-                } else {
-                    InsertionType::Before
-                };
-                let mut editor = rt.editor.lock();
-                Ok(editor
-                    .buffer_mut(id_of(id))
-                    .map_err(core_err)?
-                    .add_marker(pos, insertion) as usize)
-            },
-        );
-    }
+        }
+    });
+    prim(engine, &rt, "%set-buffer-mark!", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            Ok(buffer.set_mark(pos))
+        }
+    });
+    prim(engine, &rt, "%clear-buffer-mark!", |rt| {
+        move |id: usize| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .clear_mark();
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-region", |rt| {
+        move |id: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
+            match buffer.region() {
+                Some((start, end)) => Ok(vector(vec![n(start), n(end)])),
+                None => Ok(vector(Vec::new())),
+            }
+        }
+    });
+    prim(engine, &rt, "%buffer-substring", |rt| {
+        move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
+            let editor = rt.editor.lock();
+            let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
+            if start > end || end > buffer.len() {
+                return Err(err("bad substring range"));
+            }
+            Ok(buffer.rope.slice(start..end).to_string())
+        }
+    });
+    prim(engine, &rt, "%buffer-modified?", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .modified)
+        }
+    });
+    prim(engine, &rt, "%set-buffer-modified!", |rt| {
+        move |id: usize, modified: bool| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .modified = modified;
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-line-count", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .line_count())
+        }
+    });
+    prim(engine, &rt, "%buffer-line-text", |rt| {
+        move |id: usize, line: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .line_text(line))
+        }
+    });
+    prim(engine, &rt, "%buffer-line-bounds", |rt| {
+        move |id: usize, line: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
+            let (start, end) = buffer.line_bounds(line);
+            Ok(vector(vec![n(start), n(end)]))
+        }
+    });
+    prim(engine, &rt, "%buffer-char-line", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .char_line(pos))
+        }
+    });
+    prim(engine, &rt, "%buffer-char-col", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .char_col(pos))
+        }
+    });
+    prim(engine, &rt, "%buffer-display-col", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            let editor = rt.editor.lock();
+            let tab_width = editor.options.tab_width;
+            Ok(editor
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .display_col(pos, tab_width))
+        }
+    });
+    prim(engine, &rt, "%buffer-prev-boundary", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .prev_boundary(pos))
+        }
+    });
+    prim(engine, &rt, "%buffer-next-boundary", |rt| {
+        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .next_boundary(pos))
+        }
+    });
+    prim(engine, &rt, "%buffer-move-graphemes!", |rt| {
+        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+            let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            Ok(buffer.move_graphemes(delta))
+        }
+    });
+    prim(engine, &rt, "%buffer-move-vertical!", |rt| {
+        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+            let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
+            let mut editor = rt.editor.lock();
+            let tab_width = editor.options.tab_width;
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            Ok(buffer.move_vertical(delta, tab_width))
+        }
+    });
+    prim(engine, &rt, "%buffer-move-word!", |rt| {
+        move |id: usize, direction: i64| -> Result<usize, SteelErr> {
+            let direction = if direction < 0 { -1 } else { 1 };
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            Ok(buffer.move_word(direction))
+        }
+    });
+    prim(engine, &rt, "%buffer-beginning-of-line!", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .beginning_of_line())
+        }
+    });
+    prim(engine, &rt, "%buffer-end-of-line!", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .end_of_line())
+        }
+    });
+    prim(engine, &rt, "%buffer-delete-backward!", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            match buffer.delete_backward().map_err(core_err)? {
+                Some(_) => Ok(true),
+                None => Ok(false),
+            }
+        }
+    });
+    prim(engine, &rt, "%buffer-delete-forward!", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            match buffer.delete_forward().map_err(core_err)? {
+                Some(_) => Ok(true),
+                None => Ok(false),
+            }
+        }
+    });
+    prim(engine, &rt, "%buffer-undo!", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .undo()
+                .is_some())
+        }
+    });
+    prim(engine, &rt, "%buffer-redo!", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .redo()
+                .is_some())
+        }
+    });
+    prim(engine, &rt, "%undo-boundary!", |rt| {
+        move |id: usize| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .undo_boundary();
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-save!", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            rt.editor.lock().save_buffer(id_of(id)).map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-save-as!", |rt| {
+        move |id: usize, path: String| -> Result<usize, SteelErr> {
+            rt.editor
+                .lock()
+                .save_buffer_as(id_of(id), &PathBuf::from(path))
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-insert-file!", |rt| {
+        move |id: usize, path: String| -> Result<usize, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
+            buffer.insert_file(&PathBuf::from(path)).map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-eol", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .eol
+                .as_str()
+                .to_string())
+        }
+    });
+    prim(engine, &rt, "%set-buffer-eol!", |rt| {
+        move |id: usize, value: String| -> Result<(), SteelErr> {
+            let eol = Eol::from_name(&value).ok_or_else(|| err(format!("unknown eol: {value}")))?;
+            rt.editor
+                .lock()
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .eol = eol;
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-encoding", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .encoding
+                .label()
+                .to_string())
+        }
+    });
+    prim(engine, &rt, "%buffer-add-marker!", |rt| {
+        move |id: usize, pos: usize, after: bool| -> Result<usize, SteelErr> {
+            let insertion = if after {
+                InsertionType::After
+            } else {
+                InsertionType::Before
+            };
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .buffer_mut(id_of(id))
+                .map_err(core_err)?
+                .add_marker(pos, insertion) as usize)
+        }
+    });
 }

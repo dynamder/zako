@@ -133,6 +133,8 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - `Engine: !Send + !Sync`，在 owner 线程创建、使用、销毁。
 - `register_fn` 闭包要求 `Send + Sync + 'static`，所以 Editor 状态用
   `Arc<Mutex<Editor>>`。
+- native 注册统一走 `native::register::prim(engine, &runtime, "名字", |rt| move |..| ..)`：
+  每个闭包拿到自己的 `Arc<Runtime>` clone，不再手写 `let rt = rt.clone()`。
 - `eval` 可以定义全局变量/函数；`load` 会重新执行文件，热重载成立。
 - 没有 `read-string`；用 `(read (open-input-string s))`。`eval-last-sexp` 还需一个
   “取 point 前一个 sexp”的扫描器。
