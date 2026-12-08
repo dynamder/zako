@@ -114,6 +114,8 @@
 
 ;; --- files ---------------------------------------------------------------
 
+(check "make test-work directory" #t (make-directory "target/test-work"))
+
 (let ((path "target/test-work/batch-file.txt"))
   (let ((buffer (visit-file path)))
     (set-buffer buffer)
