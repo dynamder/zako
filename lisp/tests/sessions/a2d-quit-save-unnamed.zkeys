@@ -1,0 +1,10 @@
+# A2: answering y for an unnamed buffer asks for a path, saves to it, then exits.
+size: 80x24
+text: scratch
+C-x C-c
+expect-minibuffer: "Save modified buffers? (y/n) "
+text: y
+Enter
+expect-minibuffer: "Save buffer *scratch* to file: "
+text: target/session-unnamed-save.txt
+Enter

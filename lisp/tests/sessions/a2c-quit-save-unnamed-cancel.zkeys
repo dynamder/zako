@@ -1,0 +1,12 @@
+# A2: answering y for an unnamed buffer must ask for a path; an empty path
+# cancels the quit and keeps the modified buffer around.
+size: 80x24
+text: scratch
+C-x C-c
+expect-minibuffer: "Save modified buffers? (y/n) "
+text: y
+Enter
+expect-minibuffer: "Save buffer *scratch* to file: "
+Enter
+expect-echo: "Quit canceled"
+expect-buffer: "scratch"

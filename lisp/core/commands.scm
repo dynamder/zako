@@ -355,13 +355,30 @@
 (define (modified-buffers)
   (filter (lambda (buffer) (buffer-modified? buffer)) (buffer-list)))
 
+(define (save-buffer-object buffer)
+  (if (buffer-file-name buffer)
+      (begin
+        (%buffer-save! buffer)
+        (message (string-append "Wrote " (buffer-file-name buffer)))
+        #t)
+      (let ((path (read-from-minibuffer
+                   (string-append "Save buffer " (buffer-name buffer) " to file: ")
+                   "")))
+        (if (string=? path "")
+            (begin
+              (message "No file name; quit canceled")
+              #f)
+            (begin
+              (%buffer-save-as! buffer (expand-file-name path))
+              (message (string-append "Wrote " path))
+              #t)))))
+
 (define (save-modified-buffers)
-  (for-each
-    (lambda (buffer)
-      (if (buffer-file-name buffer)
-          (%buffer-save! buffer)
-          #f))
-    (modified-buffers)))
+  (let loop ((buffers (modified-buffers)))
+    (cond
+      ((null? buffers) #t)
+      ((save-buffer-object (car buffers)) (loop (cdr buffers)))
+      (else #f))))
 
 (define (save-buffers-kill-emacs)
   (let ((dirty (modified-buffers)))
@@ -369,7 +386,9 @@
         (zako-quit)
         (let ((answer (read-from-minibuffer "Save modified buffers? (y/n) " "")))
           (if (string-prefix? "y" answer)
-              (begin (save-modified-buffers) (zako-quit))
+              (if (save-modified-buffers)
+                  (zako-quit)
+                  (message "Quit canceled"))
               (zako-quit))))))
 
 ;; --- windows --------------------------------------------------------------
