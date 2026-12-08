@@ -13,7 +13,19 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
     println!("CC:        {}", describe_cc());
     println!("clang-cl:  {}", describe_clang_cl());
     println!("python:    {}", describe_python());
+    println!("zako 进程: {}", describe_running());
     Ok(())
+}
+
+fn describe_running() -> String {
+    use crate::process::ZakoInstances;
+
+    let instances = crate::process::running_zako();
+    let hint = match &instances {
+        ZakoInstances::Running(_) => "（运行中的 exe 会锁住 target，构建前请关闭）",
+        _ => "",
+    };
+    format!("{}{hint}", instances.describe())
 }
 
 fn describe_core(workspace: &Workspace) -> String {

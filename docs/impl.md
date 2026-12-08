@@ -179,6 +179,10 @@ cargo build --offline -p zako
 产物会缓存，之后不需要再设置。详见 [`language.md`](language.md) 6.5，或用
 `cargo xtask doctor` 检查探测结果。
 
+`target\<profile>\zako.exe` 正在运行时，cargo 无法删除/覆盖它，会报 `os error 5`
+（拒绝访问；执行中的镜像）或 `os error 32`（普通文件锁）。这不是权限问题——关掉编辑器
+再构建。`cargo xtask doctor` 会列出运行中的 PID，构建失败时 `xtask` 也会补一句提示。
+
 ## 9. 验证命令
 
 ```powershell

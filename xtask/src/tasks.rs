@@ -1,6 +1,7 @@
 use crate::cli::Command;
 use crate::doctor;
 use crate::lsp_smoke;
+use crate::process;
 use crate::workspace::Workspace;
 
 pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), String> {
@@ -10,7 +11,11 @@ pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), Str
     }
 
     let workspace = Workspace::discover(offline)?;
-    match command {
+    let builds = builds_the_binary(&command);
+    if builds {
+        warn_running_instances();
+    }
+    let result = match command {
         Command::Help => Ok(()),
         Command::Build => build(&workspace, release),
         Command::Run { args } => run(&workspace, release, &args),
@@ -21,6 +26,33 @@ pub fn execute(command: Command, offline: bool, release: bool) -> Result<(), Str
         Command::Ci => ci(&workspace),
         Command::Fmt => fmt(&workspace),
         Command::Doctor => doctor::run(&workspace),
+    };
+    if builds {
+        result.map_err(explain_locked_binary)
+    } else {
+        result
+    }
+}
+
+fn builds_the_binary(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Build | Command::Run { .. } | Command::Test { .. } | Command::Smoke | Command::Ci
+    )
+}
+
+fn warn_running_instances() {
+    if let Some(pids) = process::running_zako().pids() {
+        println!("==> 注意: zako 正在运行 (PID {pids})，target 里的 exe 会被锁住");
+    }
+}
+
+fn explain_locked_binary(error: String) -> String {
+    match process::running_zako().pids() {
+        Some(pids) => format!(
+            "{error}\n提示: 有 zako 实例在运行 (PID {pids})。若上面是 os error 5/32（拒绝访问/文件被占用），\n      那是 Windows 不能删除或覆盖运行中的 exe；关闭编辑器后重试。"
+        ),
+        None => error,
     }
 }
 

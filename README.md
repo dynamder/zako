@@ -54,7 +54,7 @@ cargo xtask ci
 | `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
 | `cargo xtask fmt` | 格式化整个工作区 |
-| `cargo xtask doctor` | 打印工具链、clang-cl、Python、core 目录诊断 |
+| `cargo xtask doctor` | 打印工具链、clang-cl、Python、core 目录、运行中实例的诊断 |
 
 ## 默认键位
 
