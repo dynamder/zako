@@ -8,16 +8,17 @@ mode / keymap 词汇，但不兼容 Elisp 语义。
 ## 为什么做 zako
 
 Windows 上的 Emacs 总有一堆奇奇怪怪的环境小问题，一些包在 Windows 上也有明显的
-性能问题。但 Emacs 的自定义方式和操作流程确实舒服：buffer 和 window、mode 和
-hook、`M-x`，以及一个可以边用边改的 init 文件，正是我们想要的工作方式。
+性能问题。但 Emacs 的自定义方式和流程能让你很快地把玩、hack 编辑器，立刻验证自己
+想要的效果。编辑器运行的同时还能持续演化，正是我们想要的工作方式。
 
-所以 zako 保留这套流程，但换一种实现分层：
+另外，Emacs 有时会有一些反直觉的行为，对初学者来说不太容易理解。
 
-- **Rust 内核**——buffer、window、渲染、输入和平台集成。
-- **Scheme 用户态**——命令、keymap、mode、minibuffer 和配置都用 Steel Scheme 编写，
-  启动时从 `lisp/core` 加载。改完 `.scm` 文件重启即可生效，不用重新编译。
-- **以 Emacs 为参考，而不是规范**——有用的概念直接借，遇到反直觉或难以测试的行为
-  就明确偏离，并把理由记录在 [`docs/design.md`](docs/design.md)。
+你可能会问，那为什么不用 Neovim？它用起来确实舒服，但自定义时的反馈就是不够快。
+
+所以有了 zako，它想成为 Emacs 风格、对初学者友好、简单又让人乐于折腾的替代品。
+它本质上是一个 Steel Scheme 解释器，外加文本编辑领域的特定扩展。
+
+zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我也没有 macOS 设备）。
 
 ## 当前状态
 
