@@ -21,6 +21,16 @@ pub enum Command {
     Help,
 }
 
+impl Command {
+    fn accepts_release(&self) -> bool {
+        matches!(self, Self::Build | Self::Run { .. } | Self::Test { .. })
+    }
+
+    fn accepts_locked(&self) -> bool {
+        !matches!(self, Self::Fmt | Self::Doctor | Self::Version)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cli {
     pub command: Command,
@@ -72,8 +82,8 @@ impl Cli {
 
         let command = match name.as_str() {
             "build" => {
-                Reject::empty(&before, "--release 之外的参数")?;
-                Reject::empty(&after, "`--` 之后的参数")?;
+                reject(&before, "--release 之外的参数")?;
+                reject(&after, "`--` 之后的参数")?;
                 Command::Build
             }
             "run" => {
@@ -85,59 +95,22 @@ impl Cli {
                 filters: before,
                 harness: after,
             },
-            "smoke" => {
-                Reject::empty(&before, "smoke 不接受参数")?;
-                Reject::empty(&after, "smoke 不接受参数")?;
-                Command::Smoke
-            }
-            "lsp-smoke" => {
-                Reject::empty(&before, "lsp-smoke 不接受参数")?;
-                Reject::empty(&after, "lsp-smoke 不接受参数")?;
-                Command::LspSmoke
-            }
-            "check" => {
-                Reject::empty(&before, "check 不接受参数")?;
-                Reject::empty(&after, "check 不接受参数")?;
-                Command::Check
-            }
-            "ci" => {
-                Reject::empty(&before, "ci 不接受参数")?;
-                Reject::empty(&after, "ci 不接受参数")?;
-                Command::Ci
-            }
-            "dist" => {
-                Reject::empty(&before, "dist 不接受参数")?;
-                Reject::empty(&after, "dist 不接受参数")?;
-                Command::Dist
-            }
-            "version" => {
-                Reject::empty(&before, "version 不接受参数")?;
-                Reject::empty(&after, "version 不接受参数")?;
-                Command::Version
-            }
-            "fmt" => {
-                Reject::empty(&before, "fmt 不接受参数")?;
-                Reject::empty(&after, "fmt 不接受参数")?;
-                Command::Fmt
-            }
-            "doctor" => {
-                Reject::empty(&before, "doctor 不接受参数")?;
-                Reject::empty(&after, "doctor 不接受参数")?;
-                Command::Doctor
-            }
+            "smoke" => bare(Command::Smoke, &before, &after, "smoke")?,
+            "lsp-smoke" => bare(Command::LspSmoke, &before, &after, "lsp-smoke")?,
+            "check" => bare(Command::Check, &before, &after, "check")?,
+            "ci" => bare(Command::Ci, &before, &after, "ci")?,
+            "dist" => bare(Command::Dist, &before, &after, "dist")?,
+            "version" => bare(Command::Version, &before, &after, "version")?,
+            "fmt" => bare(Command::Fmt, &before, &after, "fmt")?,
+            "doctor" => bare(Command::Doctor, &before, &after, "doctor")?,
             other => return Err(ParseError::UnknownCommand(other.to_string())),
         };
 
-        if release
-            && !matches!(
-                command,
-                Command::Build | Command::Run { .. } | Command::Test { .. }
-            )
-        {
+        if release && !command.accepts_release() {
             return Err(ParseError::ReleaseNotSupported);
         }
 
-        if locked && matches!(command, Command::Fmt | Command::Doctor | Command::Version) {
+        if locked && !command.accepts_locked() {
             return Err(ParseError::LockedNotSupported);
         }
 
@@ -159,18 +132,27 @@ impl Cli {
     }
 }
 
-struct Reject;
+/// A command that takes no arguments: reject anything on either side of `--`.
+fn bare(
+    command: Command,
+    before: &[String],
+    after: &[String],
+    name: &str,
+) -> Result<Command, ParseError> {
+    let mut args = before.to_vec();
+    args.extend_from_slice(after);
+    reject(&args, &format!("{name} 不接受参数"))?;
+    Ok(command)
+}
 
-impl Reject {
-    fn empty(args: &[String], context: &str) -> Result<(), ParseError> {
-        if args.is_empty() {
-            return Ok(());
-        }
-        Err(ParseError::UnexpectedArgs {
-            args: args.to_vec(),
-            context: context.to_string(),
-        })
+fn reject(args: &[String], context: &str) -> Result<(), ParseError> {
+    if args.is_empty() {
+        return Ok(());
     }
+    Err(ParseError::UnexpectedArgs {
+        args: args.to_vec(),
+        context: context.to_string(),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
