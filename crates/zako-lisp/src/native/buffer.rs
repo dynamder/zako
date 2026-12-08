@@ -11,7 +11,7 @@ use zako_core::encoding::Eol;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 use zako_core::marker::InsertionType;
 
-use super::{b, core_err, err, io_err, n, s, vector};
+use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
 fn id_of(value: usize) -> zako_core::BufferId {
@@ -694,26 +694,6 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     Ok((from + offset) as i64)
                 } else {
                     Ok(-1)
-                }
-            },
-        );
-    }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-sexp-before",
-            move |id: usize, pos: usize| -> Result<SteelVal, SteelErr> {
-                let editor = rt.editor.lock();
-                let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
-                let pos = pos.min(buffer.len());
-                let text = buffer.rope.to_string();
-                match zako_core::syntax::sexp_before(&text, pos) {
-                    Some((start, end)) => Ok(vector(vec![
-                        b(true),
-                        s(buffer.rope.slice(start..end).to_string()),
-                        n(start),
-                    ])),
-                    None => Ok(vector(vec![b(false)])),
                 }
             },
         );

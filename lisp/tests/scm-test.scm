@@ -189,6 +189,16 @@
 (eval-last-sexp)
 (check "eval-last-sexp message" "=> 3" (current-message))
 
+(reset-buffer! "(+ 1 2) ; trailing comment")
+(goto-char (point-max))
+(eval-last-sexp)
+(check "eval-last-sexp skips trailing comment" "=> 3" (current-message))
+
+(reset-buffer! "(a #;(b c) d)")
+(goto-char 0)
+(forward-sexp)
+(check "forward-sexp skips datum comment" 13 (point))
+
 (reset-buffer! "(a [b])")
 (goto-char 0)
 (match-paren)

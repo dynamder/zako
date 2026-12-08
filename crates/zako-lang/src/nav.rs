@@ -6,6 +6,8 @@
 
 use tree_sitter::{Node, Tree};
 
+use crate::tree::{byte_of, char_of, deepest_named};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeRange {
     pub start: usize,
@@ -106,38 +108,11 @@ fn last_ending_before<'tree>(node: Node<'tree>, byte: usize, best: &mut Option<N
     }
 }
 
-fn deepest_named<'tree>(node: Node<'tree>, byte: usize) -> Option<Node<'tree>> {
-    if byte < node.start_byte() || byte > node.end_byte() {
-        return None;
-    }
-    let mut result = Some(node);
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.start_byte() <= byte && byte <= child.end_byte() {
-            if let Some(deeper) = deepest_named(child, byte) {
-                result = Some(deeper);
-            }
-        }
-    }
-    result
-}
-
 fn range_of(text: &str, node: Node) -> NodeRange {
     NodeRange {
         start: char_of(text, node.start_byte()),
         end: char_of(text, node.end_byte()),
     }
-}
-
-fn byte_of(text: &str, char_pos: usize) -> usize {
-    text.char_indices()
-        .nth(char_pos)
-        .map(|(byte, _)| byte)
-        .unwrap_or(text.len())
-}
-
-fn char_of(text: &str, byte: usize) -> usize {
-    text[..byte.min(text.len())].chars().count()
 }
 
 #[cfg(test)]

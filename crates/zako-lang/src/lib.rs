@@ -8,6 +8,8 @@ pub mod indent;
 pub mod nav;
 pub mod parse;
 pub mod scheme;
+pub mod sexp;
+mod tree;
 
 /// A language zako knows about.
 ///

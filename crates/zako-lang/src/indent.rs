@@ -8,6 +8,8 @@
 use tree_sitter::{Node, Tree};
 use zako_core::grapheme::display_width_with_tabs;
 
+use crate::tree::{byte_of, deepest_named};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndentContext {
     /// Display column where the enclosing branch node starts (`(` for a list).
@@ -125,22 +127,6 @@ fn named_child(node: Node, index: usize) -> Option<Node> {
     children.get(index).copied()
 }
 
-fn deepest_named(node: Node, byte: usize) -> Option<Node> {
-    if byte < node.start_byte() || byte > node.end_byte() {
-        return None;
-    }
-    let mut result = Some(node);
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.start_byte() <= byte && byte <= child.end_byte() {
-            if let Some(deeper) = deepest_named(child, byte) {
-                result = Some(deeper);
-            }
-        }
-    }
-    result
-}
-
 /// Display column of `byte` on its line.
 fn column_of(text: &str, byte: usize, tab_width: usize) -> usize {
     let start = text[..byte].rfind('\n').map(|index| index + 1).unwrap_or(0);
@@ -151,13 +137,6 @@ fn line_end_byte(text: &str, byte: usize) -> usize {
     text[byte..]
         .find('\n')
         .map(|offset| byte + offset)
-        .unwrap_or(text.len())
-}
-
-fn byte_of(text: &str, char_pos: usize) -> usize {
-    text.char_indices()
-        .nth(char_pos)
-        .map(|(byte, _)| byte)
         .unwrap_or(text.len())
 }
 

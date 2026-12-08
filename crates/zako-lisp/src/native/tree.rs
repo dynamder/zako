@@ -21,7 +21,7 @@ fn id_of(value: usize) -> zako_core::BufferId {
 }
 
 /// Run `f` with a tree that matches the buffer's current version.
-fn with_tree<T>(
+pub(crate) fn with_tree<T>(
     rt: &Arc<Runtime>,
     buffer: usize,
     f: impl FnOnce(&Tree, &str, usize) -> T,
