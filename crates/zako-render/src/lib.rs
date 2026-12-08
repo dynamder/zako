@@ -4,5 +4,5 @@ pub mod display;
 pub mod layout;
 
 pub use display::{FaceRun, FrameDisplay, LineDisplay, Rect, RenderSlot, TextLine, WindowDisplay};
-pub use zako_core::face::{Color, Face, FaceId, FaceTable};
 pub use layout::{Chrome, build_frame};
+pub use zako_core::face::{Color, Face, FaceId, FaceTable};

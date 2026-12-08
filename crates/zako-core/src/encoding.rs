@@ -30,7 +30,7 @@ impl Eol {
         }
     }
 
-    pub fn from_str(value: &str) -> Option<Self> {
+    pub fn from_name(value: &str) -> Option<Self> {
         match value.to_ascii_lowercase().as_str() {
             "lf" | "unix" | "\n" => Some(Eol::Lf),
             "crlf" | "dos" | "\r\n" => Some(Eol::CrLf),

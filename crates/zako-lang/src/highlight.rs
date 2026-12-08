@@ -66,7 +66,6 @@ impl Highlighter {
         faces: &FaceTable,
         range: Option<Range<usize>>,
     ) -> Vec<HighlightRun> {
-        // Byte offset → char index, via the sorted char boundaries.
         let mut boundaries: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
         boundaries.push(text.len());
         let to_char = |byte: usize| boundaries.partition_point(|&boundary| boundary < byte);
@@ -159,7 +158,11 @@ mod tests {
     }
 
     fn slice<'a>(text: &'a str, run: &HighlightRun) -> &'a str {
-        let start = text.char_indices().nth(run.start).map(|(b, _)| b).unwrap_or(0);
+        let start = text
+            .char_indices()
+            .nth(run.start)
+            .map(|(b, _)| b)
+            .unwrap_or(0);
         let end = text
             .char_indices()
             .nth(run.end)
@@ -194,7 +197,9 @@ mod tests {
         let operator = faces.id("operator").unwrap().0;
         let builtin = faces.id("function").unwrap().0;
         assert!(
-            texts.iter().any(|(text, face)| *text == "+" && *face == operator),
+            texts
+                .iter()
+                .any(|(text, face)| *text == "+" && *face == operator),
             "operator missing: {texts:?}"
         );
         assert!(
@@ -214,9 +219,11 @@ mod tests {
         let tree = document.reparse(text, 1).expect("tree");
         let runs = Highlighter::new(&LANGUAGE).runs(tree, text, &faces, None);
 
-        // Only `keyword` exists in this table, so only that run may survive.
         assert!(!runs.is_empty());
-        assert!(runs.iter().all(|run| run.face == faces.id("keyword").unwrap()));
+        assert!(
+            runs.iter()
+                .all(|run| run.face == faces.id("keyword").unwrap())
+        );
     }
 
     #[test]

@@ -18,29 +18,29 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     {
         let rt = rt.clone();
         engine.register_fn("%next-event", move || -> Result<SteelVal, SteelErr> {
-        if rt.is_quit() {
-            return Ok(event_value(InputEvent::Quit));
-        }
-        rt.waiting.store(true, Ordering::SeqCst);
-        let event = loop {
-            match rt.input.recv_timeout(Duration::from_millis(100)) {
-                Ok(event) => break event,
-                Err(RecvTimeoutError::Timeout) => {
-                    if rt.is_quit() {
+            if rt.is_quit() {
+                return Ok(event_value(InputEvent::Quit));
+            }
+            rt.waiting.store(true, Ordering::SeqCst);
+            let event = loop {
+                match rt.input.recv_timeout(Duration::from_millis(100)) {
+                    Ok(event) => break event,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if rt.is_quit() {
+                            break InputEvent::Quit;
+                        }
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        rt.request_quit();
                         break InputEvent::Quit;
                     }
                 }
-                Err(RecvTimeoutError::Disconnected) => {
-                    rt.request_quit();
-                    break InputEvent::Quit;
-                }
+            };
+            rt.waiting.store(false, Ordering::SeqCst);
+            if matches!(event, InputEvent::Quit) {
+                rt.request_quit();
             }
-        };
-        rt.waiting.store(false, Ordering::SeqCst);
-        if matches!(event, InputEvent::Quit) {
-            rt.request_quit();
-        }
-        Ok(event_value(event))
+            Ok(event_value(event))
         });
     }
     {
@@ -75,9 +75,7 @@ fn event_value(event: InputEvent) -> SteelVal {
             s(kind.as_str()),
         ]),
         InputEvent::Quit => vector(vec![s("quit")]),
-        InputEvent::Async { topic, payload } => {
-            vector(vec![s("async"), s(topic), s(payload)])
-        }
+        InputEvent::Async { topic, payload } => vector(vec![s("async"), s(topic), s(payload)]),
     }
 }
 

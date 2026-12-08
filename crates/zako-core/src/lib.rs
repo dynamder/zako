@@ -4,8 +4,8 @@
 //! data: text, ids, paths, ranges. Scheme values never cross this boundary.
 
 pub mod buffer;
-pub mod editor;
 pub mod diagnostics;
+pub mod editor;
 pub mod encoding;
 pub mod error;
 pub mod event;
@@ -29,8 +29,8 @@ pub use editor::Editor;
 pub use error::{CoreError, Result};
 pub use event::{InputEvent, KeyInput, KeyKind};
 pub use face::{Color, Face, FaceId, FaceTable};
-pub use highlight::{HighlightLayer, HighlightRun};
 pub use frame::{Frame, Layout};
+pub use highlight::{HighlightLayer, HighlightRun};
 pub use ids::{
     BufferId, FrameId, WindowId, buffer_from_u64, frame_from_u64, key_to_u64, window_from_u64,
 };

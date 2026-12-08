@@ -48,7 +48,6 @@ pub fn forward(tree: &Tree, text: &str, char_pos: usize) -> Option<usize> {
         return Some(char_of(text, node.end_byte()));
     }
     if node.end_byte() == byte {
-        // At the end of a node: continue with whatever starts next.
         return next_after(node, byte).map(|next| char_of(text, next.end_byte()));
     }
     let mut cursor = node.walk();
@@ -162,7 +161,10 @@ mod tests {
     fn node_at_finds_the_innermost_node() {
         let tree = tree();
         let range = node_at(&tree, SOURCE, index_of("x 1")).expect("node");
-        assert_eq!(&SOURCE[char_slice(SOURCE, range.start)..char_slice(SOURCE, range.end)], "x");
+        assert_eq!(
+            &SOURCE[char_slice(SOURCE, range.start)..char_slice(SOURCE, range.end)],
+            "x"
+        );
     }
 
     #[test]
@@ -187,14 +189,12 @@ mod tests {
     fn backward_from_the_end_lands_on_the_last_token() {
         let tree = tree();
         let end = SOURCE.chars().count();
-        // The last named node is the `1` in `(+ x 1)`.
         assert_eq!(backward(&tree, SOURCE, end), Some(21));
     }
 
     #[test]
     fn forward_at_a_form_end_continues_with_the_next_node() {
         let tree = tree();
-        // `(a b) c`: position 5 is the end of the list.
         let moved = forward(&tree, "(a b) c", 5).expect("forward");
         assert_eq!(&"(a b) c"[..moved], "(a b) c");
     }
@@ -209,7 +209,10 @@ mod tests {
     #[test]
     fn kinds_are_reported_without_matching_on_them() {
         let tree = tree();
-        assert_eq!(kind_at(&tree, SOURCE, index_of("define")).as_deref(), Some("symbol"));
+        assert_eq!(
+            kind_at(&tree, SOURCE, index_of("define")).as_deref(),
+            Some("symbol")
+        );
     }
 
     fn char_slice(text: &str, char_index: usize) -> usize {

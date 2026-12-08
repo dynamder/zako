@@ -87,23 +87,24 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     }
     {
         let rt = rt.clone();
-        engine.register_fn("%lsp-diagnostics-count", move |buffer: usize| -> Result<usize, SteelErr> {
-            let editor = rt.editor.lock();
-            let buffer = editor
-                .buffers
-                .get(id_of(buffer))
-                .ok_or_else(|| err("no such buffer"))?;
-            Ok(buffer.diagnostics.len())
-        });
+        engine.register_fn(
+            "%lsp-diagnostics-count",
+            move |buffer: usize| -> Result<usize, SteelErr> {
+                let editor = rt.editor.lock();
+                let buffer = editor
+                    .buffers
+                    .get(id_of(buffer))
+                    .ok_or_else(|| err("no such buffer"))?;
+                Ok(buffer.diagnostics.len())
+            },
+        );
     }
     {
         let rt = rt.clone();
         engine.register_fn(
             "%lsp-hover",
             move |buffer: usize, position: usize| -> Result<String, SteelErr> {
-                let session = rt
-                    .lsp_session()
-                    .ok_or_else(|| err("no language server"))?;
+                let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
                 let params = {
                     let editor = rt.editor.lock();
                     let buffer = editor
@@ -119,9 +120,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                         "position": position_of(buffer, position),
                     })
                 };
-                let result = session
-                    .request("textDocument/hover", params)
-                    .map_err(err)?;
+                let result = session.request("textDocument/hover", params).map_err(err)?;
                 Ok(hover_text(&result).unwrap_or_default())
             },
         );
@@ -131,9 +130,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         engine.register_fn(
             "%lsp-definition",
             move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-                let session = rt
-                    .lsp_session()
-                    .ok_or_else(|| err("no language server"))?;
+                let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
                 let params = {
                     let editor = rt.editor.lock();
                     let buffer = editor
@@ -225,8 +222,11 @@ fn hover_text(result: &Value) -> Option<String> {
     }
 }
 
+type Position = (u64, u64);
+type Location = (String, Position, Position);
+
 /// `(uri, start, end)` from a `Location`, `Location[]` or `LocationLink[]`.
-fn first_location(result: &Value) -> Option<(String, (u64, u64), (u64, u64))> {
+fn first_location(result: &Value) -> Option<Location> {
     let location = match result {
         Value::Array(items) => items.first()?,
         Value::Object(_) => result,
@@ -237,12 +237,17 @@ fn first_location(result: &Value) -> Option<(String, (u64, u64), (u64, u64))> {
         .or_else(|| location.get("targetUri"))?
         .as_str()?
         .to_string();
-    let range = location.get("range").or_else(|| location.get("targetRange"))?;
+    let range = location
+        .get("range")
+        .or_else(|| location.get("targetRange"))?;
     let start = range.get("start")?;
     let end = range.get("end")?;
     Some((
         uri,
-        (start.get("line")?.as_u64()?, start.get("character")?.as_u64()?),
+        (
+            start.get("line")?.as_u64()?,
+            start.get("character")?.as_u64()?,
+        ),
         (end.get("line")?.as_u64()?, end.get("character")?.as_u64()?),
     ))
 }

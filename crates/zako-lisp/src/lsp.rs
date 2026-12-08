@@ -59,8 +59,8 @@ impl Session {
                 lsp_home.to_string_lossy().into_owned(),
             )],
         };
-        let client = Client::spawn(options)
-            .map_err(|error| format!("cannot start {command}: {error}"))?;
+        let client =
+            Client::spawn(options).map_err(|error| format!("cannot start {command}: {error}"))?;
 
         let initialize = client
             .request("initialize", initialize_params(root))
@@ -97,13 +97,7 @@ impl Session {
     }
 
     /// Queue a full-text sync unless this version is already queued.
-    pub fn queue_update(
-        &self,
-        uri: &str,
-        language: &str,
-        text: String,
-        version: u64,
-    ) -> bool {
+    pub fn queue_update(&self, uri: &str, language: &str, text: String, version: u64) -> bool {
         {
             let mut queued = self.queued.lock();
             if queued.get(uri) == Some(&version) {
@@ -173,8 +167,7 @@ fn write_globals(home: &Path, globals: &[String]) -> Result<(), String> {
     }
     text.push_str("(#%ignore-unused-identifier \"_\")\n");
     let path = home.join("globals.scm");
-    std::fs::write(&path, text)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+    std::fs::write(&path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 fn initialize_params(root: &Path) -> Value {
@@ -333,14 +326,12 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         .replace("%23", "#")
         .replace("%3F", "?");
     // `/D:/...` (from `file:///D:/...`) drops the leading slash; `/home/...` keeps it.
-    let decoded = if decoded.len() > 2
-        && decoded.as_bytes()[0] == b'/'
-        && decoded.as_bytes()[2] == b':'
-    {
-        decoded[1..].to_string()
-    } else {
-        decoded
-    };
+    let decoded =
+        if decoded.len() > 2 && decoded.as_bytes()[0] == b'/' && decoded.as_bytes()[2] == b':' {
+            decoded[1..].to_string()
+        } else {
+            decoded
+        };
     Some(PathBuf::from(
         decoded.replace('/', std::path::MAIN_SEPARATOR_STR),
     ))

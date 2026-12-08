@@ -138,7 +138,6 @@ mod tests {
         assert_eq!(tree.root_node().kind(), "program");
         assert!(!tree.root_node().has_error());
 
-        // Reusing the same version must not reparse: the pointer stays equal.
         let first = document.tree().unwrap() as *const Tree;
         let again = document.reparse("(define x 2)\n", 1).expect("cached tree");
         assert!(std::ptr::eq(first, again));
@@ -160,8 +159,6 @@ mod tests {
     fn increments_match_a_cold_parse() {
         let mut incremental = document();
         let mut cold = document();
-        // Includes growing, shrinking to empty, multi-byte chars and CRLF-free
-        // edits at the start/middle/end.
         let steps = [
             "",
             "(",

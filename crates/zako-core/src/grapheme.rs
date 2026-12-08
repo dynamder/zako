@@ -107,7 +107,7 @@ pub fn display_width_with_tabs(text: &str, tab_width: usize) -> usize {
 
 /// Drop the last grapheme cluster from `text`.
 pub fn drop_last_grapheme(text: &str) -> &str {
-    match text.grapheme_indices(true).last() {
+    match text.grapheme_indices(true).next_back() {
         Some((index, _)) => &text[..index],
         None => "",
     }
@@ -154,7 +154,6 @@ mod tests {
         // At the start of the second line, the previous cluster is the
         // preceding newline; this is the end of the first line.
         assert_eq!(prev_boundary(&r, 3), 2);
-        // At the end of the first line, forward movement crosses the newline.
         assert_eq!(next_boundary(&r, 2), 3);
     }
 

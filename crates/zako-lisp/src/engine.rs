@@ -18,8 +18,7 @@ pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), Str
     let dir = match core_dir {
         Some(dir) => dir.to_path_buf(),
         None => zako_platform::core_dir().ok_or_else(|| {
-            "cannot find lisp/core; set ZAKO_CORE_DIR to the directory holding init.scm"
-                .to_string()
+            "cannot find lisp/core; set ZAKO_CORE_DIR to the directory holding init.scm".to_string()
         })?,
     };
     let entry = dir.join("init.scm");

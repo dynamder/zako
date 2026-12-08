@@ -11,10 +11,10 @@ use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightLayer;
 use zako_core::ids::BufferId;
 use zako_core::{Buffer, Editor};
+use zako_lang::Tree;
 use zako_lang::highlight::Highlighter;
 use zako_lang::parse::Document;
 use zako_lang::{Language, language_for_id, language_for_path};
-use zako_lang::Tree;
 
 /// Above this size highlighting is skipped: the parse budget is per keystroke.
 const MAX_HIGHLIGHT_CHARS: usize = 500_000;

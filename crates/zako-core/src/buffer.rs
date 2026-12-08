@@ -8,10 +8,10 @@ use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::diagnostics::Diagnostic;
 use crate::encoding::{self, Eol, TextEncoding};
 use crate::error::{CoreError, Result};
 use crate::grapheme;
-use crate::diagnostics::Diagnostic;
 use crate::highlight::HighlightLayer;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
@@ -281,7 +281,7 @@ impl Buffer {
 
     pub fn char_line(&self, pos: usize) -> usize {
         let pos = self.clamp_pos(pos);
-        if self.len() == 0 {
+        if self.rope.len_chars() == 0 {
             return 0;
         }
         self.rope.char_to_line(pos)

@@ -15,7 +15,7 @@
 //!   8. Native errors map back into Scheme without killing the engine.
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -41,7 +41,7 @@ fn fixture_dir() -> PathBuf {
     dir
 }
 
-fn scheme_path(path: &PathBuf) -> String {
+fn scheme_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 

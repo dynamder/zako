@@ -31,7 +31,6 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 } else {
                     Some(language)
                 };
-                // Force a rehighlight against the new grammar.
                 buffer.highlight = None;
                 Ok(())
             },
@@ -61,12 +60,15 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     }
     {
         let rt = rt.clone();
-        engine.register_fn("%overlay-clear", move |buffer: usize| -> Result<(), SteelErr> {
-            let mut editor = rt.editor.lock();
-            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
-            buffer.overlays.clear();
-            Ok(())
-        });
+        engine.register_fn(
+            "%overlay-clear",
+            move |buffer: usize| -> Result<(), SteelErr> {
+                let mut editor = rt.editor.lock();
+                let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+                buffer.overlays.clear();
+                Ok(())
+            },
+        );
     }
     {
         let rt = rt.clone();
@@ -605,9 +607,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             move |id: usize, path: String| -> Result<usize, SteelErr> {
                 let mut editor = rt.editor.lock();
                 let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-                buffer
-                    .insert_file(&PathBuf::from(path))
-                    .map_err(|error| io_err(error))
+                buffer.insert_file(&PathBuf::from(path)).map_err(io_err)
             },
         );
     }
@@ -633,7 +633,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             "%set-buffer-eol!",
             move |id: usize, value: String| -> Result<(), SteelErr> {
                 let eol =
-                    Eol::from_str(&value).ok_or_else(|| err(format!("unknown eol: {value}")))?;
+                    Eol::from_name(&value).ok_or_else(|| err(format!("unknown eol: {value}")))?;
                 rt.editor
                     .lock()
                     .buffer_mut(id_of(id))

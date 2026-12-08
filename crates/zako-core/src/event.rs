@@ -5,14 +5,21 @@ use std::fmt;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputEvent {
     Key(KeyInput),
-    Mouse { x: u16, y: u16, kind: MouseKind },
+    Mouse {
+        x: u16,
+        y: u16,
+        kind: MouseKind,
+    },
     Resize(u16, u16),
     Paste(String),
     Focus(bool),
     Quit,
     /// Posted by a background subsystem (LSP, timers, ...). Scheme dispatches
     /// it by topic before the next key is read; it never reaches the keymap.
-    Async { topic: String, payload: String },
+    Async {
+        topic: String,
+        payload: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -49,7 +49,6 @@ mod tests {
         let mut buffer = Vec::new();
         write_message(&mut buffer, &message).unwrap();
 
-        // The framing header must be exact: LSP servers are strict.
         let text = String::from_utf8_lossy(&buffer);
         let body_len = serde_json::to_vec(&message).unwrap().len();
         assert!(text.starts_with(&format!("Content-Length: {body_len}\r\n\r\n")));

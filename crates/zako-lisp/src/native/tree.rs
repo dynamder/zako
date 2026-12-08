@@ -9,8 +9,8 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel::{SteelErr, SteelVal};
-use zako_lang::Tree;
 use zako_core::ids::buffer_from_u64;
+use zako_lang::Tree;
 use zako_lang::{indent, nav};
 
 use super::{b, err, i, n, s, vector};

@@ -191,8 +191,6 @@ mod tests {
     fn body_lines_see_the_enclosing_branch_and_head() {
         let text = "(define (f x)\n  (+ x 1))\n";
         let context = context_of(text, line_start_of(text, "(+ x 1)"));
-        // The point sits before `(+ x 1)`, so the enclosing branch is the
-        // `define` list, not the inner call.
         assert_eq!(context.open_column, Some(0));
         assert_eq!(context.head, "define");
         assert!(!context.head_is_branch);

@@ -34,6 +34,12 @@ impl TerminalGuard {
     }
 }
 
+impl Default for TerminalGuard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         cleanup_terminal();

@@ -73,7 +73,6 @@ pub fn run_ui(
                 }
             }
             if channels.input.send(input).is_err() {
-                // Owner thread is gone; tear down instead of spinning.
                 break 'outer;
             }
         }

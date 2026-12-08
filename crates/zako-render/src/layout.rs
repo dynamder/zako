@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use zako_core::overlay::Overlay;
 use zako_core::highlight::HighlightRun;
+use zako_core::overlay::Overlay;
 use zako_core::{Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
@@ -111,16 +111,17 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                     })
                 })
                 .collect();
-            render_line(
-                &buffer.rope.slice(start..end).to_string(),
-                start,
-                &highlight,
-                &diagnostics,
-                &overlays,
-                window.hscroll,
+            let line_text = buffer.rope.slice(start..end).to_string();
+            render_line(LineRender {
+                text: &line_text,
+                base: start,
+                highlight: &highlight,
+                diagnostics: &diagnostics,
+                overlays: &overlays,
+                hscroll: window.hscroll,
                 width,
                 tab_width,
-            )
+            })
         } else {
             (String::new(), Vec::new())
         };
@@ -139,16 +140,34 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 /// rendered string (tabs expanded, horizontal scroll applied). Every emitted
 /// grapheme records both ranges so the two coordinate systems cannot drift
 /// apart.
-fn render_line(
-    text: &str,
+struct LineRender<'a> {
+    text: &'a str,
     base: usize,
-    highlight: &[HighlightRun],
-    diagnostics: &[HighlightRun],
-    overlays: &[Overlay],
+    highlight: &'a [HighlightRun],
+    diagnostics: &'a [HighlightRun],
+    overlays: &'a [Overlay],
     hscroll: usize,
     width: usize,
     tab_width: usize,
-) -> (String, Vec<FaceRun>) {
+}
+
+#[derive(Clone)]
+struct Span {
+    buffer: std::ops::Range<usize>,
+    display: std::ops::Range<usize>,
+}
+
+fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
+    let LineRender {
+        text,
+        base,
+        highlight,
+        diagnostics,
+        overlays,
+        hscroll,
+        width,
+        tab_width,
+    } = line;
     if width == 0 {
         return (String::new(), Vec::new());
     }
@@ -158,8 +177,7 @@ fn render_line(
     let mut visible = 0usize;
     let mut char_index = base;
     let mut out_chars = 0usize;
-    // (buffer start, buffer end, display start, display len)
-    let mut spans: Vec<(usize, usize, usize, usize)> = Vec::new();
+    let mut spans: Vec<Span> = Vec::new();
 
     for grapheme in text.graphemes(true) {
         let grapheme_chars = grapheme.chars().count();
@@ -185,11 +203,17 @@ fn render_line(
         }
         if grapheme == "\t" {
             out.push_str(&" ".repeat(advance));
-            spans.push((start_char, char_index, out_chars, advance));
+            spans.push(Span {
+                buffer: start_char..char_index,
+                display: out_chars..out_chars + advance,
+            });
             out_chars += advance;
         } else {
             out.push_str(grapheme);
-            spans.push((start_char, char_index, out_chars, grapheme_chars));
+            spans.push(Span {
+                buffer: start_char..char_index,
+                display: out_chars..out_chars + grapheme_chars,
+            });
             out_chars += grapheme_chars;
         }
         column += advance;
@@ -203,33 +227,32 @@ fn render_line(
     // Paint overlays in ascending priority: later entries overwrite earlier
     // ones, matching `OverlaySet::overlapping` order.
     let mut slots: Vec<Option<FaceId>> = vec![None; out_chars];
-    // Syntax first, then overlays: later writes win per character.
     for run in highlight {
-        for &(from, to, display_start, display_len) in &spans {
-            if to <= run.start || from >= run.end {
+        for span in &spans {
+            if span.buffer.end <= run.start || span.buffer.start >= run.end {
                 continue;
             }
-            for slot in &mut slots[display_start..display_start + display_len] {
+            for slot in &mut slots[span.display.clone()] {
                 *slot = Some(run.face);
             }
         }
     }
     for run in diagnostics {
-        for &(from, to, display_start, display_len) in &spans {
-            if to <= run.start || from >= run.end {
+        for span in &spans {
+            if span.buffer.end <= run.start || span.buffer.start >= run.end {
                 continue;
             }
-            for slot in &mut slots[display_start..display_start + display_len] {
+            for slot in &mut slots[span.display.clone()] {
                 *slot = Some(run.face);
             }
         }
     }
     for overlay in overlays {
-        for &(from, to, display_start, display_len) in &spans {
-            if to <= overlay.start || from >= overlay.end {
+        for span in &spans {
+            if span.buffer.end <= overlay.start || span.buffer.start >= overlay.end {
                 continue;
             }
-            for slot in &mut slots[display_start..display_start + display_len] {
+            for slot in &mut slots[span.display.clone()] {
                 *slot = Some(FaceId(overlay.face));
             }
         }
@@ -380,12 +403,11 @@ mod tests {
     }
 
     #[test]
-    fn expands_tabs_and_clips_wide_chars() {
+    fn expands_tabs_and_keeps_wide_text_intact() {
         let editor = editor_with("a\tb\n你好世界\n", (12, 6));
         let frame = build_frame(&editor, &Chrome::default());
         let lines = &frame.windows[0].lines;
         assert_eq!(lines[0].text, "a       b");
-        // 12 columns: 世界 is 4 cells, 3 CJK would be 6 + ... clipped safely.
         assert!(UnicodeWidthStr::width(lines[1].text.as_str()) <= 12);
         assert_eq!(lines[1].text, "你好世界");
     }
@@ -402,7 +424,6 @@ mod tests {
         let frame = build_frame(&editor, &Chrome::default());
         let line = &frame.windows[0].lines[0];
         assert_eq!(line.text, "a       bc");
-        // The tab expands to eight columns, so `bc` starts at display char 8.
         assert_eq!(
             line.faces,
             vec![FaceRun {

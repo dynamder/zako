@@ -29,11 +29,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let state = syntax::parse_partial(&text, to);
                 Ok(vector(vec![
                     n(state.depth.max(0) as usize),
-                    state.open.map(|pos| n(pos)).unwrap_or_else(|| i(-1)),
+                    state.open.map(n).unwrap_or_else(|| i(-1)),
                     b(state.in_string),
                     b(state.in_comment),
                     n(state.arg_index),
-                    state.first_arg.map(|pos| n(pos)).unwrap_or_else(|| i(-1)),
+                    state.first_arg.map(n).unwrap_or_else(|| i(-1)),
                     s(state.head.unwrap_or_default()),
                     b(state.head_is_list),
                 ]))

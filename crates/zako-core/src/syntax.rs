@@ -113,9 +113,11 @@ fn skip_block_comment(chars: &[char], start: usize, end: usize) -> Option<usize>
     None
 }
 
+/// Skip a character literal starting at `start`.
+///
+/// Handles the single-delimiter form (`#\(`) and the named form (`#\space`),
+/// returning the index just past the literal.
 fn skip_char_literal(chars: &[char], start: usize, end: usize) -> Option<usize> {
-    // `#\` then either a single delimiter character (`#\(`) or a name
-    // (`#\space`). Consume at least one character if present.
     let mut index = start + 2;
     if index >= end {
         return Some(index);
@@ -504,8 +506,11 @@ fn string_start_backward(chars: &[char], quote: usize) -> Option<usize> {
     None
 }
 
+/// Find the opening `#|` of the block comment ending at `end`.
+///
+/// `end` is the index just past a `|#` terminator; nested comments are
+/// balanced backwards.
 fn find_block_comment_start(chars: &[char], end: usize) -> Option<usize> {
-    // `end` is the index just past a `|#` terminator.
     if end < 2 {
         return None;
     }

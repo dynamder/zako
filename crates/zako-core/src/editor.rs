@@ -251,7 +251,6 @@ impl Editor {
             self.windows.remove(new);
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
-        // Emacs selects the freshly created window.
         frame.selected = new;
         self.current_buffer = buffer;
         self.relayout();

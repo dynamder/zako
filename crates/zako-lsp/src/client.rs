@@ -36,7 +36,10 @@ impl SpawnOptions {
 
 #[derive(Clone, Debug)]
 pub enum Event {
-    Notification { method: String, params: Value },
+    Notification {
+        method: String,
+        params: Value,
+    },
     /// A line from the server's stderr. Servers log heavily, and leaving the
     /// pipe unread eventually blocks them.
     Log(String),
@@ -165,11 +168,7 @@ impl Client {
 
     /// Wait for the response to `id`, buffering nothing else: notifications
     /// stay in the event channel and other responses in the map.
-    pub fn wait_response(
-        &self,
-        id: i64,
-        timeout: Duration,
-    ) -> Option<Result<Value, Value>> {
+    pub fn wait_response(&self, id: i64, timeout: Duration) -> Option<Result<Value, Value>> {
         let deadline = Instant::now() + timeout;
         let mut responses = self.inner.responses.lock().unwrap();
         loop {
@@ -223,7 +222,6 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // Only the last handle owns the process.
         if Arc::strong_count(&self.inner) == 1 {
             self.kill();
         }
@@ -332,7 +330,6 @@ mod tests {
         let client = Client::from_io(reader, writer);
 
         let server = std::thread::spawn(move || {
-            // initialize
             let request = read_message(&mut server_read).unwrap().unwrap();
             assert_eq!(request["method"], "initialize");
             let id = request["id"].clone();
@@ -342,7 +339,6 @@ mod tests {
             )
             .unwrap();
 
-            // notification
             write_message(
                 &mut server_write,
                 &json!({
@@ -353,7 +349,6 @@ mod tests {
             )
             .unwrap();
 
-            // server -> client request: must be answered automatically
             write_message(
                 &mut server_write,
                 &json!({

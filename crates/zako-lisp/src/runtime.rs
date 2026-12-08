@@ -161,12 +161,7 @@ impl Runtime {
                 continue;
             };
             let uri = crate::lsp::path_to_uri(path);
-            session.queue_update(
-                &uri,
-                language.id,
-                buffer.rope.to_string(),
-                buffer.version,
-            );
+            session.queue_update(&uri, language.id, buffer.rope.to_string(), buffer.version);
         }
     }
 
