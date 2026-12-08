@@ -368,7 +368,6 @@ mod tests {
         let mut buffer = Buffer::from_text("x.scm", "abc\ndef\n");
         buffer.file = Some(path.clone());
         let id = editor.buffers.insert(buffer);
-        editor.current_buffer = id;
 
         apply_diagnostics(
             &mut editor,

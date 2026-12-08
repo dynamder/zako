@@ -55,7 +55,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%current-buffer", |rt| {
-        move || -> usize { key_to_u64(rt.editor.lock().current_buffer) as usize }
+        move || -> usize { key_to_u64(rt.editor.lock().current_buffer_id()) as usize }
     });
     prim(engine, &rt, "%focus-buffer", |rt| {
         move |id: usize| -> Result<(), SteelErr> {

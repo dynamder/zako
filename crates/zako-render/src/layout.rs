@@ -429,7 +429,7 @@ mod tests {
 
         let mut editor = editor_with("a\tbc\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
-        let id = editor.current_buffer;
+        let id = editor.current_buffer_id();
         editor.buffers[id].overlays.add(2, 4, accent.0);
 
         let frame = build_frame(&editor, &Chrome::default());
@@ -451,7 +451,7 @@ mod tests {
 
         let mut editor = editor_with("你好\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
-        let id = editor.current_buffer;
+        let id = editor.current_buffer_id();
         editor.buffers[id].overlays.add(1, 2, accent.0);
 
         let frame = build_frame(&editor, &Chrome::default());
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn cursor_follows_point() {
         let mut editor = editor_with("abc\n", (20, 6));
-        let id = editor.current_buffer;
+        let id = editor.current_buffer_id();
         editor.buffers[id].point = 2;
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor, &Chrome::default());
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn horizontal_scroll_moves_text() {
         let mut editor = editor_with("0123456789abcdef", (6, 4));
-        let id = editor.current_buffer;
+        let id = editor.current_buffer_id();
         editor.buffers[id].point = 16;
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor, &Chrome::default());

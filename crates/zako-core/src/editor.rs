@@ -20,7 +20,6 @@ pub struct Editor {
     pub windows: SlotMap<WindowId, Window>,
     pub frames: SlotMap<FrameId, Frame>,
     pub selected_frame: FrameId,
-    pub current_buffer: BufferId,
     pub options: DisplayOptions,
     /// Named faces; ids are what overlays and the renderer carry.
     pub faces: FaceTable,
@@ -44,7 +43,6 @@ impl Editor {
             windows,
             frames,
             selected_frame: frame,
-            current_buffer: scratch,
             options: DisplayOptions::new(),
             faces: FaceTable::default(),
             size,
@@ -128,16 +126,21 @@ impl Editor {
         self.windows.get(id).expect("selected window must exist")
     }
 
+    /// The buffer shown in the selected window; the window is the only owner
+    /// of this fact.
+    pub fn current_buffer_id(&self) -> BufferId {
+        self.selected_window().buffer
+    }
+
     pub fn current_buffer(&self) -> &Buffer {
         self.buffers
-            .get(self.current_buffer)
+            .get(self.current_buffer_id())
             .expect("current buffer must exist")
     }
 
     pub fn current_buffer_mut(&mut self) -> &mut Buffer {
-        self.buffers
-            .get_mut(self.current_buffer)
-            .expect("current buffer must exist")
+        let id = self.current_buffer_id();
+        self.buffers.get_mut(id).expect("current buffer must exist")
     }
 
     pub fn create_buffer(&mut self, name: &str) -> BufferId {
@@ -203,7 +206,6 @@ impl Editor {
         if !self.buffers.contains_key(id) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
         }
-        self.current_buffer = id;
         let selected = self.selected_window_id();
         if let Some(window) = self.windows.get_mut(selected) {
             window.buffer = id;
@@ -229,9 +231,6 @@ impl Editor {
                 window.buffer = fallback;
             }
         }
-        if self.current_buffer == id {
-            self.current_buffer = fallback;
-        }
         Ok(())
     }
 
@@ -252,7 +251,6 @@ impl Editor {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
         frame.selected = new;
-        self.current_buffer = buffer;
         self.relayout();
         Ok(new)
     }
@@ -287,12 +285,10 @@ impl Editor {
     }
 
     pub fn select_window(&mut self, window: WindowId) -> Result<()> {
-        let buffer = self.window(window)?.buffer;
         if !self.selected_frame().contains(window) {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
         self.selected_frame_mut().selected = window;
-        self.current_buffer = buffer;
         Ok(())
     }
 
@@ -300,16 +296,12 @@ impl Editor {
         if !self.buffers.contains_key(buffer) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
         }
-        let selected = self.selected_frame().selected;
         if let Some(w) = self.windows.get_mut(window) {
             w.buffer = buffer;
             w.start = 0;
             w.hscroll = 0;
         } else {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
-        }
-        if window == selected {
-            self.current_buffer = buffer;
         }
         Ok(())
     }
@@ -556,13 +548,13 @@ mod tests {
         assert_eq!(editor.selected_window().buffer, other);
         editor.kill_buffer(other).unwrap();
         assert_eq!(editor.current_buffer().name, "*scratch*");
-        assert_eq!(editor.selected_window().buffer, editor.current_buffer);
+        assert_eq!(editor.selected_window().buffer, editor.current_buffer_id());
     }
 
     #[test]
     fn scrolling_keeps_point_visible() {
         let mut editor = Editor::new((20, 6));
-        let id = editor.current_buffer;
+        let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
         editor.buffers[id].set_text(&text);
         editor.buffers[id].point = editor.buffers[id].len();

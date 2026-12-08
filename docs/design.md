@@ -154,7 +154,7 @@ pub struct Editor {
     windows: SlotMap<WindowId, Window>,
     frames: SlotMap<FrameId, Frame>,
     selected_frame: FrameId,
-    current_buffer: BufferId,
+    // current buffer 由 selected window 派生，不单独存
 }
 
 pub struct Buffer {

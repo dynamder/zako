@@ -42,7 +42,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let editor = rt.editor.lock();
                 let buffer = editor
                     .buffers
-                    .get(editor.current_buffer)
+                    .get(editor.current_buffer_id())
                     .ok_or_else(|| err("no current buffer"))?;
                 let root = buffer
                     .file

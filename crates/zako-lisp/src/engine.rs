@@ -116,10 +116,7 @@ mod tests {
             .expect("highlight pass");
 
         let editor = runtime.editor.lock();
-        let buffer = editor
-            .buffers
-            .get(editor.current_buffer)
-            .expect("current buffer");
+        let buffer = editor.current_buffer();
         let layer = buffer.highlight.as_ref().expect("highlight layer");
         let keyword = editor.faces.id("keyword").expect("keyword face");
         let comment = editor.faces.id("comment").expect("comment face");
