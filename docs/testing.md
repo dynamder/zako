@@ -168,7 +168,7 @@ IME 候选框与预编辑、alternate screen 与 panic 之后的真实终端状�
 | B3 组合字符 | `b3-combining-cluster.zkeys` |
 | B4 删除 cluster | `b4-delete-zwj.zkeys` |
 | B5 移动单位 | `b5-movement.zkeys` |
-| B6 超长行 hscroll | `b6-hscroll.zkeys` |
+| B6 超长行 hscroll | `b6-hscroll.zkeys`、`b6b-scroll-back.zkeys` |
 | C3 粘贴换行 | `paste.zkeys` |
 | C4 方向键 | `c4-arrow-keys.zkeys` |
 | C7 `C-g` 取消 | `c7-cg-cancel.zkeys` |
@@ -192,9 +192,10 @@ IME 候选框与预编辑、alternate screen 与 panic 之后的真实终端状�
   `Error: <Kind>: ` 头（`car 1` 之类的错误消息也因此变干净）。
 - **D5**：`C-v`/`M-v` 现在是滚动视图（保留 2 行重叠），point 只在被甩出视口时
   才夹进来，不再是"移动 point 让视图跟随"。
-- **B6**：横向滚动偏移算到 `column + 1 - width`，落在宽字符中间，渲染层为避免
-  画半个字把行首那个字符整个丢掉。现在 hscroll 会向左对齐到 grapheme 起点
-  （`ensure_point_visible` 里的 `snap_hscroll`）。
+- **B6**：两处。其一，横向滚动偏移算到 `column + 1 - width`，落在宽字符中间，
+  渲染层为避免画半个字把行首那个字符整个丢掉；现在 hscroll 会向左对齐到 grapheme
+  起点（`snap_hscroll`）。其二，point 从右边回到视口内时只把它顶到最左边，
+  于是左边从半个词开始；现在放得下就归零，放不下就居中。
 
 ### 还没自动化的
 

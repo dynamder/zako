@@ -349,7 +349,14 @@ impl Editor {
         let mut new_hscroll = hscroll;
         if width > 0 {
             if column < hscroll {
-                new_hscroll = column;
+                // Bring point back into view. Reset to the line start whenever
+                // it fits in the first screenful; otherwise centre it, so the
+                // view never stops one glyph after the beginning.
+                new_hscroll = if column < width {
+                    0
+                } else {
+                    column.saturating_sub(width / 2)
+                };
             } else if column + point_width > hscroll + width {
                 new_hscroll = column + point_width - width;
             }
