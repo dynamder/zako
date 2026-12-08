@@ -46,14 +46,12 @@ jobs:
 
       - name: cargo xtask ci (MSVC)
         if: runner.os == 'Windows'
-        shell: cmd
-        env:
-          CC: cl
+        shell: pwsh
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Auxiliary\Build\vcvars64.bat"`) do set "VCVARS=%%i"
-          if not defined VCVARS exit /b 1
-          call "%VCVARS%"
-          cargo xtask ci --locked
+          $vcvars = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find "VC\Auxiliary\Build\vcvars64.bat" | Select-Object -First 1
+          if (-not $vcvars) { throw "vcvars64.bat not found" }
+          cmd /c "call `"$vcvars`" && set CC=cl && cargo xtask ci --locked"
+          exit $LASTEXITCODE
 
   macos-check:
     name: macos compile check
