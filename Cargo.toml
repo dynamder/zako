@@ -10,6 +10,7 @@ members = [
     "crates/zako-render",
     "crates/zako-spike",
     "crates/zako-tui",
+    "xtask",
 ]
 
 [workspace.package]
