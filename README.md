@@ -9,8 +9,8 @@ buffer / window / mode / keymap vocabulary, but not its Elisp semantics.
 
 Emacs on Windows is a long tail of small, strange environment problems, and some
 packages are noticeably slow there. But Emacs's customization model and
-workflow enables you quickly play and hack the editor to test what you want.
-You can evolve while the editor runs are exactly the way we want to work.
+workflow let you quickly play with and hack the editor to test what you want.
+Evolving the editor while it runs is exactly the way we want to work.
 
 Also sometimes Emacs has some unintuitive behavior and hard to understand by a beginner.
 
