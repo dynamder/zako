@@ -254,7 +254,9 @@ expect-echo: "got pong"
 
 ## 6. 实现位置
 
-- 解析与断言求值：`crates/zako-lisp/src/session.rs`
+- 解析：`crates/zako-lisp/src/session/parse.rs`
+- 断言求值：`crates/zako-lisp/src/session/check.rs`
+- Session 游标与快照路径：`crates/zako-lisp/src/session.rs`
 - 屏幕合成 / face 查找 / 快照文本：`crates/zako-lisp/src/session/frame.rs`
 - 步骤游标、快照读写、失败产物：`crates/zako-lisp/src/runtime.rs`
 - 事件泵与双 channel：`crates/zako-lisp/src/native/events.rs`
