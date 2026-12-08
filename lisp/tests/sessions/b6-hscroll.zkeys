@@ -1,0 +1,7 @@
+# B6: after M-f reaches the next long line, the view must not cut a wide glyph.
+open: lisp/tests/fixtures/long-cjk.txt
+C-e
+M-f
+expect-point: 2:161
+expect-frame-row: 1 "你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界"
+expect-frame-row: 2 "你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界你好世界"

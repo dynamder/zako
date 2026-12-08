@@ -345,13 +345,17 @@ impl Editor {
         }
 
         let column = buffer.display_col(point, tab_width);
+        let point_width = grapheme_width_at(buffer, point, tab_width);
         let mut new_hscroll = hscroll;
         if width > 0 {
             if column < hscroll {
                 new_hscroll = column;
-            } else if column >= hscroll + width {
-                new_hscroll = column + 1 - width;
+            } else if column + point_width > hscroll + width {
+                new_hscroll = column + point_width - width;
             }
+        }
+        if new_hscroll != hscroll {
+            new_hscroll = snap_hscroll(buffer, point, new_hscroll, column, tab_width);
         }
 
         if let Some(w) = self.windows.get_mut(window) {
@@ -458,6 +462,54 @@ impl Editor {
 
 fn frame_area(size: (u16, u16)) -> Rect {
     Rect::new(0, 0, size.0, size.1.saturating_sub(1))
+}
+
+/// Display width of the grapheme at `pos`; the cursor at end of line counts as
+/// one cell so the caret stays on screen.
+fn grapheme_width_at(buffer: &Buffer, pos: usize, tab_width: usize) -> usize {
+    let next = buffer.next_boundary(pos);
+    if next <= pos {
+        return 1;
+    }
+    crate::grapheme::display_width_with_tabs(&buffer.rope.slice(pos..next).to_string(), tab_width)
+        .max(1)
+}
+
+/// Move `desired` left to the start of the grapheme containing it, so a wide
+/// glyph is never cut in half at the left edge.
+fn snap_hscroll(
+    buffer: &Buffer,
+    point: usize,
+    desired: usize,
+    column: usize,
+    tab_width: usize,
+) -> usize {
+    if desired >= column {
+        return desired;
+    }
+    let (line_start, _) = buffer.line_bounds(buffer.char_line(point));
+    let mut pos = point;
+    let mut col = column;
+    while pos > line_start {
+        if col <= desired {
+            return col;
+        }
+        let prev = buffer.prev_boundary(pos);
+        if prev >= pos {
+            break;
+        }
+        let advance = {
+            let text = buffer.rope.slice(prev..pos).to_string();
+            if text == "\t" {
+                tab_width
+            } else {
+                crate::grapheme::display_width_with_tabs(&text, tab_width)
+            }
+        };
+        pos = prev;
+        col = col.saturating_sub(advance);
+    }
+    if col <= desired { col } else { 0 }
 }
 
 #[cfg(test)]
