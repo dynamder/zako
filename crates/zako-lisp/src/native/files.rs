@@ -49,6 +49,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         Path::new(&path).is_dir()
     });
     engine.register_fn(
+        "%make-directory",
+        |path: String| -> Result<bool, SteelErr> {
+            std::fs::create_dir_all(&path).map_err(io_err)?;
+            Ok(true)
+        },
+    );
+    engine.register_fn(
         "%read-directory",
         move |path: String| -> Result<SteelVal, SteelErr> {
             let dir = if path.is_empty() {

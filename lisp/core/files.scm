@@ -9,6 +9,7 @@
 (define (file-directory? path) (%file-directory? path))
 (define (default-directory) (%getcwd))
 (define (directory-files path) (vector->list (%read-directory path)))
+(define (make-directory path) (%make-directory path))
 (define (basename path) (%basename path))
 (define (dirname path) (%dirname path))
 
@@ -47,4 +48,4 @@
 (provide
   basename default-directory dirname directory-files expand-file-name
   file-directory? file-exists? insert-file-contents load-scheme-file
-  save-buffer-to-file save-current-buffer visit-file)
+  make-directory save-buffer-to-file save-current-buffer visit-file)
