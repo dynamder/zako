@@ -7,7 +7,7 @@ use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
 
-use super::{n, s, vector};
+use super::{s, vector};
 use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
@@ -58,7 +58,6 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%sleep-ms", |millis: usize| {
         std::thread::sleep(std::time::Duration::from_millis(millis as u64));
     });
-    let _ = n(0);
 }
 
 /// Steel renders a raised value as `Error: <Kind>: <message>`; the echo area

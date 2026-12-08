@@ -677,25 +677,4 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             },
         );
     }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%buffer-search-forward",
-            move |id: usize, from: usize, needle: String| -> Result<i64, SteelErr> {
-                if needle.is_empty() {
-                    return Ok(from as i64);
-                }
-                let editor = rt.editor.lock();
-                let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
-                let from = from.min(buffer.len());
-                let text = buffer.rope.slice(from..buffer.len()).to_string();
-                if let Some(byte) = text.find(&needle) {
-                    let offset = text[..byte].chars().count();
-                    Ok((from + offset) as i64)
-                } else {
-                    Ok(-1)
-                }
-            },
-        );
-    }
 }

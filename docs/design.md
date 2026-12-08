@@ -54,7 +54,7 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 │ zako-core   Editor / Buffer / Window / Frame │
 │ ropey / markers / overlays / undo / layout   │
 ├─────────────────────────────────────────────┤
-│ zako-platform  fs / process / clipboard      │
+│ zako-platform  fs / process / paths          │
 ├─────────────────────────────────────────────┤
 │ zako-render    FrameDisplay                  │
 │ zako-tui       crossterm backend             │
@@ -418,7 +418,7 @@ crates/
   zako-lsp/      client.rs jsonrpc.rs
   zako-render/   display.rs layout.rs
   zako-tui/      lib.rs terminal.rs input.rs paint.rs
-  zako-platform/ paths.rs clipboard.rs
+  zako-platform/ paths.rs
   zako/          main.rs
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
 xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs

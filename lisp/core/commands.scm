@@ -19,9 +19,6 @@
 (define (kill-ring) (unbox *kill-ring*))
 (define (set-kill-ring! value) (set-box! *kill-ring* value))
 
-(define *mark-active* (box #f))
-(define (set-mark-active! value) (set-box! *mark-active* value))
-
 (define (zako-quit)
   (set-running! #f)
   (%quit!))
@@ -125,7 +122,6 @@
         (message "No node at point")
         (begin
           (%set-buffer-mark! (current-buffer) (vector-ref range 0))
-          (set-mark-active! #t)
           (goto-char (vector-ref range 1))
           (message "Marked node")))))
 
@@ -250,7 +246,6 @@
 
 (define (set-mark-command)
   (%set-buffer-mark! (current-buffer) (point))
-  (set-mark-active! #t)
   (message "Mark set"))
 
 (define (kill-region)
@@ -536,5 +531,5 @@
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
   run-command running? save-buffer save-buffers-kill-emacs scroll-down
-  scroll-up set-kill-ring! set-mark-active! set-mark-command set-running!
+  scroll-up set-kill-ring! set-mark-command set-running!
   switch-to-buffer write-file yank)

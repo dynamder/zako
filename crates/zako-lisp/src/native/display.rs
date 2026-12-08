@@ -156,33 +156,4 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             },
         );
     }
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%window-scroll-by!",
-            move |window: usize, delta: i64| -> Result<(), SteelErr> {
-                let mut editor = rt.editor.lock();
-                let (buffer_id, start) = {
-                    let window = editor
-                        .window(zako_core::ids::window_from_u64(window as u64))
-                        .map_err(core_err)?;
-                    (window.buffer, window.start)
-                };
-                let target_line = {
-                    let buffer = editor.buffer(buffer_id).map_err(core_err)?;
-                    let line = buffer.char_line(start) as i64 + delta;
-                    line.clamp(0, buffer.line_count().saturating_sub(1) as i64) as usize
-                };
-                let new_start = {
-                    let buffer = editor.buffer(buffer_id).map_err(core_err)?;
-                    buffer.line_bounds(target_line).0
-                };
-                editor
-                    .window_mut(zako_core::ids::window_from_u64(window as u64))
-                    .map_err(core_err)?
-                    .start = new_start;
-                Ok(())
-            },
-        );
-    }
 }

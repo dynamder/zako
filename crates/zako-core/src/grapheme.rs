@@ -80,11 +80,6 @@ pub fn next_boundary(rope: &Rope, pos: usize) -> usize {
     (start + 1).min(len)
 }
 
-/// Number of grapheme clusters between `line_start` and `pos`.
-pub fn grapheme_column(rope: &Rope, line_start: usize, pos: usize, tab_width: usize) -> usize {
-    display_column(rope, line_start, pos, tab_width)
-}
-
 /// Display width (cells) of the text in `line_start..pos`, with tab stops.
 pub fn display_column(rope: &Rope, line_start: usize, pos: usize, tab_width: usize) -> usize {
     let pos = pos.min(rope.len_chars()).max(line_start);
@@ -178,6 +173,5 @@ mod tests {
     fn cjk_display_width() {
         let r = rope("你好世界");
         assert_eq!(display_column(&r, 0, 2, 8), 4);
-        assert_eq!(grapheme_column(&r, 0, 4, 8), 8);
     }
 }

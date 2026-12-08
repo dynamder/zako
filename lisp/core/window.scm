@@ -15,7 +15,6 @@
 (define (delete-window) (%delete-window (selected-window)))
 (define (other-window) (%other-window))
 (define (recenter) (%window-recenter! (selected-window)))
-(define (window-scroll-by delta) (%window-scroll-by! (selected-window) delta))
 
 (provide
   delete-window other-window recenter selected-window split-window-below

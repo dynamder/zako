@@ -123,19 +123,18 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 
 因为 `require` 复制的是绑定而不是 box 对象本身，`set-box!` 改的是同一个 box。
 
-实际改造范围比预想小得多。全仓 25 处 `set!` 里只有 **11 处跨模块**，集中在 4 个变量：
+实际改造范围比预想小得多。全仓 25 处 `set!` 里只有 **11 处跨模块**，集中在 3 个变量：
 
 | 变量 | 定义处 | 跨模块写 |
 |---|---|---|
 | `*key-prefix*` | keymap.scm | commands ×5、command-loop、init |
 | `*kill-ring*` | commands.scm | scm |
-| `*mark-active*` | commands.scm | scm ×2 |
 | `*running*` | commands.scm | init |
 
 其余 14 处都在定义方自己的模块内（`*commands*`、`*buffer-locals*`、
 `*buffer-local-defaults*`、`*messages*`、`*hooks*`），保持 `set!` 即可。
 
-落地方式：这 4 个变量改成 box，定义方额外提供访问器，调用方只看见函数、不看见 box：
+落地方式：这 3 个变量改成 box，定义方额外提供访问器，调用方只看见函数、不看见 box：
 
 ```scheme
 (define *key-prefix* (box '()))
@@ -191,7 +190,7 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 | `init.scm` | 组合根：require 全部 core + 启动接线 |
 | `core_dir()` | `zako-platform` 新增发现逻辑，替代 `core_dev_dir()` |
 | `load_core` | 从「按表逐个 load」变成「load 入口文件」 |
-| 4 个共享变量 | `*key-prefix*` / `*running*` / `*kill-ring*` / `*mark-active*` 装箱 |
+| 3 个共享变量 | `*key-prefix*` / `*running*` / `*kill-ring*` 装箱 |
 | 命令表 | 存闭包（见 4.7-2） |
 
 验证：`core-test`、`scm-test`、`keys/typing.zkeys`、`cargo xtask test` 全绿；
@@ -279,7 +278,8 @@ syntax capture                (tree-sitter，L1)
 default face
 ```
 
-同一区间多层叠加按 `priority` 升序覆盖，实现在 `render_line` 的单行合并里。
+同一区间多层叠加按固定顺序覆盖：syntax capture → diagnostic → overlay，
+实现在 `render_line` 的单行合并里。
 
 ### 5.4 异步事件
 

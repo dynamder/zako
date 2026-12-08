@@ -175,7 +175,6 @@
         (message "No sexp")
         (begin
           (%set-buffer-mark! (current-buffer) start)
-          (set-mark-active! #t)
           (goto-char end)
           (message "Mark set")))))
 
@@ -210,7 +209,6 @@
     (if bounds
         (begin
           (%set-buffer-mark! (current-buffer) (vector-ref bounds 0))
-          (set-mark-active! #t)
           (goto-char (vector-ref bounds 1))
           (message "Mark set"))
         (message "No defun at point"))))

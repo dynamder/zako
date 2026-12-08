@@ -1,5 +1,5 @@
-//! Range overlays. v1 has no syntax highlighting (tree-sitter comes later),
-//! but the geometry/adjustment rules are here already so modes can use them.
+//! Range overlays: face runs layered over syntax highlighting. Modes add
+//! overlays; the paint order is insertion order.
 
 #[derive(Clone, Copy, Debug)]
 pub struct Overlay {
@@ -7,7 +7,6 @@ pub struct Overlay {
     pub start: usize,
     pub end: usize,
     pub face: u16,
-    pub priority: i32,
 }
 
 #[derive(Debug, Default)]
@@ -25,7 +24,6 @@ impl OverlaySet {
             start,
             end,
             face,
-            priority: 0,
         });
         id
     }
@@ -46,14 +44,11 @@ impl OverlaySet {
 
     /// Overlays overlapping `[start, end)`, in paint order.
     pub fn overlapping(&self, start: usize, end: usize) -> Vec<Overlay> {
-        let mut result: Vec<Overlay> = self
-            .items
+        self.items
             .iter()
             .copied()
             .filter(|overlay| overlay.start < end && overlay.end > start)
-            .collect();
-        result.sort_by_key(|overlay| overlay.priority);
-        result
+            .collect()
     }
 
     pub fn after_insert(&mut self, pos: usize, len: usize) {

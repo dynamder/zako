@@ -40,13 +40,4 @@ impl Rect {
             h: self.h.saturating_sub(1),
         }
     }
-
-    pub fn modeline(&self) -> Rect {
-        Rect {
-            x: self.x,
-            y: self.y.saturating_add(self.h.saturating_sub(1)),
-            w: self.w,
-            h: self.h.min(1),
-        }
-    }
 }

@@ -178,32 +178,6 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             },
         );
     }
-    // Exposed so tests and `M-x` can construct a client without the real server.
-    {
-        let rt = rt.clone();
-        engine.register_fn(
-            "%lsp-spawn",
-            move |command: String, args: String| -> Result<String, SteelErr> {
-                let root = std::env::current_dir().map_err(io_err)?;
-                let args: Vec<String> = args.split_whitespace().map(str::to_string).collect();
-                let globals = rt.globals();
-                match Session::start(&root, &globals, &command, &args) {
-                    Ok(session) => {
-                        rt.set_lsp(Some(Arc::new(session)), "running");
-                        Ok(rt.lsp_status())
-                    }
-                    Err(error) => {
-                        rt.set_lsp(None, format!("error: {error}"));
-                        Err(err(error))
-                    }
-                }
-            },
-        );
-    }
-}
-
-fn io_err(error: std::io::Error) -> SteelErr {
-    err(format!("io: {error}"))
 }
 
 fn hover_text(result: &Value) -> Option<String> {

@@ -1,6 +1,5 @@
-//! Platform helpers: writable directories, STEEL_HOME, clipboard.
+//! Platform helpers: writable directories and STEEL_HOME.
 
-pub mod clipboard;
 pub mod paths;
 
 pub use paths::{
