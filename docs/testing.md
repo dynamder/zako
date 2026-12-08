@@ -263,8 +263,9 @@ expect-echo: "got pong"
 - 渲染文本/ANSI：`crates/zako-tui/src/lib.rs`
 - 端到端测试：`crates/zako/tests/headless.rs`，遍历 `lisp/tests/sessions/*.zkeys`
 
-`cargo xtask test` 会跑全部 session 脚本；`cargo xtask smoke` 只跑 `zako` 的
-headless 集成测试。
+`cargo xtask test` 会跑全部 session 脚本，并给子进程注入
+`STEEL_HOME=target/steel-home`；直接 `cargo test` 没有这层保护。`cargo xtask
+smoke` 只跑 `zako` 的 headless 集成测试。
 
 ## 7. 覆盖对照（2026-12-09）
 
@@ -368,10 +369,16 @@ headless 集成测试。
   才夹进来。
 - **B6**：两处。hscroll 向左对齐到 grapheme 起点；point 回到视口时放得下就归零，
   放不下就居中。
-- **A2**：退出前现在会询问未保存 buffer（`save-buffers-kill-emacs`），和早期
-  “直接放弃”的行为不同。
+- **A2**：退出前会询问未保存 buffer（`save-buffers-kill-emacs`）。未命名 buffer
+  在用户答 `y` 后必须输入保存路径；路径为空则取消退出。自动测试：
+  `a2-quit-modified-prompt.zkeys`、`a2b-quit-discard.zkeys`、
+  `a2c-quit-save-unnamed-cancel.zkeys`、`a2d-quit-save-unnamed.zkeys`。
 - **I3**：Enter 在未闭合字符串/注释里仍会缩进。`scm-indent-column` 现在先问
-  `%parse-partial-sexp`，字符串/注释里的 Enter、C-j、Tab、indent-region 都不再动缩进。
+  `%parse-partial-sexp`（由 tree-sitter 的 `string`/`comment` 节点和 ERROR 里的
+  未闭合 opener 判定），字符串/注释里的 Enter、C-j、Tab、indent-region 都不再动缩进。
+- **语法导航**：手写 `zako-core::syntax` 已删除；`scan-sexps`、`matching-paren`、
+  `defun-bounds`、`sexp-before`、`check-parens` 全部基于 tree-sitter。回归：
+  `scm-test.scm` 里的 trailing comment / `#;` 用例，以及 `zako-lang::sexp` 单测。
 - **E10**：`C-x C-w` 写失败时会把 buffer 改名为目标路径。`save_as` 现在写成功后才
   更新 `file/name`，失败保持原名。
 - **K7**：`lsp-stop` 后诊断仍留在 buffer。现在 stop 会清空所有 buffer 的诊断。

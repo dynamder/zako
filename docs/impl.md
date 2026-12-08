@@ -45,8 +45,8 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 
 | crate | 内容 |
 |---|---|
-| `zako-core` | `buffer.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` `syntax.rs` |
-| `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs` |
+| `zako-core` | `buffer.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` |
+| `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs`、`sexp.rs`（tree-sitter 之上的 sexp 原语） |
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs` |
 | `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`lang.rs`、`lsp.rs` |
@@ -67,6 +67,8 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
   `%overlay-clear` 暴露给 Scheme，语法高亮走独立的 `HighlightLayer`。
 - 文件读：BOM 检测 → UTF-8 校验 → chardetng 兜底；写回原编码/EOL/BOM。
   UTF-16 的编码是手写的（`encoding_rs` 只支持解码 UTF-16，不支持编码）。
+  解码失败（非法字节序列）直接报错，不用替换字符打开；编码失败（目标编码
+  无法表示某个字符）也不写文件，失败时保留 `modified`。
 - 保存后 `modified = #f`；`save-buffer` 对未关联文件的 buffer 走 `write-file` 提示。
 
 ## 5. Scheme 用户态
@@ -104,8 +106,11 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 6. **kill ring 只有一条**（`*kill-ring*` 字符串），不是 ring；M4 再做。
 7. **补全只做公共前缀**，没有 `*Completions*` buffer。
 8. **face 主题硬编码**，没有 `faces.scm` / `%set-face!`；等 font-lock 一起做。
-9. **STEEL_HOME 回退**：优先 `%LOCALAPPDATA%\zako\steel`，沙箱不可写时退到
-   `target/steel-home`；`ZAKO_STEEL_HOME` 可覆盖。
+9. **STEEL_HOME 初始化**：`zako` 在 `main` 里、任何线程启动前调用一次
+   `init_steel_home`；`prepare_steel_home` 只负责建目录，不再改进程环境。
+   候选顺序是 `STEEL_HOME`、`ZAKO_STEEL_HOME`、`%LOCALAPPDATA%\zako\steel`、
+   `target/steel-home`。xtask 会把 `STEEL_HOME` 注入 `cargo test`/`run` 的子进程，
+   所以测试不要自己 `set_var`。
 
 ## 7. 实测
 
@@ -128,7 +133,8 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
    接受视觉偏差。
 4. **删除操作的 undo 不合并**：连续 Backspace 是一组一个 boundary；M4 再优化。
 5. **没有 isearch / 真正的 kill ring / register / 矩形操作**（M4）。
-6. **`C-x C-c` 只保存有文件的 buffer**；未命名 buffer 会被直接放弃，后续应逐 buffer 询问。
+6. **`C-x C-c` 对未命名 buffer 会询问保存路径**；用户取消路径则中止退出，
+   不再静默放弃。
 7. **owner panic 时**：`QuitOnDrop` 会通知 UI 退终端；但如果 panic 发生在 native 持锁
    期间，`parking_lot::Mutex` 不会 poison，后续无人再访问，安全。
 8. **Steel 跨编译单元重定义**：`load` 新单元不会更新旧单元已编译的调用点；改
@@ -185,11 +191,13 @@ cargo build --offline -p zako
 
 - `cargo xtask` 把子进程的 `TMP`/`TEMP` 钉在 `target/tmp/`——rustdoc 的 doctest
   临时目录（`rustdoctestXXXXXX`）、rustc 与 cargo 的中间文件都走这里；
+- `cargo xtask` 同时给 `cargo` 子进程注入 `STEEL_HOME=target/steel-home`，
+  测试进程因此不需要在运行时 `set_var`；
 - 单元测试自己的临时目录固定在 `target/test-tmp/`，见
   `crates/zako-core/src/test_support.rs`。
 
-直接跑裸 `cargo test` 不受这层保护（rustdoc 会用系统 `%TEMP%`），用
-`cargo xtask test` / `cargo xtask ci`。
+直接跑裸 `cargo test` 不受这层保护（rustdoc 会用系统 `%TEMP%`，Steel 也会用
+默认 home），用 `cargo xtask test` / `cargo xtask ci`。
 
 ## 9. 验证命令
 
