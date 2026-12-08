@@ -8,19 +8,18 @@ buffer / window / mode / keymap vocabulary, but not its Elisp semantics.
 ## Why zako
 
 Emacs on Windows is a long tail of small, strange environment problems, and some
-packages are noticeably slow there. Giving up Emacs's customization model and
-workflow was not an option: buffers and windows, modes and hooks, `M-x`, and an init
-file you can evolve while the editor runs are exactly the way we want to work.
+packages are noticeably slow there. But Emacs's customization model and
+workflow enables you quickly play and hack the editor to test what you want.
+You can evolve while the editor runs are exactly the way we want to work.
 
-So zako keeps that workflow and splits the implementation differently:
+Also sometimes Emacs has some unintuitive behavior and hard to understand by a beginner.
 
-- **Rust core** — buffers, windows, rendering, input, and platform integration.
-- **Scheme userspace** — commands, keymaps, modes, the minibuffer, and configuration
-  are written in Steel Scheme and loaded from `lisp/core` at startup. Change a `.scm`
-  file, restart, and the editor changed; no rebuild.
-- **Emacs as reference, not specification** — zako reuses Emacs concepts where they
-  help, and deliberately diverges where a behavior would be surprising or hard to
-  test. The reasoning is recorded in [`docs/design.md`](docs/design.md).
+You might think why not neovim? Well it's pleasant to use it, but for customization the feedback is just not so quick.
+
+So zako is here and try to be an Emacs Style, beginner friendly, easy and delight to hack around alternative.
+It is basically a Steel Scheme Interpreter with specific extension in text edit domain.
+
+Zako will mainly target Windows and Linux, and try my best to make macos work(I don't have an macos device, anyway).
 
 ## Status
 
