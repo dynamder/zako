@@ -174,12 +174,10 @@
   (goto-char (point-max)))
 
 (define (scroll-up)
-  (let ((rows (window-body-height (selected-window))))
-    (%buffer-move-vertical! (current-buffer) rows)))
+  (%scroll-window! (%selected-window) 1))
 
 (define (scroll-down)
-  (let ((rows (window-body-height (selected-window))))
-    (%buffer-move-vertical! (current-buffer) (- 0 rows))))
+  (%scroll-window! (%selected-window) -1))
 
 (define (recenter-top-bottom)
   (recenter))

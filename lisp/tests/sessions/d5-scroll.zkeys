@@ -1,0 +1,8 @@
+# D5: C-v scrolls the view; the last context lines overlap the new view.
+open: lisp/tests/fixtures/lines-100.txt
+expect-frame-row: 21 "line 21"
+expect-frame-row: 22 "line 22"
+C-v
+expect-frame-row: 1 "line 21"
+expect-frame-row: 2 "line 22"
+expect-point: 21:1

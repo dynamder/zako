@@ -116,9 +116,9 @@ expect-point: 22:1
 
 | 类别 | 指令 |
 |---|---|
-| 事件 | `text:`、`paste:`（支持 `\n` `\t` `\\` `\"` 转义）、裸 chord（`kbd` 语法） |
-| 断言 | `expect-buffer:`（全文）、`expect-line: N "..."`、`expect-point: L:C`、`expect-frame-row: N "..."`、`expect-mode-line:`、`expect-echo:` |
-| 待补 | `open:`、`resize:`、`mouse:`、`focus:` |
+| 事件 | `open: PATH`（首个事件之前访问文件）、`text:`、`paste:`（支持 `\n` `\t` `\\` `\"` 转义）、裸 chord（`kbd` 语法） |
+| 断言 | `expect-buffer:`（全文）、`expect-line: N "..."`、`expect-point: L:C`、`expect-frame-row: N "..."`、`expect-mode-line:`、`expect-echo:`、`expect-minibuffer:` |
+| 待补 | `resize:`、`mouse:`、`focus:` |
 
 行号与列号都从 1 开始，和 mode-line 一致；`expect-echo: ""` 表示"没有消息"。
 
@@ -155,6 +155,50 @@ IME 候选框与预编辑、alternate screen 与 panic 之后的真实终端状�
 2. 把 A–D 里确认的 bug 各写一条红用例
 3. 逐条修，绿一条就把对应清单项从"人测"里删掉
 4. 再补 `resize:` / `mouse:` / `focus:` 断言
+
+## 7. 覆盖对照（2026-12-08）
+
+`lisp/tests/sessions/*.zkeys` 目前覆盖验收清单的这些项：
+
+| 验收项 | 脚本 |
+|---|---|
+| A1 首帧 | `a1-first-frame.zkeys` |
+| A2 退出前询问 | `a2-quit-modified-prompt.zkeys` |
+| B1 CJK 输入 | `b1-cjk-input.zkeys` |
+| B3 组合字符 | `b3-combining-cluster.zkeys` |
+| B4 删除 cluster | `b4-delete-zwj.zkeys` |
+| B5 移动单位 | `b5-movement.zkeys` |
+| C3 粘贴换行 | `paste.zkeys` |
+| C4 方向键 | `c4-arrow-keys.zkeys` |
+| C7 `C-g` 取消 | `c7-cg-cancel.zkeys` |
+| D2 undo | `undo.zkeys` |
+| D3 / D4 mark 双向 | `d3-mark.zkeys`、`d4-mark-reverse.zkeys` |
+| D5 翻页重叠 | `d5-scroll.zkeys` |
+| E1 打开文件 | `e1-open-file.zkeys` |
+| F1 / F3 分屏与关窗 | `f1-split.zkeys` |
+| G1 补全 / 未知命令 | `g1-mx-completion.zkeys`、`minibuffer-echo.zkeys` |
+| H1 求值 | `h1-eval-last-sexp.zkeys` |
+| I2 配对 | `i2-electric-pair.zkeys` |
+| I3 注释 | `i3-comment.zkeys` |
+| 帧 / mode-line / echo | `frame.zkeys`、`mode-line.zkeys`、`minibuffer-echo.zkeys` |
+
+### 写用例时顺手修掉的 bug
+
+- **C4**：方向键完全没绑定——终端把滚轮翻译成方向键时，echo 刷 `Up is undefined`。
+  现在 `Up/Down/Left/Right` 绑到移动命令。
+- **C7**：`(error "Quit")` 经 `%value->string` 变成 `Error: Generic:  Quit`，
+  与 `"Quit"` 比较失配，echo 里出现错误串。现在格式化时剥掉 Steel 的
+  `Error: <Kind>: ` 头（`car 1` 之类的错误消息也因此变干净）。
+- **D5**：`C-v`/`M-v` 现在是滚动视图（保留 2 行重叠），point 只在被甩出视口时
+  才夹进来，不再是"移动 point 让视图跟随"。
+
+### 还没自动化的
+
+- **D1 Tab 缩进**：`scm-indent-line` 在"上一行以 `)` 结尾"之后把正文行算成 0 缩进
+  （`(define (f x)` → `C-j` → `x)` → `C-j` → 新行顶格）。这是缩进上下文的 bug，
+  修好之前写不出稳定用例。
+- **B6 hscroll**：复现条件还没收敛（`C-e` 后 `C-n` 看起来正常），先留在验收清单。
+- 其余是真终端 / IME / 鼠标 / 性能，见第 5 节。
 
 ## 参考
 

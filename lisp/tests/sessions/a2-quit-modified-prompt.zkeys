@@ -1,0 +1,4 @@
+# A2: C-x C-c on a modified scratch asks instead of discarding silently.
+text: scratch
+C-x C-c
+expect-minibuffer: "Save modified buffers? (y/n) "

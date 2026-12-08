@@ -31,7 +31,9 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
    可以复制本文件为 `acceptance-wt.md` / `acceptance-wezterm.md` 分别填。
 
 截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
-自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。
+自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)；第 7 节列了已经
+被 `lisp/tests/sessions/*.zkeys` 覆盖的项——这些不用再人工重复验，改完跑
+`cargo xtask test` 即可。
 
 ## 0. 环境
 

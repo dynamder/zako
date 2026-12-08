@@ -1,0 +1,7 @@
+# D4: the region works in both directions.
+text: abc def
+C-e
+C-@
+M-<
+C-w
+expect-buffer: ""

@@ -10,6 +10,10 @@ use zako_core::ids::{key_to_u64, window_from_u64};
 use super::{core_err, n, vector};
 use crate::runtime::Runtime;
 
+/// Rows kept in common between two screenfuls, like Emacs'
+/// `next-screen-context-lines`.
+const SCROLL_CONTEXT_LINES: usize = 2;
+
 fn win_of(value: usize) -> zako_core::WindowId {
     window_from_u64(value as u64)
 }
@@ -181,6 +185,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             move |window: usize| -> Result<(), SteelErr> {
                 rt.editor.lock().recenter(win_of(window));
                 Ok(())
+            },
+        );
+    }
+    {
+        let rt = rt.clone();
+        engine.register_fn(
+            "%scroll-window!",
+            move |window: usize, direction: i64| -> bool {
+                rt.editor
+                    .lock()
+                    .scroll_window(win_of(window), direction, SCROLL_CONTEXT_LINES)
             },
         );
     }

@@ -27,6 +27,12 @@
   (define-key global-map (kbd "C-b") 'backward-char)
   (define-key global-map (kbd "C-n") 'next-line)
   (define-key global-map (kbd "C-p") 'previous-line)
+  ;; Terminals without mouse capture translate the wheel into arrow keys, so
+  ;; the arrows must move like C-n/C-p/C-f/C-b instead of echoing "undefined".
+  (define-key global-map (kbd "Down") 'next-line)
+  (define-key global-map (kbd "Up") 'previous-line)
+  (define-key global-map (kbd "Right") 'forward-char)
+  (define-key global-map (kbd "Left") 'backward-char)
   (define-key global-map (kbd "C-a") 'move-beginning-of-line)
   (define-key global-map (kbd "C-e") 'move-end-of-line)
   (define-key global-map (kbd "M-f") 'forward-word)

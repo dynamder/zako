@@ -1,0 +1,5 @@
+# H1: C-x C-e evaluates the sexp before point and echoes the value.
+text: (+ 1 2)
+C-x C-e
+expect-echo: "=> 3"
+expect-buffer: "(+ 1 2)"

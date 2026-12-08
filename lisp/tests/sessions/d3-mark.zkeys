@@ -1,0 +1,8 @@
+# D3: C-@ sets the mark, C-e moves, C-w kills the region.
+text: hello world
+C-a
+C-@
+expect-echo: "Mark set"
+C-e
+C-w
+expect-buffer: ""

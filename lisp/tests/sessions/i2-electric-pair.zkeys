@@ -1,0 +1,7 @@
+# I2: a typed "(" inserts a pair, and a typed ")" skips the existing one.
+text: (
+expect-line: 1 "()"
+expect-point: 1:2
+text: )
+expect-line: 1 "()"
+expect-point: 1:3

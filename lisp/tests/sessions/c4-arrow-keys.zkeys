@@ -1,0 +1,4 @@
+# C4: arrow keys should move point (the terminal turns wheel into arrows).
+open: lisp/tests/fixtures/lines-100.txt
+Down
+expect-point: 2:1

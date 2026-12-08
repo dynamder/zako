@@ -14,6 +14,8 @@ use zako_render::{Chrome, FrameDisplay};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// Visit a file before the first event is delivered.
+    Open(std::path::PathBuf),
     Event(InputEvent),
     Check(Check),
 }
@@ -38,6 +40,8 @@ pub enum CheckKind {
     ModeLine(String),
     /// The echo area; the empty string means "nothing echoed".
     Echo(String),
+    /// The minibuffer, as `prompt + input`; empty means "not open".
+    Minibuffer(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +79,13 @@ pub fn parse(text: &str) -> Result<Vec<Step>, ParseError> {
 }
 
 fn parse_line(trimmed: &str) -> Result<Vec<Step>, String> {
+    if let Some(rest) = trimmed.strip_prefix("open:") {
+        let path = rest.trim();
+        if path.is_empty() {
+            return Err("open: 需要路径".to_string());
+        }
+        return Ok(vec![Step::Open(std::path::PathBuf::from(path))]);
+    }
     if let Some(rest) = trimmed.strip_prefix("paste:") {
         let text = string_arg(rest)?;
         return Ok(vec![Step::Event(InputEvent::Paste(text))]);
@@ -132,6 +143,7 @@ fn parse_check(trimmed: &str) -> Result<Option<Check>, String> {
         }
         "expect-mode-line" => CheckKind::ModeLine(string_arg(rest)?),
         "expect-echo" => CheckKind::Echo(string_arg(rest)?),
+        "expect-minibuffer" => CheckKind::Minibuffer(string_arg(rest)?),
         other if other.starts_with("expect-") => {
             return Err(format!("未知断言 {other:?}"));
         }
@@ -214,13 +226,19 @@ pub struct Session {
 }
 
 impl Session {
-    /// Splits steps into the event stream and this session's check schedule.
-    /// Checks are keyed by how many events preceded them.
-    pub fn split(source: impl Into<String>, steps: Vec<Step>) -> (Self, Vec<InputEvent>) {
+    /// Splits steps into the event stream, the files to visit first, and this
+    /// session's check schedule. Checks are keyed by how many events preceded
+    /// them.
+    pub fn split(
+        source: impl Into<String>,
+        steps: Vec<Step>,
+    ) -> (Self, Vec<InputEvent>, Vec<std::path::PathBuf>) {
         let mut events = Vec::new();
+        let mut opens = Vec::new();
         let mut schedule: BTreeMap<usize, Vec<Check>> = BTreeMap::new();
         for step in steps {
             match step {
+                Step::Open(path) => opens.push(path),
                 Step::Event(event) => events.push(event),
                 Step::Check(check) => schedule.entry(events.len()).or_default().push(check),
             }
@@ -232,6 +250,7 @@ impl Session {
                 consumed: 0,
             },
             events,
+            opens,
         )
     }
 
@@ -304,6 +323,14 @@ pub fn evaluate(
         CheckKind::Echo(expected) => {
             let actual = chrome.echo.clone().unwrap_or_default();
             same("echo", expected, &actual)
+        }
+        CheckKind::Minibuffer(expected) => {
+            let actual = chrome
+                .minibuffer
+                .as_ref()
+                .map(|(prompt, input)| format!("{prompt}{input}"))
+                .unwrap_or_default();
+            same("minibuffer", expected, &actual)
         }
     }
 }
@@ -378,8 +405,9 @@ mod tests {
     #[test]
     fn schedules_checks_by_event_count() {
         let steps = parse("a\nb\nexpect-point: 1:1\nc\n").expect("parse");
-        let (session, events) = Session::split("test.zkeys", steps);
+        let (session, events, opens) = Session::split("test.zkeys", steps);
         assert_eq!(events.len(), 3);
+        assert!(opens.is_empty());
         assert!(session.schedule.contains_key(&2));
         assert!(!session.schedule.contains_key(&0));
     }

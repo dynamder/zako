@@ -1,0 +1,6 @@
+# C7: C-g cancels M-x and leaves the buffer alone.
+M-x
+text: vi
+C-g
+expect-echo: "Quit"
+expect-buffer: ""

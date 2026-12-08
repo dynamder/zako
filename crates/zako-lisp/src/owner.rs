@@ -155,8 +155,15 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
 pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
+    let (script, events, opens) =
+        crate::session::Session::split(options.steps_source, options.steps);
+    if opens.len() > 1 {
+        return Err("一个脚本只能 open 一个文件".to_string());
+    }
+
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
-    if let Some(path) = options.open_file.as_ref() {
+    let open = options.open_file.or_else(|| opens.into_iter().next());
+    if let Some(path) = open.as_ref() {
         editor
             .lock()
             .open_file(path)
@@ -166,7 +173,6 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     }
     let render = RenderSlot::new();
     let (tx, rx) = crossbeam_channel::unbounded();
-    let (script, events) = crate::session::Session::split(options.steps_source, options.steps);
     for event in events {
         tx.send(event).map_err(|error| error.to_string())?;
     }

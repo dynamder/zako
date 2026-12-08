@@ -381,6 +381,39 @@ impl Editor {
         }
     }
 
+    /// Scroll the view by one screenful in `direction` (+1 forward), keeping
+    /// `context` rows of overlap with the previous view. Point only moves when
+    /// the scroll leaves it outside the new view.
+    pub fn scroll_window(&mut self, window: WindowId, direction: i64, context: usize) -> bool {
+        let Some(w) = self.windows.get(window) else {
+            return false;
+        };
+        let buffer_id = w.buffer;
+        let rows = w.text_rows() as i64;
+        let start = w.start;
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return false;
+        };
+        let last_line = buffer.line_count().saturating_sub(1);
+        if rows <= 0 || last_line == 0 {
+            return false;
+        }
+        let step = (rows - context as i64).max(1) * direction.signum();
+        let target = (buffer.char_line(start) as i64 + step).clamp(0, last_line as i64) as usize;
+        let new_start = buffer.line_bounds(target).0;
+        let point_line = buffer.char_line(buffer.point);
+        let point_moved_off = point_line < target || point_line >= target + rows as usize;
+        if let Some(w) = self.windows.get_mut(window) {
+            w.start = new_start;
+        }
+        if point_moved_off {
+            if let Some(buffer) = self.buffers.get_mut(buffer_id) {
+                buffer.point = new_start;
+            }
+        }
+        true
+    }
+
     pub fn modeline_text(&self, window: WindowId) -> String {
         let Some(w) = self.windows.get(window) else {
             return String::new();

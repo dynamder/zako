@@ -46,7 +46,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         match value {
             SteelVal::StringV(text) => text.to_string(),
             SteelVal::SymbolV(symbol) => symbol.to_string(),
-            other => format!("{other}"),
+            other => without_error_header(format!("{other}")),
         }
     });
     engine.register_fn("%string-drop-last", |text: String| -> String {
@@ -59,4 +59,32 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         std::thread::sleep(std::time::Duration::from_millis(millis as u64));
     });
     let _ = n(0);
+}
+
+/// Steel renders a raised value as `Error: <Kind>: <message>`; the echo area
+/// wants the message only.
+fn without_error_header(text: String) -> String {
+    let message = text
+        .strip_prefix("Error: ")
+        .and_then(|rest| rest.split_once(": "))
+        .map(|(_kind, message)| message.trim_start().to_string());
+    message.unwrap_or(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_the_steel_error_header() {
+        assert_eq!(
+            without_error_header("Error: Generic:  Quit".to_string()),
+            "Quit"
+        );
+        assert_eq!(
+            without_error_header("Error: TypeMismatch: car expected a pair".to_string()),
+            "car expected a pair"
+        );
+        assert_eq!(without_error_header("plain text".to_string()), "plain text");
+    }
 }

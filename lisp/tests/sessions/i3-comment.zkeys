@@ -1,0 +1,6 @@
+# I3: M-; comments the line and toggles it back.
+text: x
+M-;
+expect-line: 1 "; x"
+M-;
+expect-line: 1 "x"

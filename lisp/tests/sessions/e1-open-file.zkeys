@@ -1,0 +1,4 @@
+# E1: opening a file shows its text and auto-detected mode.
+open: lisp/tests/fixtures/cjk.txt
+expect-line: 1 "你好世界"
+expect-mode-line: " cjk.txt  Text  L1:1  -"

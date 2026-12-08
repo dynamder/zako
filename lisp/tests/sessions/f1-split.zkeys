@@ -1,0 +1,7 @@
+# F1/F3: C-x 2 gives each window a mode-line; C-x 1 restores a single one.
+C-x 2
+expect-frame-row: 11 " *scratch*  Scheme  L1:1  -"
+expect-frame-row: 23 " *scratch*  Scheme  L1:1  -"
+C-x 1
+expect-frame-row: 11 ""
+expect-frame-row: 23 " *scratch*  Scheme  L1:1  -"
