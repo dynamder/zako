@@ -1,7 +1,8 @@
 # zako v0.1 实现记录（原型）
 
 对应设计：[`design.md`](design.md)。这里是“实际怎么落地的、和设计差在哪、怎么验”。
-实现日期：2026-12-08。
+实现日期：2026-12-08。本文主体记录 M0–M3 原型；M6 的 tree-sitter 高亮、LSP 和磁盘
+Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.md`](../README.md) 为准。
 
 行为取舍以 [`design.md`](design.md) 0.1 为准：借 Emacs 概念，不照搬其语义；
 遇到不直觉的 Emacs 行为，按 zako 的使用场景调整并记录偏离，而不是以“兼容 Emacs”
@@ -14,13 +15,14 @@
 | M0 双线程骨架 | 完成 | UI 主线程 + owner 线程 + 通道 + `FrameDisplay` + 正常退出/C-g/panic cleanup |
 | M1 Buffer / 编辑 | 完成 | ropey、grapheme 编辑、undo、marker/overlay、UTF-8/16/GBK、CRLF/BOM |
 | M2 Scheme 核心 | 完成 | command-loop、keymap alias、`*scratch*`、eval-last-sexp、load-file、`*messages*` |
-| M3 窗口与模式 | 骨架+ | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
+| M3 窗口与模式 | 完成 | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
 | M4 搜索/编辑体验 | 未做 | isearch、完整 kill ring、register 等留到下一轮 |
 | M5 TUI polish | 部分 | paste/focus/resize 事件已接通；鼠标捕获暂不开启（保留终端选择）；颜色按终端默认；无 emoji 宽度策略 |
+| M6 高亮 / LSP | L0–L3 完成 | tree-sitter grammar/解析/高亮、通用缩进与结构导航、LSP 诊断/定义/hover；细节见 [`language.md`](language.md) |
 
-不做：GUI、soft wrap、tree-sitter/font-lock、LSP、包管理器、多 frame、indirect buffer。
-按用户决定，**语法高亮本轮不做**，后续直接上 tree-sitter；scm-mode 的编辑语义
-（缩进、配对、注释、sexp 导航、求值）已完成，细节见 [`scheme-mode.md`](scheme-mode.md)。
+不做：GUI、soft wrap、包管理器、多 frame、indirect buffer。语法高亮和 LSP 已在 M6
+接入；scm-mode 的编辑语义（缩进、配对、注释、sexp 导航、求值）已完成，细节见
+[`scheme-mode.md`](scheme-mode.md)。
 
 ## 2. 线程与渲染
 
@@ -43,12 +45,15 @@
 
 | crate | 内容 |
 |---|---|
-| `zako-core` | `buffer.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` |
+| `zako-core` | `buffer.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` `syntax.rs` |
+| `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs` |
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs` |
-| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（~70 个 primitive）、`runtime.rs`、`owner.rs` |
+| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`lang.rs`、`lsp.rs` |
+| `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
 | `zako-platform` | `STEEL_HOME`/配置目录、剪贴板 |
 | `zako` | CLI：TUI、`--batch`、`--keys`、`--dump-frame/buffer`、`--core` |
+| `xtask` | `build` / `run` / `test` / `smoke` / `lsp-smoke` / `check` / `ci` / `fmt` / `doctor` |
 
 Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Scheme 值。
 所有 Scheme 执行都在 owner 线程的命令循环/嵌套 minibuffer 循环里，没有 Rust→Scheme 回调。
@@ -58,18 +63,21 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 - 内部 UTF-8 + `\n`；`ropey` char index。
 - 光标移动、`C-d`、`Backspace`、选区端点都按 grapheme cluster；组合字符/ZWJ 不拆。
 - Undo 是逆操作日志；命令循环在命令前插 boundary，连续 self-insert 合并成一组。
-- marker/overlay 保留插入/删除调整逻辑；本轮没有 overlay 的 Scheme API（高亮后做）。
+- marker/overlay 保留插入/删除调整逻辑；overlay 已通过 `%overlay-add` /
+  `%overlay-clear` 暴露给 Scheme，语法高亮走独立的 `HighlightLayer`。
 - 文件读：BOM 检测 → UTF-8 校验 → chardetng 兜底；写回原编码/EOL/BOM。
   UTF-16 的编码是手写的（`encoding_rs` 只支持解码 UTF-16，不支持编码）。
 - 保存后 `modified = #f`；`save-buffer` 对未关联文件的 buffer 走 `write-file` 提示。
 
 ## 5. Scheme 用户态
 
-`lisp/core` 按依赖顺序加载：`util → vars → messages → hooks → keymap → buffer →
-window → undo → files → modes → minibuffer → commands → scm → command-loop → init`。
+`lisp/core` 按 `init.scm` 的 `require` 顺序加载：`util → faces → vars → messages →
+events → hooks → keymap → buffer → window → undo → files → modes → minibuffer →
+commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` 进全局环境。
 
-- 命令表存 `(symbol doc)`，调用时 `(eval symbol)` 解析；`define-command` 宏
-  （本轮 core 自己改用 `register-command!`，避免和 helper 重名递归）。
+- 命令表存 `(symbol doc function)`，`command-lookup` 优先返回闭包，缺函数时才回退到
+  `(eval symbol)`；`define-command` 宏展开成 `(define (name) ...)` +
+  `(register-command! 'name doc name)`。
 - keymap：可变 vector `#(keymap ALIST)`；global + buffer-local，key 是 canonical
   chord 串（`"C-x C-s"`）；prefix 查询 local/global 取并集。
 - `kbd` 走 Rust `%kbd`（`zako_core::key::parse_kbd`），TUI 与 `kbd` 共用同一套
@@ -87,11 +95,10 @@ window → undo → files → modes → minibuffer → commands → scm → comm
 1. **LineDisplay 用“已展开 tab、已裁剪的显示串 + face runs”**，不是 `chars: Range`。
    原因：tab 展开/hscroll 需要列宽，owner 侧算最稳；UI 仍不持锁不碰 Editor。
 2. **`FrameDisplay` 增加 cursor 字段**（绝对 cell 坐标）。design 没列，但 UI 需要。
-3. **scheme-mode 高亮不做**（用户决定，后续 tree-sitter）；`FaceTable` 目前只有
-   modeline/minibuffer/echo 等 chrome 样式，Rust 侧固定深色主题。
-4. **Scheme core 默认 `include_str!` 内嵌**；`ZAKO_CORE_DIR` 或 `--core DIR` 改为从磁盘
-   `load`，开发时不用重编译就能改 Scheme。用户 `init.scm` 仍从
-   `%APPDATA%\zako\init.scm` 加载。
+3. **scheme-mode 高亮**：M6 已接入 tree-sitter；`faces.scm` 定义语法/诊断面，
+   Rust 侧只保留 modeline/minibuffer/echo 等内置 chrome 样式。
+4. **Scheme core 完全从磁盘加载**；`ZAKO_CORE_DIR` 或 `--core DIR` 可覆盖搜索路径，
+   开发时不用重编译就能改 Scheme。用户 `init.scm` 仍从 `%APPDATA%\zako\init.scm` 加载。
 5. **单 frame；point 按 buffer 而不是按 window**。split 后两个窗口共享 point，
    这是原型范围（Emacs 是 per-window point）。
 6. **kill ring 只有一条**（`*kill-ring*` 字符串），不是 ring；M4 再做。
@@ -102,8 +109,8 @@ window → undo → files → modes → minibuffer → commands → scm → comm
 
 ## 7. 实测
 
-- 全工作区 `cargo test --workspace --offline`：56 个 Rust 测试 + Scheme core-test 全过。
-- release（内嵌 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
+- `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。
+- release（磁盘 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
 - 按键回放覆盖：CJK 输入、grapheme 删除、undo、M-x、minibuffer C-g、分屏、
   CRLF/GBK/UTF-16LE 往返、C-x C-s/C-x C-c。
@@ -130,11 +137,12 @@ window → undo → files → modes → minibuffer → commands → scm → comm
    参数），因为模块内的绑定带 mangling，从 `vars.scm` 里 `eval` 符号拿不到。`load`
    会重跑顶层注册，所以"改命令定义后重新 load"仍然有效；单独 `eval` 一个已注册命令
    的 `define` 不会再刷新命令表。
-10. **core 完全从磁盘加载**（M6-0）：16 个 core 文件都是 `require` 模块，各自声明
-    `require`/`provide`；`init.scm` 是组合根，被 Rust `load` 后把其余模块拉进全局
-    环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`（`ZAKO_CORE_DIR`、当前目录
-    或可执行文件祖先），找不到会明确报错。模块缓存意味着 `C-c C-l` 重载 core 文件只在
-    首次生效——热重载语义待单独设计，见 [`language.md`](language.md) 4.5。
+10. **core 完全从磁盘加载**（M6-0）：18 个 core 文件都是 `require` 模块，各自声明
+    `require`/`provide`；`init.scm` 是组合根（require 其余 17 个），被 Rust `load` 后
+    把其余模块拉进全局环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`
+    （`ZAKO_CORE_DIR`、当前目录或可执行文件祖先），找不到会明确报错。模块缓存意味着
+    `C-c C-l` 重载 core 文件只在首次生效——热重载语义待单独设计，见
+    [`language.md`](language.md) 4.5。
 11. **发布布局**：由于 core 在磁盘上，发布时 `lisp/` 必须和二进制一起分发（放在
     二进制旁边即可被找到）。打包/首次解压策略尚未决定。
 12. **大文件高亮（暂缓，后续专项处理）**：文件超过 500k 字符时关闭语法高亮。实测
@@ -159,25 +167,26 @@ tree-sitter 的 grammar 是 C 代码，由 `cc` crate 编译。本机 MSVC 的 `
 cl: 命令行 error D8050 :无法执行 c1.dll: 未能将命令行放入调试记录中
 ```
 
-`/Z7`、`/Zi`、`CFLAGS=/Z0` 都试过无效；换 clang-cl（ABI 兼容，仍用 MSVC 的 link.exe）：
+`clang-cl` 与 MSVC ABI 兼容，链接仍用 MSVC 的 `link.exe`。`cargo xtask build` 会在
+`CC` 未设置时自动探测 `clang-cl`；直接跑 `cargo build` 则需手动设置：
 
 ```powershell
 $env:CC = "C:\Program Files\LLVM\bin\clang-cl.exe"
 cargo build --offline -p zako
 ```
 
-产物会缓存，之后不需要再设置。详见 [`language.md`](language.md) 6.5。
+产物会缓存，之后不需要再设置。详见 [`language.md`](language.md) 6.5，或用
+`cargo xtask doctor` 检查探测结果。
 
 ## 9. 验证命令
 
 ```powershell
-cargo test --workspace --offline
-target\debug\zako.exe --batch lisp\tests\core-test.scm
-target\debug\zako.exe --batch lisp\tests\scm-test.scm
-target\debug\zako.exe --keys lisp\tests\keys\scm-indent.zkeys --dump-buffer lisp\tests\scm\indent-input.scm
-target\debug\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
-target\debug\zako.exe --keys lisp\tests\keys\split.zkeys --dump-frame
-.\scripts\smoke.ps1
+cargo xtask ci --offline
+cargo xtask test --offline
+cargo xtask smoke --offline
+cargo xtask lsp-smoke --offline
+cargo xtask run -- --batch lisp\tests\core-test.scm
+cargo xtask run -- --keys lisp\tests\keys\typing.zkeys --dump-buffer
 ```
 
 手工验收（TUI）：

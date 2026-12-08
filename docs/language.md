@@ -35,6 +35,8 @@ grammar 采用「静态核心 + 动态扩展」，当前只做 Scheme；LSP 首�
 
 ## 2. 现状与需要打通的接缝
 
+> 下表是 L0 改造**之前**的基线，用来解释每项接缝的动机；S1–S6 已在 §5/§6/§8 落地。
+
 | # | 位置 | 现状 | 需要 |
 |---|---|---|---|
 | S1 | `zako-render/src/layout.rs:26` | 每帧 `FaceTable::default()`，`LineDisplay.faces` 恒空 | 从 Editor 取真实 face 表并合并 run |
@@ -85,9 +87,8 @@ files → modes → minibuffer → commands → scm → command-loop → init`�
 
 - 提供列表显式枚举，不用通配；`provide` 漏了会在编译期就有 "free identifier"，正好替代
   一部分 LSP 诊断的作用。
-- 入口收敛为单一 `init.scm`：`load_core` 从「逐文件 `(load ...)`」改为
-  `(require "<core>/init.scm")`，`CORE_FILES` 的 `include_str!` 拼接改成嵌入一份
-  `init.scm` + 运行时按需从嵌入表解析。
+- 入口收敛为单一 `init.scm`：`load_core` 只 `(load "<core>/init.scm")`，Rust 侧没有
+  `CORE_FILES` 文件表，也不嵌入 Scheme 源码；core 目录在运行时发现。
 - **宏必须由模块提供（`require` 进来），不能来自全局 `load` 作用域的宏。** 实测：全局宏在
   模块内展开出的 `define` 无法被该模块 `provide`（报 free identifier）；改成模块提供后
   整条链可用（spike 4.4-7）。因此 `define-buffer-local` / `setq-local` /
@@ -169,14 +170,14 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 
 **所有 Scheme 都从磁盘加载，没有任何内嵌副本或 Rust 侧文件表。**
 
-- 16 个 core 文件全部是模块：头部 `(require "...")` 声明依赖，尾部 `(provide ...)`
+- 18 个 core 文件全部是模块：头部 `(require "...")` 声明依赖，尾部 `(provide ...)`
   声明导出。
-- `lisp/core/init.scm` 是唯一的组合根：它 `require` 其余 15 个文件，并做启动接线
+- `lisp/core/init.scm` 是唯一的组合根：它 `require` 其余 17 个文件，并做启动接线
   （默认键位、初始 mode、`(zako-init)`）。
 - Rust 侧只剩两条信息：core 目录和入口文件名 `init.scm`。`engine.rs` 里的
   `CORE_FILES`、`MODULE_FILES`、`core_source()` 全部删除，`core_cache.rs` 也已删除。
 - 入口用 `load` 而不是 `require`：被 `require` 的模块，其导出只落在**导入方**的作用
-  域；入口自身被 `load` 时作用域就是全局环境，因此它 `require` 进来的 15 个模块的
+  域；入口自身被 `load` 时作用域就是全局环境，因此它 `require` 进来的 17 个模块的
   导出都成为全局绑定。用户 `eval`、`--batch` 测试脚本、以及 Rust 按名字调用的
   `command-loop` 才能看到完整 core。
 - core 目录查找顺序：`ZAKO_CORE_DIR` → 当前目录下 `lisp/core` → 可执行文件所在目录
@@ -186,14 +187,14 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 
 | 改动 | 说明 |
 |---|---|
-| 16 个 `.scm` | 各自的 `require`/`provide`，依赖由实际使用分析生成后人工核对 |
+| 18 个 `.scm` | 各自的 `require`/`provide`，依赖由实际使用分析生成后人工核对 |
 | `init.scm` | 组合根：require 全部 core + 启动接线 |
 | `core_dir()` | `zako-platform` 新增发现逻辑，替代 `core_dev_dir()` |
 | `load_core` | 从「按表逐个 load」变成「load 入口文件」 |
 | 4 个共享变量 | `*key-prefix*` / `*running*` / `*kill-ring*` / `*mark-active*` 装箱 |
 | 命令表 | 存闭包（见 4.7-2） |
 
-验证：`core-test`、`scm-test`、`keys/typing.zkeys`、`cargo test --workspace` 全绿；
+验证：`core-test`、`scm-test`、`keys/typing.zkeys`、`cargo xtask test` 全绿；
 从仓库外的目录启动也能通过可执行文件相对路径找到 core。
 
 ### 4.7 迁移中踩到的规则
@@ -252,7 +253,8 @@ impl FaceTable {
 - Scheme 侧：`(%define-face name fg bg bold italic underline dim)` 返回 id，
   `(%face-id name)` 查询；颜色接受 `""`/`default`、颜色名、`#rrggbb`。
   语法高亮面名约定：`keyword` `string` `comment` `number` `constant` `function`
-  `variable` `builtin` `delimiter` `type`，没定义的回落到 default。
+  `operator` `delimiter` `type`，没定义的回落到 default。`variable` 仍由
+  `highlights.scm` 标注，但 `faces.scm` 故意不定义，因此是 no-op。
 
 ### 5.2 overlay → FaceRun
 
@@ -312,7 +314,7 @@ pub enum InputEvent {
 - `zako-render`：overlay → `FaceRun`（含 tab 展开）。
 - `zako-lisp`：`runtime.post("test-topic", "42")` 后 `(%next-event)` 能取到；
   `core-test.scm` 覆盖 handler 分发与未注册 topic 的提示。
-- 全量 `cargo test --workspace --offline` 与 `core-test` / `scm-test` / 按键回放全绿。
+- 全量 `cargo xtask test --offline` 与 `core-test` / `scm-test` / 按键回放全绿。
 
 `--dump-frame` 只输出文本、不带样式，所以无法从命令行确认 `FaceRun`；样式链路的
 验证放在 `zako-render` 的单测里。
@@ -324,7 +326,7 @@ pub enum InputEvent {
 
 ```
 crates/zako-lang/
-  queries/scheme/highlights.scm   从 tree-sitter-scheme 0.25 拷来并删掉未用的 variable 规则
+  queries/scheme/highlights.scm   从 tree-sitter-scheme 0.25 拷来；`variable` 规则保留但默认无 face
   src/lib.rs                      Language 描述符 + 注册表（按扩展名/按 id 查找）
   src/parse.rs                    Document：Parser + Tree + 上次文本，做增量解析
   src/highlight.rs                Highlighter：编译 query，产出 HighlightRun
@@ -407,14 +409,9 @@ cl: 命令行 error D8050 :无法执行 c1.dll: 未能将命令行放入调试�
 ```
 
 `/Z7`、`/Zi`、`CFLAGS=/Z0` 都不行，换 `clang-cl` 可以（ABI 兼容、链接用 MSVC 的
-link.exe）。首次构建/`cargo clean` 之后需要：
-
-```powershell
-$env:CC = "C:\Program Files\LLVM\bin\clang-cl.exe"
-cargo build --offline -p zako
-```
-
-编译产物会缓存，之后普通 `cargo build` 不再需要这个变量。
+link.exe）。`cargo xtask build` 会在 `CC` 未设置时自动探测；直接跑 `cargo build`
+则需手动设置 `$env:CC = "C:\Program Files\LLVM\bin\clang-cl.exe"`。产物会缓存，
+之后普通 `cargo build` 不再需要这个变量。`cargo xtask doctor` 会打印探测结果。
 
 
 ## 7. L2：AST 缩进与结构导航（已实现）
@@ -486,7 +483,7 @@ C-M-n  forward-node      C-M-p  backward-node      C-M-u  up-node
   末尾继续下移）。
 - `scm-test.scm` 原有 7 条缩进断言全部沿用未改，说明新实现与旧扫描器行为一致；
   新增 5 条：节点前进/后退、`up-node`、`mark-node`、跨行字符串行不动。
-- 全量 `cargo test --workspace` 与按键回放全绿。
+- 全量 `cargo xtask test` 与按键回放全绿。
 
 ### 7.4 已知限制
 
@@ -594,28 +591,26 @@ owner 线程不进 VM，所以 **C-g 不会中断**这次等待；server 正常�
   未定义标识符诊断。
 
 ```powershell
-# 假 server（确定性）
-$env:ZAKO_LSP_HOME="target/lsp-home"
-$env:ZAKO_LSP_COMMAND="python"
-$env:ZAKO_LSP_ARGS="lisp/tests/fake-lsp.py"
-target\debug\zako.exe --batch lisp\tests\lsp-smoke.scm
+# 假 server（确定性；xtask 会自动探测 Python 并准备目录）
+cargo xtask lsp-smoke --offline
 
 # 真 server
 $env:ZAKO_LSP_COMMAND="steel-language-server"
-target\debug\zako.exe path\to\file.scm   # 然后 M-x lsp-start
+cargo xtask run -- path\to\file.scm   # 然后 M-x lsp-start
 ```
 
 ## 9. L4 / L5
 
-- **L4**：`M-.`（definition）、`M-,`（返回）、hover 进 echo area、`imenu`
-  （`documentSymbol`，比 tree-sitter 查询版更准，优先用它）。
+- **L4**：已完成 `M-.`（definition）和 hover 进 echo area；待做 `M-,`（返回）、
+  `imenu`（`documentSymbol`，比 tree-sitter 查询版更准，优先用它）。
 - **L5**：补全走 minibuffer 列表，触发 `(` 或 `M-Tab`；补全项暂时只有 label，
   detail/kind 有就显示。浮层 popup 留到 renderer 支持浮层之后。
 
 ## 10. 跨模块契约
 
 1. **位置**：core 一律 char index。边界两处：tree-sitter（byte ↔ char）、LSP（协商
-   UTF-8 后同为 byte）。换算函数只允许出现在 `zako-core/src/position.rs`。
+   UTF-8 后同为 byte）。换算集中在 `zako-lang`（`highlight.rs` / `nav.rs`）和
+   `zako-lisp/src/lsp.rs`（`position_of` / `char_at`），不散落到 renderer 或 TUI。
 2. **face**：只有 `u16` id 跨线程；名字只在 owner 侧出现。
 3. **数据**：所有 `Async` payload 是字符串（JSON 或简单值），Rust 不持有 Scheme 值。
 4. **优先级**：overlay > diagnostic > syntax > default（见 5.2）。
@@ -631,7 +626,7 @@ target\debug\zako.exe path\to\file.scm   # 然后 M-x lsp-start
 | 高亮 | golden span 单测 + 增量 vs 全量一致性 |
 | 缩进 | 每类节点一张输入/输出表 |
 | LSP | 假 server（测试用的小二进制，确定性时序）+ 真 server 的冒烟测试（env 门控） |
-| 回归 | `cargo test --workspace --offline` 与 `scripts/smoke.ps1` 保持全绿 |
+| 回归 | `cargo xtask ci --offline` 保持全绿 |
 
 ## 12. 里程碑
 

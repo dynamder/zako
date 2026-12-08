@@ -20,7 +20,7 @@ scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
 | 按键 | TUI 做 canonical alias；Windows 不依赖 kitty |
 | IME | TUI 只收 commit，preedit 归终端；WT 为参考终端 |
 | 宽度 | `unicode-width` 默认；ZWJ/ambiguous 后续加配置 |
-| v1 不做 | GUI、soft wrap、variable-pitch、tree-sitter、LSP、包管理器、多 frame、indirect buffer、text properties |
+| v1 不做 | GUI、soft wrap、variable-pitch、包管理器、多 frame、indirect buffer、text properties |
 
 ## 0.1 设计原则：借 Emacs 概念，不照搬行为
 
@@ -363,9 +363,7 @@ crossterm 在 raw 模式下对字节的改写：
 ### 6.2 API 风格
 
 ```scheme
-(define-command save-buffer ()
-  "Save current buffer."
-  (interactive)
+(define-command save-buffer "Save current buffer."
   (let ((buf (current-buffer))
         (file (buffer-file-name (current-buffer))))
     (unless file (error "Buffer is not visiting a file"))
@@ -377,10 +375,11 @@ crossterm 在 raw 模式下对字节的改写：
 ```
 
 - 命名借 Emacs 词汇，但用 Scheme 的 `!`/`?` 约定；不做 Elisp 兼容。
-- keymap 存命令 symbol，命令表存 docstring/interactive/source location。
+- keymap 存命令 symbol；命令表存 `(symbol doc function)`，优先调用闭包，缺函数时才
+  回退到 `(eval symbol)`。
 - 命令 symbol 间接让重定义立即生效，无需重绑 keymap。
-- `define-command`、`define-derived-mode`、`define-minor-mode`、`add-hook`、`advice-add`
-  都由 Scheme 实现。
+- 现有 Scheme 实现包含 `define-command`、`define-derived-mode`、`define-minor-mode`、
+  `add-hook`；`advice-add`、`define-package`、`unload-feature` 尚未实现。
 
 ### 6.3 Buffer-local
 
@@ -394,33 +393,40 @@ crossterm 在 raw 模式下对字节的改写：
 ```
 
 - 显式 API，不做符号间接；Steel 词法作用域下这是最稳的。
-- `setq-local` 展开成 `(set-local! 'name value)`，在 `with-buffer-locals` 阴影里也能写回。
-- buffer-local 表是 Scheme hash table，key 是 buffer handle；kill buffer 时清掉。
-- command loop 在 dispatch 前设置 `current-buffer`，`with-current-buffer` 负责动态切换。
+- `setq-local` 展开成 `(set-buffer-local! 'name value)`，在 `with-buffer-locals`
+  阴影里也能写回。
+- buffer-local 表是 Scheme alist，key 是 buffer handle；kill buffer 时清掉。
+- command loop 在 dispatch 前设置 `current-buffer`；切换 buffer 用显式的
+  `set-buffer`，没有 `with-current-buffer`。
 
 ### 6.4 热重载
 
 - keymap 存 symbol；`define-command` 重定义后 M-x/键位即时生效。
 - hook 建议存 symbol；lambda 需要手动 remove/add。
 - `load-file` 用 Steel `load`，重新执行；实测同一文件改完再 load，定义会更新。
-- `define-package` 记录 hook/keymap/advice 注册，支持 `unload-feature` 清理。
+- `define-package` / `unload-feature` 尚未实现，热重载目前只覆盖命令和 keymap。
 - `eval-last-sexp` 用 `read` + `open-input-string`；错误显示 `at *scratch*`。
 
 ## 7. Crate 布局
 
 ```
 crates/
-  zako-core/     buffer.rs window.rs frame.rs undo.rs marker.rs overlay.rs grapheme.rs
-  zako-lisp/     runtime.rs native/mod.rs native/buffer.rs ...
-  zako-render/   display.rs face.rs layout.rs
+  zako-core/     buffer.rs editor.rs window.rs frame.rs undo.rs marker.rs overlay.rs
+                 grapheme.rs encoding.rs face.rs highlight.rs diagnostics.rs key.rs
+  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs
+  zako-lisp/     runtime.rs engine.rs owner.rs lang.rs lsp.rs native.rs native/*.rs
+  zako-lsp/      client.rs jsonrpc.rs
+  zako-render/   display.rs layout.rs
   zako-tui/      lib.rs terminal.rs input.rs paint.rs
-  zako-platform/ fs.rs process.rs clipboard.rs timer.rs
-  zako/          main.rs cli.rs
+  zako-platform/ paths.rs clipboard.rs
+  zako/          main.rs
+  zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
+xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm buffer.scm
                  window.scm minibuffer.scm modes.scm hooks.scm faces.scm
-                 messages.scm files.scm undo.scm search.scm help.scm
-  modes/         prog-mode.scm scm.scm text-mode.scm
+                 messages.scm files.scm undo.scm lsp.scm scm.scm events.scm
+                 util.scm vars.scm
 ```
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
@@ -451,7 +457,7 @@ lisp/
 
 - split window、minibuffer、mode-line、major/minor mode、buffer-local、hooks。
 - 基础 `scm-mode`：缩进/对齐、electric pair、注释、sexp/defun 导航、求值。
-- 验收：能编辑自己的 `init.scm` 并 dogfood；高亮留到 tree-sitter 轮。
+- 验收：能编辑自己的 `init.scm` 并 dogfood；高亮不要求，M6 已补 tree-sitter。
 
 ### M4：搜索与编辑体验（约 1 周）
 

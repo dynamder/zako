@@ -4,7 +4,7 @@
 “Rust 内核 + Scheme 用户态 + 可就地 eval / 热重载 / C-g 打断”这套设计。
 最终设计见 [`design.md`](design.md)。
 
-代码：`src/bin/steel_spike.rs`
+代码：`crates/zako-spike/src/bin/steel_spike.rs`
 
 ## 环境
 
@@ -122,8 +122,9 @@ Scheme 核心（command-loop、keymap、minibuffer、modes），冷启动会超�
 
 ## 尚未验证
 
+> 其中「zako core 全部加载后的启动时间」和「`load` 与 `provide`/`require` 的模块缓存」
+> 后续已在 [`language.md`](language.md) 4.4 / 4.6 验证。
+
 - `Engine::new_base()` + 自定义 prelude 的启动成本和可用性。
-- zako core Scheme 全部加载后的启动时间。
-- `load` 与 `provide`/`require` 的模块缓存行为（本次只测了重复 `load`）。
 - 长原生函数中 `ThreadStateController` 的实际行为（预期要自己检查 flag）。
-- TUI 宽字符、IME、终端恢复（第二个 spike）。
+- TUI 宽字符、IME、终端恢复（第二个 spike，见 [`tui-spike.md`](tui-spike.md)）。

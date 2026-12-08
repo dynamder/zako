@@ -1,6 +1,7 @@
 # scm-mode 设计与实现（2026-12-08）
 
-范围：只迭代 `lisp/` 下的 Scheme 用户态，不在本轮加入语法高亮。Rust 侧只新增
+范围：只迭代 `lisp/` 下的 Scheme 用户态，本轮不包含语法高亮（高亮在 M6 由
+`zako-lang` + `faces.scm` 提供，见 [`language.md`](language.md) 6）。Rust 侧只新增
 通用语法原语，编辑策略、缩进规则和 keymap 全部在 Scheme。行为取舍遵循
 [`design.md`](design.md) 0.1：借 Emacs 概念，不照搬其语义。
 
@@ -22,8 +23,9 @@ binding，**旧单元里已经编译好的调用点不会更新**：
 
 因此设计分三层：
 
-- **命令级**：keymap 和命令表都存 symbol，调用时 `(eval symbol)` 解析。`C-x C-e` /
-  `load-file` 重定义命令后，M-x 和键位立即生效。
+- **命令级**：keymap 存 symbol；命令表存 `(symbol doc function)`，优先调用闭包，
+  缺函数时才回退到 `(eval symbol)`。`C-x C-e` / `load-file` 重定义命令后，M-x 和
+  键位立即生效。
 - **编辑模式级**：`scm.scm` 作为新文件加载时，内部函数互相引用的是同一代定义，
   所以新增/修改 mode 命令是自洽的。
 - **核心 helper/macro 级**：已经在运行的旧代码不会更新，必须重启进程。真正的
@@ -32,12 +34,12 @@ binding，**旧单元里已经编译好的调用点不会更新**：
 ## 2. 分层与文件
 
 ```
-zako-core/src/syntax.rs   通用 sexp 扫描器（字符串/注释/括号/向量/quote）
-zako-lisp/native/syntax.rs  %parse-partial-sexp / %scan-sexps / %matching-paren
-                            %defun-bounds / %check-parens
-lisp/core/keymap.scm       global + buffer-local keymap
-lisp/core/modes.scm        major/minor mode、electric-pair/indent
-lisp/core/scm.scm          缩进、sexp 导航、注释、求值命令、scm-mode-map
+crates/zako-core/src/syntax.rs          通用 sexp 扫描器（字符串/注释/括号/向量/quote）
+crates/zako-lisp/src/native/syntax.rs   %parse-partial-sexp / %scan-sexps / %matching-paren
+                                        %defun-bounds / %check-parens
+lisp/core/keymap.scm                    global + buffer-local keymap
+lisp/core/modes.scm                     major/minor mode、electric-pair/indent
+lisp/core/scm.scm                       缩进、sexp 导航、注释、求值命令、scm-mode-map
 ```
 
 `scm-mode` 是模式函数名，文件是 `lisp/core/scm.scm`；`scheme-mode` 和裸 `scm`
@@ -130,9 +132,10 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 | `C-c C-e` | `eval-defun` | scm-mode 别名 |
 | `C-c C-r` | `eval-region` | 逐 form 求值 |
 | `C-c C-b` | `eval-buffer` | 逐 form 求值 |
-| `C-c C-l` | `load-current-file` | 加载当前文件，默认路径预填 |
+| `C-c C-l` | `load-current-file` | 直接加载当前 buffer 关联的文件；`M-x load-file` 才提示路径 |
 
-命令表存 `(symbol doc)`，`run-command` 用 `(eval symbol)` 取函数。因此：
+命令表存 `(symbol doc function)`，`run-command` 通过 `command-lookup` 取函数，
+闭包缺失时才 `(eval symbol)`。因此：
 
 - `(define-command foo ...)` 重新求值后，M-x 和键位调用新函数；
 - `load-file` 重新注册的命令也立即生效；
@@ -145,9 +148,9 @@ Steel 自己给出。
 ## 6. 测试
 
 ```powershell
-cargo test --workspace --offline
-target\debug\zako.exe --batch lisp\tests\scm-test.scm
-target\debug\zako.exe --keys lisp\tests\keys\scm-indent.zkeys --dump-buffer lisp\tests\scm\indent-input.scm
+cargo xtask test --offline
+cargo xtask run -- --batch lisp\tests\scm-test.scm
+cargo xtask run -- --keys lisp\tests\keys\scm-indent.zkeys --dump-buffer lisp\tests\scm\indent-input.scm
 ```
 
 `scm-test.scm` 覆盖：local keymap、缩进（define/let/if/cond/闭括号）、electric
@@ -156,8 +159,7 @@ pair、注释、sexp 导航、eval-defun、eval-last-sexp、check-parens、auto-
 
 ## 7. 未做 / 下一轮
 
-- 语法高亮和 overlay→face 通路（tree-sitter 单独一轮）。
-- imenu、find-definition、occur（`indent-region` 已做）。
+- imenu、occur（`indent-region` 已做）。
 - `restart-zako` / session 恢复；这是改核心 helper 后真正生效的推荐路径。
 - 测试运行器（`*compilation*` + next-error）。
 - 更完整的 electric-pair 规则（引号、注释、前缀参数）。

@@ -1,7 +1,7 @@
 # TUI Spike（2026-12-08）
 
 目标：只测编辑器真正依赖的终端行为，不重复验证 ratatui 的布局/控件。
-代码：`src/bin/tui_spike.rs`。最终设计见 [`design.md`](design.md)。
+代码：`crates/zako-spike/src/bin/tui_spike.rs`。最终设计见 [`design.md`](design.md)。
 
 ## 运行
 
@@ -187,7 +187,8 @@ C-Space  -> C-@      （终端可能送 NUL/空格，按终端实测调整）
 ## TUI v1 的结论（基于本轮实测）
 
 1. **不要依赖 kitty**。Windows 上 crossterm 直接不支持；Alacritty 默认也不区分。
-   keymap lookup 先做 canonical alias，`Tab`/`Enter`/`Esc` 与 `C-i`/`C-m`/`C-[` 视为同一键。
+   keymap lookup 当时先做 canonical alias，`Tab`/`Enter`/`Esc` 与 `C-i`/`C-m`/`C-[`
+   视为同一键；该别名已在 M6 取消，见文末注记。
 2. **IME 是终端职责**。TUI 不能控制 preedit；WT 目前最稳。WezTerm 的 preedit 由 WezTerm
    自己渲染，app 只拿 commit；截图已确认 commit 到达（`Char('我') Press`，`TYPE` 行显示
    `我`），所以 WezTerm 的 TUI 中文输入可用，只是 preedit 不内联。GUI 才能完全控制 preedit。
@@ -221,7 +222,7 @@ C-Space  -> C-@      （终端可能送 NUL/空格，按终端实测调整）
 | WezTerm preedit | 终端自己渲染，不内联；TUI 只拿 commit |
 | CJK / combining / fullwidth 对齐 | 通过：headless 宽度表 + WezTerm 截图 |
 | ZWJ family | WezTerm 实际约 8 列，`unicode-width` 报 2；v1 接受视觉偏差 |
-| Alacritty 歧义键 | 无法区分；TUI 用 canonical alias |
+| Alacritty 歧义键 | 无法区分；当时用 canonical alias，M6 已取消 |
 | kitty（Windows） | 不支持；F2 只显示 note，不退出 |
 | truecolor | WezTerm 正常；其余终端按实际渲染 |
 | paste / mouse / focus / resize | spike 事件已接通；逐终端细项未全部记录 |
