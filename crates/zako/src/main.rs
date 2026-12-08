@@ -10,7 +10,7 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
-use zako_lisp::{HeadlessOptions, InterruptFn, OwnerOptions, run_headless};
+use zako_lisp::{HeadlessOptions, InterruptFn, OwnerOptions, SnapshotMode, Source, run_headless};
 use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -40,83 +40,79 @@ fn run(args: &[String]) -> Result<(), String> {
         Invocation::Run(options) => options,
     };
 
-    let core_dir = options.core_dir.or_else(zako_platform::core_dir);
     zako_platform::init_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
-    match options.input {
-        Input::Batch { script } => {
-            let outcome = run_headless(HeadlessOptions {
-                core_dir,
-                script: Some(script),
-                steps: Vec::new(),
-                steps_source: String::new(),
-                open_file: None,
-                snapshot_dir: None,
-                bless: false,
-                init_file: options.init.clone(),
-                load_init: options.init.is_some(),
-            })?;
-            if options.dump_buffer {
-                println!("{}", outcome.buffer_text);
-            }
-            print_frame(&outcome.frame, &options.dump_frame);
-            Ok(())
-        }
-        Input::Keys { script, file } => {
-            let text = std::fs::read_to_string(&script)
-                .map_err(|error| format!("{}: {error}", script.display()))?;
-            let steps = zako_lisp::session::parse(&text)
-                .map_err(|error| format!("{}: {error}", script.display()))?;
-            let snapshot_dir = options.snapshots.clone().unwrap_or_else(|| {
-                script
-                    .parent()
-                    .map(|parent| parent.join("snapshots"))
-                    .unwrap_or_else(|| PathBuf::from("snapshots"))
-            });
-            let outcome = run_headless(HeadlessOptions {
-                core_dir,
-                script: None,
-                steps,
-                steps_source: script.display().to_string(),
-                open_file: file,
-                snapshot_dir: Some(snapshot_dir),
-                bless: options.bless,
-                init_file: options.init.clone(),
-                load_init: options.init.is_some(),
-            })?;
-            print_frame(&outcome.frame, &options.dump_frame);
-            if options.dump_buffer {
-                println!("{}", outcome.buffer_text);
-            }
-            if options.dump_frame == FrameDump::None && !options.dump_buffer {
-                println!(
-                    "ok ({} bytes in {})",
-                    outcome.buffer_text.len(),
-                    outcome.buffer_name
-                );
-            }
-            Ok(())
-        }
-        Input::Tui {
-            file,
-            panic_after_start,
-        } => {
-            if !zako_tui::terminal::stdout_is_tty() {
-                return Err("not a terminal; use --batch or --keys".to_string());
-            }
-            run_interactive(file, core_dir, panic_after_start)
-        }
+    match options.mode {
+        Mode::Tui(tui) => run_interactive(tui, options.core_dir),
+        Mode::Batch(batch) => run_batch(options.core_dir, batch),
+        Mode::Keys(keys) => run_keys(options.core_dir, keys),
     }
 }
 
-fn run_interactive(
-    file: Option<PathBuf>,
-    core_dir: Option<PathBuf>,
-    panic_after_start: bool,
-) -> Result<(), String> {
+fn run_batch(core_dir: Option<PathBuf>, options: BatchOptions) -> Result<(), String> {
+    let outcome = run_headless(HeadlessOptions {
+        core_dir,
+        init: options.init,
+        source: Source::Script(options.script),
+        open_file: None,
+        snapshots: SnapshotMode::Off,
+    })?;
+    print_outcome(&outcome, &options.output);
+    Ok(())
+}
+
+fn run_keys(core_dir: Option<PathBuf>, options: KeysOptions) -> Result<(), String> {
+    let text = std::fs::read_to_string(&options.script)
+        .map_err(|error| format!("{}: {error}", options.script.display()))?;
+    let steps = zako_lisp::session::parse(&text)
+        .map_err(|error| format!("{}: {error}", options.script.display()))?;
+    let snapshot_dir = options.snapshots.unwrap_or_else(|| {
+        options
+            .script
+            .parent()
+            .map(|parent| parent.join("snapshots"))
+            .unwrap_or_else(|| PathBuf::from("snapshots"))
+    });
+    let snapshots = if options.bless {
+        SnapshotMode::Bless(snapshot_dir)
+    } else {
+        SnapshotMode::Compare(snapshot_dir)
+    };
+    let outcome = run_headless(HeadlessOptions {
+        core_dir,
+        init: options.init,
+        source: Source::Steps {
+            steps,
+            source: options.script.display().to_string(),
+        },
+        open_file: options.file,
+        snapshots,
+    })?;
+    print_outcome(&outcome, &options.output);
+    if options.output.frame == FrameDump::None && !options.output.buffer {
+        println!(
+            "ok ({} bytes in {})",
+            outcome.buffer_text.len(),
+            outcome.buffer_name
+        );
+    }
+    Ok(())
+}
+
+fn print_outcome(outcome: &zako_lisp::HeadlessOutcome, output: &HeadlessOutput) {
+    print_frame(&outcome.frame, &output.frame);
+    if output.buffer {
+        println!("{}", outcome.buffer_text);
+    }
+}
+
+fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    if !zako_tui::terminal::stdout_is_tty() {
+        return Err("not a terminal; use --batch or --keys".to_string());
+    }
     let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
     let editor = Arc::new(Mutex::new(Editor::new((width, height))));
-    if let Some(path) = file {
+    if let Some(path) = options.file {
         editor
             .lock()
             .open_file(&path)
@@ -159,7 +155,7 @@ fn run_interactive(
         }
     };
 
-    let startup = if panic_after_start {
+    let startup = if options.panic_after_start {
         zako_tui::Startup::PanicAfterFirstFrame
     } else {
         zako_tui::Startup::Normal
@@ -194,36 +190,52 @@ enum Invocation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct Options {
+    core_dir: Option<PathBuf>,
+    mode: Mode,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Tui(TuiOptions),
+    Batch(BatchOptions),
+    Keys(KeysOptions),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TuiOptions {
+    file: Option<PathBuf>,
+    panic_after_start: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct BatchOptions {
+    script: PathBuf,
+    init: Option<PathBuf>,
+    output: HeadlessOutput,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct KeysOptions {
+    script: PathBuf,
+    file: Option<PathBuf>,
+    init: Option<PathBuf>,
+    snapshots: Option<PathBuf>,
+    bless: bool,
+    output: HeadlessOutput,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct HeadlessOutput {
+    frame: FrameDump,
+    buffer: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum FrameDump {
     None,
     Text,
     Ansi,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Options {
-    input: Input,
-    dump_frame: FrameDump,
-    dump_buffer: bool,
-    bless: bool,
-    snapshots: Option<PathBuf>,
-    init: Option<PathBuf>,
-    core_dir: Option<PathBuf>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Input {
-    Tui {
-        file: Option<PathBuf>,
-        panic_after_start: bool,
-    },
-    Batch {
-        script: PathBuf,
-    },
-    Keys {
-        script: PathBuf,
-        file: Option<PathBuf>,
-    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -235,6 +247,8 @@ enum CliError {
     PanicNeedsTui,
     SessionOnlyOption(&'static str),
     InitNeedsHeadless,
+    DumpNeedsHeadless,
+    MultipleFiles,
 }
 
 impl fmt::Display for CliError {
@@ -251,6 +265,10 @@ impl fmt::Display for CliError {
                 write!(f, "{option} only applies to --keys session scripts")
             }
             Self::InitNeedsHeadless => write!(f, "--init only applies to headless modes"),
+            Self::DumpNeedsHeadless => {
+                write!(f, "--dump-frame/--dump-buffer only apply to headless modes")
+            }
+            Self::MultipleFiles => write!(f, "only one file can be opened at a time"),
         }
     }
 }
@@ -284,8 +302,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             "--core" => core_dir = Some(path_value(args, &mut index, "--core")?),
             "--snapshots" => snapshots = Some(path_value(args, &mut index, "--snapshots")?),
             "--init" => init = Some(path_value(args, &mut index, "--init")?),
-            "--dump-frame" => dump_frame = FrameDump::Text,
-            "--dump-frame=text" => dump_frame = FrameDump::Text,
+            "--dump-frame" | "--dump-frame=text" => dump_frame = FrameDump::Text,
             "--dump-frame=ansi" => dump_frame = FrameDump::Ansi,
             "--dump-buffer" => dump_buffer = true,
             "--bless" => bless = true,
@@ -293,12 +310,21 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             other if other.starts_with('-') => {
                 return Err(CliError::UnknownOption(other.to_string()));
             }
-            other => file = Some(PathBuf::from(other)),
+            other => {
+                if file.is_some() {
+                    return Err(CliError::MultipleFiles);
+                }
+                file = Some(PathBuf::from(other));
+            }
         }
         index += 1;
     }
 
-    let input = match (batch, keys) {
+    let output = HeadlessOutput {
+        frame: dump_frame,
+        buffer: dump_buffer,
+    };
+    let mode = match (batch, keys) {
         (Some(_), Some(_)) => return Err(CliError::ConflictingModes),
         (Some(script), None) => {
             if file.is_some() {
@@ -313,13 +339,24 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             if snapshots.is_some() {
                 return Err(CliError::SessionOnlyOption("--snapshots"));
             }
-            Input::Batch { script }
+            Mode::Batch(BatchOptions {
+                script,
+                init,
+                output,
+            })
         }
         (None, Some(script)) => {
             if panic_after_start {
                 return Err(CliError::PanicNeedsTui);
             }
-            Input::Keys { script, file }
+            Mode::Keys(KeysOptions {
+                script,
+                file,
+                init,
+                snapshots,
+                bless,
+                output,
+            })
         }
         (None, None) => {
             if bless {
@@ -331,22 +368,17 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             if init.is_some() {
                 return Err(CliError::InitNeedsHeadless);
             }
-            Input::Tui {
+            if output.frame != FrameDump::None || output.buffer {
+                return Err(CliError::DumpNeedsHeadless);
+            }
+            Mode::Tui(TuiOptions {
                 file,
                 panic_after_start,
-            }
+            })
         }
     };
 
-    Ok(Invocation::Run(Options {
-        input,
-        dump_frame,
-        dump_buffer,
-        bless,
-        snapshots,
-        init,
-        core_dir,
-    }))
+    Ok(Invocation::Run(Options { core_dir, mode }))
 }
 
 fn path_value(
@@ -381,8 +413,8 @@ fn print_help() {
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
-    println!("  --dump-frame[=text|ansi]  print the final frame (plain or colored)");
-    println!("  --dump-buffer   print the final buffer contents");
+    println!("  --dump-frame[=text|ansi]  headless: print the final frame (plain/colored)");
+    println!("  --dump-buffer   headless: print the final buffer contents");
     println!("  --bless         session: write missing snapshots instead of comparing");
     println!("  --snapshots DIR session: where snapshot baselines live");
     println!("  --init FILE     headless: load a user init file before the session");
@@ -392,7 +424,7 @@ fn print_help() {
     println!("session: text:/paste:/eval:/sleep:/resize:/mouse:, with expect-* checks");
     println!("         and snapshot: baselines (docs/testing.md)");
     println!();
-    println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-g quit");
+    println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, F10/C-q force quit");
 }
 
 #[cfg(test)]
@@ -401,6 +433,13 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Invocation, CliError> {
         parse_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    fn mode(args: &[&str]) -> Mode {
+        let Invocation::Run(options) = parse(args).expect("parse") else {
+            panic!("expected run");
+        };
+        options.mode
     }
 
     #[test]
@@ -414,31 +453,23 @@ mod tests {
         assert_eq!(
             parse(&["notes.scm"]).unwrap(),
             Invocation::Run(Options {
-                input: Input::Tui {
+                core_dir: None,
+                mode: Mode::Tui(TuiOptions {
                     file: Some(PathBuf::from("notes.scm")),
                     panic_after_start: false,
-                },
-                dump_frame: FrameDump::None,
-                dump_buffer: false,
-                bless: false,
-                snapshots: None,
-                init: None,
-                core_dir: None,
+                }),
             })
         );
     }
 
     #[test]
     fn panic_flag_stays_with_the_tui() {
-        let Invocation::Run(options) = parse(&["--panic", "notes.scm"]).unwrap() else {
-            panic!("expected run");
-        };
         assert_eq!(
-            options.input,
-            Input::Tui {
+            mode(&["--panic", "notes.scm"]),
+            Mode::Tui(TuiOptions {
                 file: Some(PathBuf::from("notes.scm")),
                 panic_after_start: true,
-            }
+            })
         );
         assert_eq!(
             parse(&["--panic", "--batch", "t.scm"]),
@@ -479,8 +510,9 @@ mod tests {
 
     #[test]
     fn core_override_is_carried_without_touching_the_environment() {
-        let invocation = parse(&["--core", "lisp/core", "--keys", "keys.zkeys"]).unwrap();
-        let Invocation::Run(options) = invocation else {
+        let Invocation::Run(options) =
+            parse(&["--core", "lisp/core", "--keys", "keys.zkeys"]).unwrap()
+        else {
             panic!("expected run");
         };
         assert_eq!(options.core_dir, Some(PathBuf::from("lisp/core")));
@@ -488,21 +520,20 @@ mod tests {
 
     #[test]
     fn dump_flags_are_independent() {
-        let invocation = parse(&["--batch", "t.scm", "--dump-frame", "--dump-buffer"]).unwrap();
-        let Invocation::Run(options) = invocation else {
-            panic!("expected run");
+        let Mode::Batch(batch) = mode(&["--batch", "t.scm", "--dump-frame", "--dump-buffer"])
+        else {
+            panic!("expected batch");
         };
-        assert_eq!(options.dump_frame, FrameDump::Text);
-        assert!(options.dump_buffer);
+        assert_eq!(batch.output.frame, FrameDump::Text);
+        assert!(batch.output.buffer);
     }
 
     #[test]
     fn ansi_frame_dump_is_parsed() {
-        let invocation = parse(&["--keys", "k.zkeys", "--dump-frame=ansi"]).unwrap();
-        let Invocation::Run(options) = invocation else {
-            panic!("expected run");
+        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--dump-frame=ansi"]) else {
+            panic!("expected keys");
         };
-        assert_eq!(options.dump_frame, FrameDump::Ansi);
+        assert_eq!(keys.output.frame, FrameDump::Ansi);
     }
 
     #[test]
@@ -522,27 +553,36 @@ mod tests {
     }
 
     #[test]
+    fn dump_flags_are_headless_only() {
+        assert_eq!(parse(&["--dump-frame"]), Err(CliError::DumpNeedsHeadless));
+        assert_eq!(parse(&["--dump-buffer"]), Err(CliError::DumpNeedsHeadless));
+    }
+
+    #[test]
     fn init_is_headless_only() {
         assert_eq!(
             parse(&["--init", "init.scm"]),
             Err(CliError::InitNeedsHeadless)
         );
-        let invocation = parse(&["--keys", "k.zkeys", "--init", "init.scm"]).unwrap();
-        let Invocation::Run(options) = invocation else {
-            panic!("expected run");
+        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--init", "init.scm"]) else {
+            panic!("expected keys");
         };
-        assert_eq!(options.init, Some(PathBuf::from("init.scm")));
+        assert_eq!(keys.init, Some(PathBuf::from("init.scm")));
     }
 
     #[test]
     fn keys_accepts_bless_and_snapshot_dir() {
-        let invocation =
-            parse(&["--keys", "k.zkeys", "--bless", "--snapshots", "baselines"]).unwrap();
-        let Invocation::Run(options) = invocation else {
-            panic!("expected run");
+        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--bless", "--snapshots", "baselines"])
+        else {
+            panic!("expected keys");
         };
-        assert!(options.bless);
-        assert_eq!(options.snapshots, Some(PathBuf::from("baselines")));
+        assert!(keys.bless);
+        assert_eq!(keys.snapshots, Some(PathBuf::from("baselines")));
+    }
+
+    #[test]
+    fn only_one_file_is_accepted() {
+        assert_eq!(parse(&["a.scm", "b.scm"]), Err(CliError::MultipleFiles));
     }
 
     #[test]

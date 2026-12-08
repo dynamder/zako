@@ -9,6 +9,7 @@ pub mod runtime;
 pub mod session;
 
 pub use owner::{
-    HeadlessOptions, HeadlessOutcome, InterruptFn, OwnerChannels, OwnerOptions, run_headless, spawn,
+    HeadlessOptions, HeadlessOutcome, InterruptFn, OwnerChannels, OwnerOptions, SnapshotMode,
+    Source, run_headless, spawn,
 };
 pub use runtime::Runtime;

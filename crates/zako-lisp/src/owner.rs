@@ -22,20 +22,31 @@ pub struct OwnerOptions {
     pub load_init: bool,
 }
 
+/// Where a headless run takes its input from.
+pub enum Source {
+    /// Load a Scheme file once, as `--batch` does.
+    Script(PathBuf),
+    /// Replay `.zkeys` steps through the command loop.
+    Steps {
+        steps: Vec<crate::session::Step>,
+        /// Name used in check failures, e.g. `lisp/tests/sessions/typing.zkeys`.
+        source: String,
+    },
+}
+
+/// How `--keys` runs handle `snapshot:` baselines.
+pub enum SnapshotMode {
+    Off,
+    Compare(PathBuf),
+    Bless(PathBuf),
+}
+
 pub struct HeadlessOptions {
     pub core_dir: Option<PathBuf>,
-    pub init_file: Option<PathBuf>,
-    pub load_init: bool,
-    pub script: Option<PathBuf>,
-    pub steps: Vec<crate::session::Step>,
-    /// Name used in check failures, e.g. `lisp/tests/sessions/typing.zkeys`.
-    pub steps_source: String,
+    pub init: Option<PathBuf>,
+    pub source: Source,
     pub open_file: Option<PathBuf>,
-    /// Where `snapshot:` baselines live. Defaults to `snapshots` next to the
-    /// script's directory.
-    pub snapshot_dir: Option<PathBuf>,
-    /// Rewrite snapshot baselines instead of comparing them.
-    pub bless: bool,
+    pub snapshots: SnapshotMode,
 }
 
 /// Ensure the UI leaves the alternate screen even if the owner panics.
@@ -158,10 +169,17 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
 }
 
 pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
+    let HeadlessOptions {
+        core_dir,
+        init,
+        source,
+        open_file,
+        snapshots,
+    } = options;
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
-    if let Some(path) = options.open_file.as_ref() {
+    if let Some(path) = open_file.as_ref() {
         editor
             .lock()
             .open_file(path)
@@ -177,21 +195,19 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     let runtime = Runtime::new(editor.clone(), rx, render.clone(), waiting, quit.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
-    let snapshot_dir = options.snapshot_dir.clone().unwrap_or_else(|| {
-        PathBuf::from(&options.steps_source)
-            .parent()
-            .map(|parent| parent.join("snapshots"))
-            .unwrap_or_else(|| PathBuf::from("snapshots"))
-    });
-    let session = crate::session::Session::new(
-        options.steps_source.clone(),
-        options.steps,
-        snapshot_dir,
-        options.bless,
-    );
-    runtime.attach_session(session);
 
-    engine::load_core(&mut engine, options.core_dir.as_deref())?;
+    if let Source::Steps { steps, source } = &source {
+        let (snapshot_dir, bless) = match &snapshots {
+            SnapshotMode::Off => (PathBuf::from("snapshots"), false),
+            SnapshotMode::Compare(dir) => (dir.clone(), false),
+            SnapshotMode::Bless(dir) => (dir.clone(), true),
+        };
+        let session =
+            crate::session::Session::new(source.clone(), steps.clone(), snapshot_dir, bless);
+        runtime.attach_session(session);
+    }
+
+    engine::load_core(&mut engine, core_dir.as_deref())?;
     runtime.set_globals(
         engine
             .globals()
@@ -199,19 +215,20 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
             .map(|name| name.resolve().to_string())
             .collect(),
     );
-    if options.load_init {
-        if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
-            if let Err(error) = engine::load_file(&mut engine, &path) {
-                runtime.set_echo(Some(format!("init error: {error}")), true);
-                eprintln!("zako: init error in {}:\n{error}", path.display());
-            }
-        }
+    if let Some(path) = init.filter(|path| path.exists())
+        && let Err(error) = engine::load_file(&mut engine, &path)
+    {
+        runtime.set_echo(Some(format!("init error: {error}")), true);
+        eprintln!(
+            "zako: init error in {}:
+{error}",
+            path.display()
+        );
     }
 
-    if let Some(script) = options.script.as_ref() {
-        engine::load_file(&mut engine, script)?;
-    } else {
-        loop {
+    match source {
+        Source::Script(script) => engine::load_file(&mut engine, &script)?,
+        Source::Steps { .. } => loop {
             if runtime.is_quit() {
                 break;
             }
@@ -229,7 +246,7 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
                     return Err(message);
                 }
             }
-        }
+        },
     }
 
     runtime.finish_session();
