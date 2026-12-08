@@ -1,5 +1,6 @@
 //! zako entry point: terminal UI by default, headless batch modes for tests.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -26,105 +27,76 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let mut batch: Option<PathBuf> = None;
-    let mut keys: Option<PathBuf> = None;
-    let mut dump_frame = false;
-    let mut dump_buffer = false;
-    let mut file: Option<PathBuf> = None;
-
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--help" | "-h" => {
-                print_help();
-                return Ok(());
-            }
-            "--version" => {
-                println!("zako {VERSION}");
-                return Ok(());
-            }
-            "--batch" => {
-                index += 1;
-                batch = Some(PathBuf::from(
-                    args.get(index).ok_or("--batch needs a file")?,
-                ));
-            }
-            "--keys" => {
-                index += 1;
-                keys = Some(PathBuf::from(args.get(index).ok_or("--keys needs a file")?));
-            }
-            "--dump-frame" => dump_frame = true,
-            "--dump-buffer" => dump_buffer = true,
-            "--core" => {
-                index += 1;
-                let dir = args.get(index).ok_or("--core needs a directory")?;
-                // SAFETY: single-threaded arg parsing before any engine exists.
-                unsafe { std::env::set_var("ZAKO_CORE_DIR", dir) };
-            }
-            other if other.starts_with('-') => {
-                return Err(format!("unknown option: {other}"));
-            }
-            other => file = Some(PathBuf::from(other)),
+    let invocation = parse_args(args).map_err(|error| error.to_string())?;
+    let options = match invocation {
+        Invocation::Help => {
+            print_help();
+            return Ok(());
         }
-        index += 1;
+        Invocation::Version => {
+            println!("zako {VERSION}");
+            return Ok(());
+        }
+        Invocation::Run(options) => options,
+    };
+
+    let core_dir = options.core_dir.or_else(zako_platform::core_dir);
+
+    match options.input {
+        Input::Batch { script } => {
+            let outcome = run_headless(HeadlessOptions {
+                core_dir,
+                init_file: None,
+                load_init: false,
+                script: Some(script),
+                keys: Vec::new(),
+                open_file: None,
+            })?;
+            if options.dump_buffer {
+                println!("{}", outcome.buffer_text);
+            }
+            if options.dump_frame {
+                print_frame(&outcome.frame);
+            }
+            Ok(())
+        }
+        Input::Keys { script, file } => {
+            let text = std::fs::read_to_string(&script)
+                .map_err(|error| format!("{}: {error}", script.display()))?;
+            let events = zako_lisp::engine::parse_key_script(&text);
+            let outcome = run_headless(HeadlessOptions {
+                core_dir,
+                init_file: None,
+                load_init: false,
+                script: None,
+                keys: events,
+                open_file: file,
+            })?;
+            if options.dump_frame {
+                print_frame(&outcome.frame);
+            }
+            if options.dump_buffer {
+                println!("{}", outcome.buffer_text);
+            }
+            if !options.dump_frame && !options.dump_buffer {
+                println!(
+                    "ok ({} bytes in {})",
+                    outcome.buffer_text.len(),
+                    outcome.buffer_name
+                );
+            }
+            Ok(())
+        }
+        Input::Tui { file } => {
+            if !zako_tui::terminal::stdout_is_tty() {
+                return Err("not a terminal; use --batch or --keys".to_string());
+            }
+            run_interactive(file, core_dir)
+        }
     }
-
-    let core_dir = zako_platform::core_dir();
-
-    if let Some(script) = batch {
-        let outcome = run_headless(HeadlessOptions {
-            core_dir,
-            init_file: None,
-            load_init: false,
-            script: Some(script),
-            keys: Vec::new(),
-            open_file: None,
-        })?;
-        if dump_buffer {
-            println!("{}", outcome.buffer_text);
-        }
-        if dump_frame {
-            print_frame(&outcome.frame);
-        }
-        return Ok(());
-    }
-
-    if let Some(key_file) = keys {
-        let text = std::fs::read_to_string(&key_file)
-            .map_err(|error| format!("{}: {error}", key_file.display()))?;
-        let events = zako_lisp::engine::parse_key_script(&text);
-        let outcome = run_headless(HeadlessOptions {
-            core_dir,
-            init_file: None,
-            load_init: false,
-            script: None,
-            keys: events,
-            open_file: file.clone(),
-        })?;
-        if dump_frame {
-            print_frame(&outcome.frame);
-        }
-        if dump_buffer {
-            println!("{}", outcome.buffer_text);
-        }
-        if !dump_frame && !dump_buffer {
-            println!(
-                "ok ({} bytes in {})",
-                outcome.buffer_text.len(),
-                outcome.buffer_name
-            );
-        }
-        return Ok(());
-    }
-
-    if !zako_tui::terminal::stdout_is_tty() {
-        return Err("not a terminal; use --batch or --keys".to_string());
-    }
-
-    run_interactive(file)
 }
 
-fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
+fn run_interactive(file: Option<PathBuf>, core_dir: Option<PathBuf>) -> Result<(), String> {
     let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
     let editor = Arc::new(Mutex::new(Editor::new((width, height))));
     if let Some(path) = file {
@@ -141,18 +113,20 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
     let (ready_tx, ready_rx): (_, Receiver<Result<InterruptFn, String>>) = bounded(1);
 
     let handle = zako_lisp::spawn(
-        input_rx,
-        input_tx.clone(),
-        render.clone(),
-        editor,
-        waiting.clone(),
-        quit.clone(),
+        zako_lisp::OwnerChannels {
+            input: input_rx,
+            input_tx: input_tx.clone(),
+            render: render.clone(),
+            editor,
+            waiting: waiting.clone(),
+            quit: quit.clone(),
+            ready: ready_tx,
+        },
         OwnerOptions {
-            core_dir: core_dir(),
+            core_dir,
             init_file: Some(zako_platform::init_file()),
             load_init: true,
         },
-        ready_tx,
     );
 
     let interrupt = match ready_rx.recv_timeout(Duration::from_secs(30)) {
@@ -178,7 +152,6 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
         interrupt.clone(),
     );
     if ui_result.is_err() {
-        // Make sure a still-running owner does not keep the process alive.
         quit.store(true, std::sync::atomic::Ordering::SeqCst);
         interrupt();
     }
@@ -190,8 +163,117 @@ fn run_interactive(file: Option<PathBuf>) -> Result<(), String> {
     owner_result
 }
 
-fn core_dir() -> Option<PathBuf> {
-    zako_platform::core_dir()
+#[derive(Debug, PartialEq, Eq)]
+enum Invocation {
+    Help,
+    Version,
+    Run(Options),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    input: Input,
+    dump_frame: bool,
+    dump_buffer: bool,
+    core_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Input {
+    Tui {
+        file: Option<PathBuf>,
+    },
+    Batch {
+        script: PathBuf,
+    },
+    Keys {
+        script: PathBuf,
+        file: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CliError {
+    MissingValue(&'static str),
+    UnknownOption(String),
+    ConflictingModes,
+    BatchTakesNoFile,
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingValue(option) => write!(f, "{option} needs a value"),
+            Self::UnknownOption(option) => write!(f, "unknown option: {option}"),
+            Self::ConflictingModes => write!(f, "--batch and --keys are mutually exclusive"),
+            Self::BatchTakesNoFile => {
+                write!(f, "--batch runs a script; pass the file to --keys instead")
+            }
+        }
+    }
+}
+
+fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return Ok(Invocation::Help);
+    }
+    if args.iter().any(|arg| arg == "--version") {
+        return Ok(Invocation::Version);
+    }
+
+    let mut batch = None;
+    let mut keys = None;
+    let mut file = None;
+    let mut core_dir = None;
+    let mut dump_frame = false;
+    let mut dump_buffer = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--help" | "-h" => return Ok(Invocation::Help),
+            "--version" => return Ok(Invocation::Version),
+            "--batch" => batch = Some(path_value(args, &mut index, "--batch")?),
+            "--keys" => keys = Some(path_value(args, &mut index, "--keys")?),
+            "--core" => core_dir = Some(path_value(args, &mut index, "--core")?),
+            "--dump-frame" => dump_frame = true,
+            "--dump-buffer" => dump_buffer = true,
+            other if other.starts_with('-') => {
+                return Err(CliError::UnknownOption(other.to_string()));
+            }
+            other => file = Some(PathBuf::from(other)),
+        }
+        index += 1;
+    }
+
+    let input = match (batch, keys) {
+        (Some(_), Some(_)) => return Err(CliError::ConflictingModes),
+        (Some(script), None) => {
+            if file.is_some() {
+                return Err(CliError::BatchTakesNoFile);
+            }
+            Input::Batch { script }
+        }
+        (None, Some(script)) => Input::Keys { script, file },
+        (None, None) => Input::Tui { file },
+    };
+
+    Ok(Invocation::Run(Options {
+        input,
+        dump_frame,
+        dump_buffer,
+        core_dir,
+    }))
+}
+
+fn path_value(
+    args: &[String],
+    index: &mut usize,
+    option: &'static str,
+) -> Result<PathBuf, CliError> {
+    *index += 1;
+    let value = args.get(*index).ok_or(CliError::MissingValue(option))?;
+    Ok(PathBuf::from(value))
 }
 
 fn print_frame(frame: &Option<Arc<zako_render::FrameDisplay>>) {
@@ -211,7 +293,86 @@ fn print_help() {
     println!("options:");
     println!("  --dump-frame    print the final frame as text");
     println!("  --dump-buffer   print the final buffer contents");
-    println!("  --core DIR      load Scheme core from DIR instead of the embedded copy");
+    println!("  --core DIR      load the Scheme core from DIR instead of searching");
     println!();
     println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-g quit");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Invocation, CliError> {
+        parse_args(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn help_and_version_win_before_mode_validation() {
+        assert_eq!(parse(&["--batch", "--help"]).unwrap(), Invocation::Help);
+        assert_eq!(parse(&["--version"]).unwrap(), Invocation::Version);
+    }
+
+    #[test]
+    fn tui_file_is_an_option() {
+        assert_eq!(
+            parse(&["notes.scm"]).unwrap(),
+            Invocation::Run(Options {
+                input: Input::Tui {
+                    file: Some(PathBuf::from("notes.scm")),
+                },
+                dump_frame: false,
+                dump_buffer: false,
+                core_dir: None,
+            })
+        );
+    }
+
+    #[test]
+    fn batch_mode_rejects_a_stray_file() {
+        assert_eq!(
+            parse(&["--batch", "test.scm", "notes.scm"]),
+            Err(CliError::BatchTakesNoFile)
+        );
+    }
+
+    #[test]
+    fn batch_and_keys_are_mutually_exclusive() {
+        assert_eq!(
+            parse(&["--batch", "a.scm", "--keys", "b.zkeys"]),
+            Err(CliError::ConflictingModes)
+        );
+    }
+
+    #[test]
+    fn missing_option_values_are_reported() {
+        assert_eq!(parse(&["--batch"]), Err(CliError::MissingValue("--batch")));
+        assert_eq!(parse(&["--core"]), Err(CliError::MissingValue("--core")));
+    }
+
+    #[test]
+    fn core_override_is_carried_without_touching_the_environment() {
+        let invocation = parse(&["--core", "lisp/core", "--keys", "keys.zkeys"]).unwrap();
+        let Invocation::Run(options) = invocation else {
+            panic!("expected run");
+        };
+        assert_eq!(options.core_dir, Some(PathBuf::from("lisp/core")));
+    }
+
+    #[test]
+    fn dump_flags_are_independent() {
+        let invocation = parse(&["--batch", "t.scm", "--dump-frame", "--dump-buffer"]).unwrap();
+        let Invocation::Run(options) = invocation else {
+            panic!("expected run");
+        };
+        assert!(options.dump_frame);
+        assert!(options.dump_buffer);
+    }
+
+    #[test]
+    fn unknown_options_are_rejected() {
+        assert_eq!(
+            parse(&["--frobnicate"]),
+            Err(CliError::UnknownOption("--frobnicate".to_string()))
+        );
+    }
 }

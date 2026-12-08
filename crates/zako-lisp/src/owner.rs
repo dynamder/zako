@@ -46,21 +46,25 @@ pub struct HeadlessOutcome {
     pub buffer_name: String,
 }
 
+pub struct OwnerChannels {
+    pub input: Receiver<InputEvent>,
+    pub input_tx: Sender<InputEvent>,
+    pub render: Arc<RenderSlot>,
+    pub editor: Arc<Mutex<Editor>>,
+    pub waiting: Arc<AtomicBool>,
+    pub quit: Arc<AtomicBool>,
+    pub ready: Sender<Result<InterruptFn, String>>,
+}
+
 pub fn spawn(
-    input: Receiver<InputEvent>,
-    input_tx: Sender<InputEvent>,
-    render: Arc<RenderSlot>,
-    editor: Arc<Mutex<Editor>>,
-    waiting: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
+    channels: OwnerChannels,
     options: OwnerOptions,
-    ready: Sender<Result<InterruptFn, String>>,
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::Builder::new()
         .name("zako-owner".to_string())
         .spawn(move || {
-            let result =
-                owner_main(input, input_tx, render, editor, waiting, quit, options, ready.clone());
+            let ready = channels.ready.clone();
+            let result = owner_main(channels, options);
             if let Err(message) = &result {
                 let _ = ready.send(Err(message.clone()));
             }
@@ -69,18 +73,18 @@ pub fn spawn(
         .expect("spawn owner thread")
 }
 
-fn owner_main(
-    input: Receiver<InputEvent>,
-    input_tx: Sender<InputEvent>,
-    render: Arc<RenderSlot>,
-    editor: Arc<Mutex<Editor>>,
-    waiting: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
-    options: OwnerOptions,
-    ready: Sender<Result<InterruptFn, String>>,
-) -> Result<(), String> {
+fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), String> {
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
+    let OwnerChannels {
+        input,
+        input_tx,
+        render,
+        editor,
+        waiting,
+        quit,
+        ready,
+    } = channels;
     let runtime = Runtime::new(editor, input, input_tx, render.clone(), waiting, quit);
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::create_engine(&runtime);
@@ -169,7 +173,14 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     }
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let runtime = Runtime::new(editor.clone(), rx, tx.clone(), render.clone(), waiting, quit.clone());
+    let runtime = Runtime::new(
+        editor.clone(),
+        rx,
+        tx.clone(),
+        render.clone(),
+        waiting,
+        quit.clone(),
+    );
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
 
