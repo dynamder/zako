@@ -23,6 +23,9 @@ pub mod syntax;
 pub mod undo;
 pub mod window;
 
+#[cfg(test)]
+mod test_support;
+
 pub use buffer::Buffer;
 pub use diagnostics::Diagnostic;
 pub use editor::Editor;

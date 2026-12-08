@@ -183,6 +183,9 @@ cargo build --offline -p zako
 （拒绝访问；执行中的镜像）或 `os error 32`（普通文件锁）。这不是权限问题——关掉编辑器
 再构建。`cargo xtask doctor` 会列出运行中的 PID，构建失败时 `xtask` 也会补一句提示。
 
+单元测试不写 `%TEMP%`：受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`）。
+测试目录固定在 `target/test-tmp/`，见 `crates/zako-core/src/test_support.rs`。
+
 ## 9. 验证命令
 
 ```powershell

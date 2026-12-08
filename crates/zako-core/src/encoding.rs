@@ -220,8 +220,8 @@ mod tests {
 
     #[test]
     fn utf8_roundtrip_preserves_crlf_choice() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a.txt");
+        let dir = crate::test_support::dir("encoding-utf8-crlf");
+        let path = dir.join("a.txt");
         write_file(&path, "a\nb\n", Eol::CrLf, TextEncoding::utf8()).unwrap();
         let raw = fs::read(&path).unwrap();
         assert_eq!(raw, b"a\r\nb\r\n");
@@ -232,8 +232,8 @@ mod tests {
 
     #[test]
     fn utf8_bom_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bom.txt");
+        let dir = crate::test_support::dir("encoding-utf8-bom");
+        let path = dir.join("bom.txt");
         let encoding = TextEncoding {
             encoding: UTF_8,
             bom: true,
@@ -248,8 +248,8 @@ mod tests {
 
     #[test]
     fn utf16le_roundtrip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("u16.txt");
+        let dir = crate::test_support::dir("encoding-utf16le");
+        let path = dir.join("u16.txt");
         let encoding = TextEncoding {
             encoding: UTF_16LE,
             bom: true,
@@ -262,8 +262,8 @@ mod tests {
 
     #[test]
     fn gbk_detected_and_roundtripped() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gbk.txt");
+        let dir = crate::test_support::dir("encoding-gbk");
+        let path = dir.join("gbk.txt");
         let (bytes, _, _) = GBK.encode("中文测试\n");
         let mut file = fs::File::create(&path).unwrap();
         file.write_all(&bytes).unwrap();

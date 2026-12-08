@@ -537,8 +537,8 @@ mod tests {
 
     #[test]
     fn save_roundtrip_crlf() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("x.txt");
+        let dir = crate::test_support::dir("buffer-crlf");
+        let path = dir.join("x.txt");
         let mut buffer = Buffer::from_text("x.txt", "a\nb\n");
         buffer.file = Some(path.clone());
         buffer.eol = Eol::CrLf;
