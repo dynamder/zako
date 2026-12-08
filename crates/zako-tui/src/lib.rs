@@ -22,6 +22,17 @@ pub struct UiChannels {
     pub input: Sender<InputEvent>,
 }
 
+/// Extra diagnostic step run after the first frame, before the event loop.
+///
+/// `PanicAfterFirstFrame` exists so the terminal cleanup path can be checked by
+/// a human: the panic hook and `TerminalGuard` must leave the shell usable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Startup {
+    #[default]
+    Normal,
+    PanicAfterFirstFrame,
+}
+
 /// Run the UI loop until the owner thread says quit (or its channel closes).
 ///
 /// `waiting` is true while the owner is blocked in `%next-event`; a C-g in
@@ -32,6 +43,7 @@ pub fn run_ui(
     waiting: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     interrupt: Arc<dyn Fn() + Send + Sync>,
+    startup: Startup,
 ) -> io::Result<()> {
     install_panic_hook();
     let _guard = TerminalGuard::new();
@@ -41,6 +53,9 @@ pub fn run_ui(
     terminal.draw(|frame| {
         paint::paint(frame, &FrameDisplay::empty((size.width, size.height)));
     })?;
+    if startup == Startup::PanicAfterFirstFrame {
+        panic!("intentional panic: terminal restore test");
+    }
     let _ = channels
         .input
         .send(InputEvent::Resize(size.width, size.height));

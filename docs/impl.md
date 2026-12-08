@@ -119,7 +119,8 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 ## 8. 已知问题 / 下一轮
 
 1. **终端交互项需要真人验收**：alternate screen 恢复、panic、IME、paste、鼠标、缩放。
-   建议按 `docs/tui-spike.md` 的清单在 WT/WezTerm/Alacritty 各跑一遍。
+   完整清单见 [`acceptance.md`](acceptance.md) A–L 组；panic 恢复用
+   `zako --panic`（进 alternate screen 画完首帧后故意 panic）触发。
 2. **C-g 与 `%next-event` 的竞争**：UI 判断“owner 空闲”与 native 真正进入等待之间有
    微秒级窗口；极小概率 C-g 键事件被 VM safepoint 吞掉。下一轮可以加 pending-key
    槽位或把 busy 标记前移。
@@ -189,11 +190,5 @@ cargo xtask run -- --batch lisp\tests\core-test.scm
 cargo xtask run -- --keys lisp\tests\keys\typing.zkeys --dump-buffer
 ```
 
-手工验收（TUI）：
-
-1. `target\release\zako.exe`，输入中文/emoji，确认光标不拆 cluster。
-2. `C-x C-f` 打开 UTF-8/GBK/CRLF 文件，编辑后 `C-x C-s`，检查字节。
-3. `C-x 2`/`C-x 3`/`C-x o`/`C-x 0`，确认 modeline 和 cursor 正确。
-4. `M-x` 输入命令前缀按 TAB，确认补全；`C-g` 取消。
-5. `C-x C-e` 在 scratch 里 `(define (hello) (message "hi"))`，再 `M-x hello`。
-6. `F10`、`C-x C-c`、panic（暂时没有 F12，可用 Ctrl-C 之外的异常）后 shell 完好。
+手工验收（TUI）：见 [`acceptance.md`](acceptance.md)。那份清单按 A–L 分组，
+每条给了操作、期望和回填位置，验收结果直接记在文件里。

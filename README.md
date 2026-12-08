@@ -2,7 +2,8 @@
 
 一个 Rust 内核 + Steel Scheme 用户态的终端编辑器原型。设计文档见
 [`docs/design.md`](docs/design.md)，本轮实现记录见 [`docs/impl.md`](docs/impl.md)，
-scm-mode 的细节见 [`docs/scheme-mode.md`](docs/scheme-mode.md)。
+scm-mode 的细节见 [`docs/scheme-mode.md`](docs/scheme-mode.md)，手工验收清单见
+[`docs/acceptance.md`](docs/acceptance.md)。
 
 当前状态：M0–M3 完成，M5 部分完成，M6 的 tree-sitter 高亮、LSP 客户端和磁盘、
 Scheme core 已接入。可以打开/编辑/保存文件；`scm-mode` 支持缩进、electric pair、
@@ -20,6 +21,9 @@ cargo xtask build --release
 # 打开 TUI（在 Windows Terminal / WezTerm / Alacritty 里）
 target\release\zako.exe
 target\release\zako.exe path\to\file.scm
+
+# 终端恢复测试：进 alternate screen 后故意 panic，退出后 shell 必须完好
+target\release\zako.exe --panic
 
 # 无终端验证
 target\release\zako.exe --batch lisp\tests\core-test.scm

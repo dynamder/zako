@@ -87,16 +87,23 @@ fn run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        Input::Tui { file } => {
+        Input::Tui {
+            file,
+            panic_after_start,
+        } => {
             if !zako_tui::terminal::stdout_is_tty() {
                 return Err("not a terminal; use --batch or --keys".to_string());
             }
-            run_interactive(file, core_dir)
+            run_interactive(file, core_dir, panic_after_start)
         }
     }
 }
 
-fn run_interactive(file: Option<PathBuf>, core_dir: Option<PathBuf>) -> Result<(), String> {
+fn run_interactive(
+    file: Option<PathBuf>,
+    core_dir: Option<PathBuf>,
+    panic_after_start: bool,
+) -> Result<(), String> {
     let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
     let editor = Arc::new(Mutex::new(Editor::new((width, height))));
     if let Some(path) = file {
@@ -142,6 +149,11 @@ fn run_interactive(file: Option<PathBuf>, core_dir: Option<PathBuf>) -> Result<(
         }
     };
 
+    let startup = if panic_after_start {
+        zako_tui::Startup::PanicAfterFirstFrame
+    } else {
+        zako_tui::Startup::Normal
+    };
     let ui_result = zako_tui::run_ui(
         zako_tui::UiChannels {
             render: render.clone(),
@@ -150,6 +162,7 @@ fn run_interactive(file: Option<PathBuf>, core_dir: Option<PathBuf>) -> Result<(
         waiting,
         quit.clone(),
         interrupt.clone(),
+        startup,
     );
     if ui_result.is_err() {
         quit.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -182,6 +195,7 @@ struct Options {
 enum Input {
     Tui {
         file: Option<PathBuf>,
+        panic_after_start: bool,
     },
     Batch {
         script: PathBuf,
@@ -198,6 +212,7 @@ enum CliError {
     UnknownOption(String),
     ConflictingModes,
     BatchTakesNoFile,
+    PanicNeedsTui,
 }
 
 impl fmt::Display for CliError {
@@ -209,6 +224,7 @@ impl fmt::Display for CliError {
             Self::BatchTakesNoFile => {
                 write!(f, "--batch runs a script; pass the file to --keys instead")
             }
+            Self::PanicNeedsTui => write!(f, "--panic only applies to the TUI"),
         }
     }
 }
@@ -227,6 +243,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
     let mut core_dir = None;
     let mut dump_frame = false;
     let mut dump_buffer = false;
+    let mut panic_after_start = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -238,6 +255,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             "--core" => core_dir = Some(path_value(args, &mut index, "--core")?),
             "--dump-frame" => dump_frame = true,
             "--dump-buffer" => dump_buffer = true,
+            "--panic" => panic_after_start = true,
             other if other.starts_with('-') => {
                 return Err(CliError::UnknownOption(other.to_string()));
             }
@@ -252,10 +270,21 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             if file.is_some() {
                 return Err(CliError::BatchTakesNoFile);
             }
+            if panic_after_start {
+                return Err(CliError::PanicNeedsTui);
+            }
             Input::Batch { script }
         }
-        (None, Some(script)) => Input::Keys { script, file },
-        (None, None) => Input::Tui { file },
+        (None, Some(script)) => {
+            if panic_after_start {
+                return Err(CliError::PanicNeedsTui);
+            }
+            Input::Keys { script, file }
+        }
+        (None, None) => Input::Tui {
+            file,
+            panic_after_start,
+        },
     };
 
     Ok(Invocation::Run(Options {
@@ -294,6 +323,7 @@ fn print_help() {
     println!("  --dump-frame    print the final frame as text");
     println!("  --dump-buffer   print the final buffer contents");
     println!("  --core DIR      load the Scheme core from DIR instead of searching");
+    println!("  --panic         TUI only: panic after the first frame (terminal restore test)");
     println!();
     println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-g quit");
 }
@@ -319,11 +349,34 @@ mod tests {
             Invocation::Run(Options {
                 input: Input::Tui {
                     file: Some(PathBuf::from("notes.scm")),
+                    panic_after_start: false,
                 },
                 dump_frame: false,
                 dump_buffer: false,
                 core_dir: None,
             })
+        );
+    }
+
+    #[test]
+    fn panic_flag_stays_with_the_tui() {
+        let Invocation::Run(options) = parse(&["--panic", "notes.scm"]).unwrap() else {
+            panic!("expected run");
+        };
+        assert_eq!(
+            options.input,
+            Input::Tui {
+                file: Some(PathBuf::from("notes.scm")),
+                panic_after_start: true,
+            }
+        );
+        assert_eq!(
+            parse(&["--panic", "--batch", "t.scm"]),
+            Err(CliError::PanicNeedsTui)
+        );
+        assert_eq!(
+            parse(&["--keys", "k.zkeys", "--panic"]),
+            Err(CliError::PanicNeedsTui)
         );
     }
 
