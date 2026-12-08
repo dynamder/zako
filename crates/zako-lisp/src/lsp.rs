@@ -96,8 +96,15 @@ impl Session {
         })
     }
 
-    /// Queue a full-text sync unless this version is already queued.
-    pub fn queue_update(&self, uri: &str, language: &str, text: String, version: u64) -> bool {
+    /// Queue a full-text sync unless this version is already queued. `text`
+    /// is only built when the update is actually sent.
+    pub fn queue_update(
+        &self,
+        uri: &str,
+        language: &str,
+        version: u64,
+        text: impl FnOnce() -> String,
+    ) -> bool {
         {
             let mut queued = self.queued.lock();
             if queued.get(uri) == Some(&version) {
@@ -111,7 +118,7 @@ impl Session {
         let _ = self.sync_tx.send(SyncMessage::Update {
             uri: uri.to_string(),
             language: language.to_string(),
-            text,
+            text: text(),
             version,
         });
         true
@@ -265,6 +272,11 @@ pub fn apply_diagnostics(editor: &mut Editor, params: &Value) {
     else {
         return;
     };
+    if let Some(version) = params.get("version").and_then(Value::as_u64)
+        && version < buffer.version
+    {
+        return;
+    }
 
     let mut diagnostics = Vec::new();
     let items = params
@@ -389,6 +401,37 @@ mod tests {
         assert_eq!((diagnostics[0].start, diagnostics[0].end), (5, 6));
         assert_eq!(diagnostics[0].severity, 1);
         assert_eq!(diagnostics[0].message, "boom");
+    }
+
+    #[test]
+    fn stale_diagnostics_are_dropped() {
+        let mut editor = Editor::new((80, 24));
+        let path = PathBuf::from("D:/tmp/y.scm");
+        let mut buffer = Buffer::from_text("y.scm", "abc\n");
+        buffer.file = Some(path.clone());
+        buffer.version = 3;
+        let id = editor.buffers.insert(buffer);
+
+        let notification = |version: u64, message: &str| {
+            json!({
+                "uri": path_to_uri(&path),
+                "version": version,
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": message
+                }]
+            })
+        };
+
+        apply_diagnostics(&mut editor, &notification(2, "stale"));
+        assert!(editor.buffers[id].diagnostics.is_empty());
+
+        apply_diagnostics(&mut editor, &notification(3, "fresh"));
+        assert_eq!(editor.buffers[id].diagnostics.len(), 1);
+        assert_eq!(editor.buffers[id].diagnostics[0].message, "fresh");
     }
 
     #[test]

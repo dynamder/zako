@@ -331,12 +331,18 @@ impl Runtime {
         // and progress on every change and would drown the echo area.
     }
 
-    /// Queue full-text sync for every visible buffer with a language.
+    /// Queue full-text sync for every buffer visible in the selected frame.
     pub fn sync_lsp(&self, editor: &Editor) {
         let Some(session) = self.lsp_session() else {
             return;
         };
-        for (_, buffer) in editor.buffers.iter() {
+        for window_id in editor.selected_frame().leaves() {
+            let Some(window) = editor.windows.get(window_id) else {
+                continue;
+            };
+            let Some(buffer) = editor.buffers.get(window.buffer) else {
+                continue;
+            };
             let Some(path) = buffer.file.as_ref() else {
                 continue;
             };
@@ -346,7 +352,9 @@ impl Runtime {
                 continue;
             };
             let uri = crate::lsp::path_to_uri(path);
-            session.queue_update(&uri, language.id, buffer.rope.to_string(), buffer.version);
+            session.queue_update(&uri, language.id, buffer.version, || {
+                buffer.rope.to_string()
+            });
         }
     }
 
