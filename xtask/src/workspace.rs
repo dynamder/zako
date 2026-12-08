@@ -7,28 +7,25 @@ pub struct Workspace {
     pub root: PathBuf,
     pub offline: bool,
     pub locked: bool,
+    pub steel_home: PathBuf,
 }
 
 impl Workspace {
     pub fn discover(offline: bool, locked: bool) -> Result<Self, String> {
+        let root = discover_root()?;
+        let steel_home = target_dir(&root).join("steel-home");
+        std::fs::create_dir_all(&steel_home)
+            .map_err(|error| format!("无法创建 {}: {error}", steel_home.display()))?;
         Ok(Self {
-            root: discover_root()?,
+            root,
             offline,
             locked,
+            steel_home,
         })
     }
 
     pub fn target_dir(&self) -> PathBuf {
-        env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .map(|path| {
-                if path.is_absolute() {
-                    path
-                } else {
-                    self.root.join(path)
-                }
-            })
-            .unwrap_or_else(|| self.root.join("target"))
+        target_dir(&self.root)
     }
 
     pub fn zako_binary(&self, release: bool) -> PathBuf {
@@ -41,6 +38,7 @@ impl Workspace {
     pub fn cargo(&self, subcommand: &str) -> Command {
         let mut command = Command::new("cargo");
         command.current_dir(&self.root).arg(subcommand);
+        command.env("STEEL_HOME", &self.steel_home);
         if self.offline {
             command.arg("--offline");
         }
@@ -93,6 +91,19 @@ impl Workspace {
             Err(format!("{label} 失败（{status}）"))
         }
     }
+}
+
+fn target_dir(root: &Path) -> PathBuf {
+    env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .map(|path| {
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        })
+        .unwrap_or_else(|| root.join("target"))
 }
 
 /// 运行时定位工作区根目录。

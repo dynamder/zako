@@ -10,6 +10,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
     println!("cargo:     {}", version_of("cargo"));
     println!("rustc:     {}", version_of("rustc"));
     println!("core:      {}", describe_core(workspace));
+    println!("steel:     {}", workspace.steel_home.display());
     println!("CC:        {}", describe_cc());
     println!("clang-cl:  {}", describe_clang_cl());
     println!("python:    {}", describe_python());

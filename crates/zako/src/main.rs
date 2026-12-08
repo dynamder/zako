@@ -41,6 +41,7 @@ fn run(args: &[String]) -> Result<(), String> {
     };
 
     let core_dir = options.core_dir.or_else(zako_platform::core_dir);
+    zako_platform::init_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
     match options.input {
         Input::Batch { script } => {

@@ -1,6 +1,8 @@
 use std::env;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 fn home_dir() -> PathBuf {
     env::var_os("USERPROFILE")
@@ -35,10 +37,21 @@ pub fn config_dir() -> PathBuf {
 }
 
 pub fn steel_home() -> PathBuf {
-    if let Some(value) = env::var_os("ZAKO_STEEL_HOME") {
+    steel_home_from(
+        env::var_os("STEEL_HOME"),
+        env::var_os("ZAKO_STEEL_HOME"),
+        data_dir(),
+    )
+}
+
+fn steel_home_from(steel: Option<OsString>, zako: Option<OsString>, data: PathBuf) -> PathBuf {
+    if let Some(value) = steel.filter(|value| !value.is_empty()) {
         return PathBuf::from(value);
     }
-    data_dir().join("steel")
+    if let Some(value) = zako.filter(|value| !value.is_empty()) {
+        return PathBuf::from(value);
+    }
+    data.join("steel")
 }
 
 pub fn init_file() -> PathBuf {
@@ -77,8 +90,10 @@ fn is_core(dir: &Path) -> bool {
     dir.join("init.scm").is_file()
 }
 
-/// Create the Steel package directory and point `STEEL_HOME` at it.
-/// Must run before `Engine::new()` and before any Steel thread starts.
+/// Create and return a writable Steel package directory.
+///
+/// This does not mutate the environment. Call [`init_steel_home`] once from
+/// the process entry point, before any thread can read `STEEL_HOME`.
 pub fn prepare_steel_home() -> io::Result<PathBuf> {
     let mut candidates = vec![steel_home()];
     if let Ok(cwd) = env::current_dir() {
@@ -87,16 +102,66 @@ pub fn prepare_steel_home() -> io::Result<PathBuf> {
     }
     let mut last_error = None;
     for home in candidates {
+        if home.as_os_str().is_empty() {
+            continue;
+        }
         match std::fs::create_dir_all(&home) {
-            Ok(()) => {
-                // SAFETY: called once from the owner thread before the engine exists.
-                unsafe {
-                    env::set_var("STEEL_HOME", &home);
-                }
-                return Ok(home);
-            }
+            Ok(()) => return Ok(home),
             Err(error) => last_error = Some(error),
         }
     }
     Err(last_error.unwrap_or_else(|| io::Error::other("no writable STEEL_HOME")))
+}
+
+static PREPARED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+/// Create the Steel home and publish it as `STEEL_HOME` exactly once.
+///
+/// Must run before any thread that may call `getenv` (the Steel engine reads
+/// `STEEL_HOME` lazily). The binary calls this from `main`; xtask passes
+/// `STEEL_HOME` to child processes, so this function then only verifies it.
+pub fn init_steel_home() -> io::Result<PathBuf> {
+    let prepared = PREPARED.get_or_init(|| {
+        let home = prepare_steel_home().map_err(|error| error.to_string())?;
+        let current = env::var_os("STEEL_HOME").map(PathBuf::from);
+        if current.as_deref() != Some(home.as_path()) {
+            // SAFETY: the function contract requires the process to be
+            // single-threaded here; the binary calls it from main before
+            // spawning the owner/UI threads.
+            unsafe {
+                env::set_var("STEEL_HOME", &home);
+            }
+        }
+        Ok(home)
+    });
+    match prepared {
+        Ok(home) => Ok(home.clone()),
+        Err(message) => Err(io::Error::other(message.clone())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_home_vars_are_ignored() {
+        let data = PathBuf::from("data");
+        assert_eq!(
+            steel_home_from(Some(OsString::new()), Some(OsString::new()), data.clone()),
+            data.join("steel")
+        );
+    }
+
+    #[test]
+    fn steel_home_wins_over_zako_steel_home() {
+        assert_eq!(
+            steel_home_from(
+                Some(OsString::from("from-steel")),
+                Some(OsString::from("from-zako")),
+                PathBuf::from("data")
+            ),
+            PathBuf::from("from-steel")
+        );
+    }
 }
