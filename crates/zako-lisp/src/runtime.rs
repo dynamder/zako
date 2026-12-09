@@ -1,7 +1,7 @@
 //! Shared owner-thread state. Natives capture `Arc<Runtime>` so they can lock
 //! the editor, read input and publish frames.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -65,8 +65,13 @@ pub struct Runtime {
     /// Session working directory. Natives resolve relative paths against this
     /// instead of the process cwd, so sessions can be isolated later.
     pub cwd: PathBuf,
-    /// Client whose eval is running; the reply carries this id.
-    pending_eval: Mutex<Option<PendingRequest>>,
+    /// Evals waiting for the command loop, in arrival order.
+    pending_eval: Mutex<VecDeque<PendingRequest>>,
+    /// Eval most recently taken from the queue; `reply_eval` targets it even
+    /// when context setup failed.
+    current_eval: Mutex<Option<PendingRequest>>,
+    /// Clients whose attach was refused; every later message is ignored.
+    rejected: Mutex<HashSet<ClientId>>,
     /// Monotonic id source for clients that did not bring their own id.
     next_client: AtomicU64,
     /// Connected clients and their private context buffers.
@@ -119,7 +124,9 @@ impl Runtime {
             quit,
             committed_version: AtomicU64::new(0),
             cwd,
-            pending_eval: Mutex::new(None),
+            pending_eval: Mutex::new(VecDeque::new()),
+            current_eval: Mutex::new(None),
+            rejected: Mutex::new(HashSet::new()),
             next_client: AtomicU64::new(1),
             clients: Mutex::new(HashMap::new()),
             current_client: Mutex::new(None),
@@ -238,6 +245,11 @@ impl Runtime {
             client,
             body,
         } = envelope;
+        if let Some(id) = client
+            && self.rejected.lock().contains(&id)
+        {
+            return None;
+        }
         let previous = *self.current_client.lock();
         *self.current_client.lock() = client;
         match body {
@@ -258,7 +270,7 @@ impl Runtime {
                 None
             }
             ClientMessage::Input(event) => {
-                if matches!(self.client_role(client), Some(ClientRole::Cli)) {
+                if self.client_role(client) != Some(ClientRole::Tui) {
                     self.send_to(
                         client,
                         ServerMessage::Status("input is TUI-only".to_string()),
@@ -286,7 +298,9 @@ impl Runtime {
                     );
                     return None;
                 }
-                *self.pending_eval.lock() = Some(PendingRequest { id, client });
+                self.pending_eval
+                    .lock()
+                    .push_back(PendingRequest { id, client });
                 // The eval handler installs its own context in
                 // `begin_client_eval`; restore the session's client until then.
                 *self.current_client.lock() = previous;
@@ -310,6 +324,7 @@ impl Runtime {
                 .values()
                 .any(|c| c.role == ClientRole::Tui)
         {
+            self.rejected.lock().insert(id);
             self.send_to(
                 Some(id),
                 ServerMessage::Status("only one TUI client is allowed".to_string()),
@@ -356,8 +371,12 @@ impl Runtime {
 
     /// Set up the private context for the eval whose client is pending.
     pub fn begin_client_eval(&self) -> Result<(), String> {
-        let pending = *self.pending_eval.lock();
-        let request = pending.ok_or_else(|| "eval has no client".to_string())?;
+        let request = self
+            .pending_eval
+            .lock()
+            .pop_front()
+            .ok_or_else(|| "eval has no client".to_string())?;
+        *self.current_eval.lock() = Some(request);
         let client = request
             .client
             .or(*self.current_client.lock())
@@ -368,7 +387,6 @@ impl Runtime {
             .get(&client)
             .map(|state| state.context)
             .ok_or_else(|| "eval client is not attached".to_string())?;
-        self.pending_eval.lock().take();
         let previous_client = *self.current_client.lock();
         *self.current_client.lock() = Some(client);
         *self.eval_context.lock() = Some(EvalContext {
@@ -387,6 +405,7 @@ impl Runtime {
             .take()
             .map(|context| context.previous_client)
             .unwrap_or(None);
+        *self.current_eval.lock() = None;
         *self.current_client.lock() = previous;
     }
 
@@ -484,7 +503,7 @@ impl Runtime {
             .eval_context
             .lock()
             .map(|context| context.request)
-            .or_else(|| self.pending_eval.lock().take());
+            .or_else(|| self.current_eval.lock().take());
         if let Some(request) = request {
             self.reply(request.client, request.id, result);
         }
@@ -598,6 +617,76 @@ mod tests {
                 name: format!("client-{}", id.0),
             },
         });
+    }
+
+    #[test]
+    fn input_requires_an_attached_tui() {
+        let rt = runtime();
+        let event = rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(9)),
+            body: ClientMessage::Input(zako_core::InputEvent::Key(zako_core::KeyInput::press(
+                "C-f",
+            ))),
+        });
+        assert!(event.is_none());
+    }
+
+    #[test]
+    fn a_rejected_tui_cannot_send_input() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        attach(&rt, ClientId(2), ClientRole::Tui);
+        let event = rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(2)),
+            body: ClientMessage::Input(zako_core::InputEvent::Key(zako_core::KeyInput::press(
+                "C-f",
+            ))),
+        });
+        assert!(event.is_none());
+    }
+
+    #[test]
+    fn queued_evals_are_answered_in_arrival_order() {
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, reply_rx) = crossbeam_channel::unbounded();
+        let rt = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            zako_protocol::ReplyRoutes::new(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+        for (client, id) in [(1, 10), (2, 20)] {
+            rt.handle_client(ClientEnvelope {
+                session: SessionId(0),
+                client: Some(ClientId(client)),
+                body: ClientMessage::Eval {
+                    id,
+                    source: "1".to_string(),
+                },
+            });
+        }
+        for text in ["first", "second"] {
+            rt.begin_client_eval().expect("eval context");
+            rt.reply_eval(QueryResult::Text(text.to_string()));
+            rt.end_client_eval();
+        }
+        let mut ids = Vec::new();
+        while let Ok(envelope) = reply_rx.try_recv() {
+            if let ServerMessage::Reply { id, .. } = envelope.body {
+                ids.push(id);
+            }
+        }
+        assert_eq!(ids, vec![10, 20]);
     }
 
     fn names(rt: &Runtime, ids: &[BufferId]) -> Vec<String> {

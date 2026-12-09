@@ -140,6 +140,16 @@ mod tests {
         tx.send(ClientEnvelope {
             session: SessionId(0),
             client: Some(ClientId(1)),
+            body: ClientMessage::Attach {
+                role: zako_protocol::ClientRole::Tui,
+                cwd: std::path::PathBuf::from("."),
+                name: "test".to_string(),
+            },
+        })
+        .expect("queue attach");
+        tx.send(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
             body: ClientMessage::Input(zako_core::InputEvent::Key(zako_core::KeyInput::press(key))),
         })
         .expect("queue key");
