@@ -169,14 +169,14 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 
 **所有 Scheme 都从磁盘加载，没有任何内嵌副本或 Rust 侧文件表。**
 
-- 18 个 core 文件全部是模块：头部 `(require "...")` 声明依赖，尾部 `(provide ...)`
+- 21 个 core 文件全部是模块：头部 `(require "...")` 声明依赖，尾部 `(provide ...)`
   声明导出。
-- `lisp/core/init.scm` 是唯一的组合根：它 `require` 其余 17 个文件，并做启动接线
-  （默认键位、初始 mode、`(zako-init)`）。
+- `lisp/core/init.scm` 是唯一的组合根：它 `require` 其余 19 个文件，并做启动接线
+  （默认键位、初始 mode、`(zako-init)`）；`lsp.scm` 由 LSP 扩展加载。
 - Rust 侧只剩两条信息：core 目录和入口文件名 `init.scm`。`engine.rs` 里的
   `CORE_FILES`、`MODULE_FILES`、`core_source()` 全部删除，`core_cache.rs` 也已删除。
 - 入口用 `load` 而不是 `require`：被 `require` 的模块，其导出只落在**导入方**的作用
-  域；入口自身被 `load` 时作用域就是全局环境，因此它 `require` 进来的 17 个模块的
+  域；入口自身被 `load` 时作用域就是全局环境，因此它 `require` 进来的 19 个模块的
   导出都成为全局绑定。用户 `eval`、`--batch` 测试脚本、以及 Rust 按名字调用的
   `command-loop` 才能看到完整 core。
 - core 目录查找顺序：`ZAKO_CORE_DIR` → 当前目录下 `lisp/core` → 可执行文件所在目录
@@ -186,7 +186,7 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 
 | 改动 | 说明 |
 |---|---|
-| 18 个 `.scm` | 各自的 `require`/`provide`，依赖由实际使用分析生成后人工核对 |
+| 21 个 `.scm` | 各自的 `require`/`provide`，依赖由实际使用分析生成后人工核对 |
 | `init.scm` | 组合根：require 全部 core + 启动接线 |
 | `core_dir()` | `zako-platform` 新增发现逻辑，替代 `core_dev_dir()` |
 | `load_core` | 从「按表逐个 load」变成「load 入口文件」 |

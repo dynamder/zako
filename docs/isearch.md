@@ -1,11 +1,11 @@
 # isearch 设计：buffer 内增量搜索
 
-状态：已实现（2026-12-10）。
+状态：已实现（字面量 2026-12-10；regexp 同日扩展）。
 
-本文只覆盖 **当前 buffer 内的字面量增量搜索**（`C-s` / `C-r`）。正则搜索、项目级
-全局搜索、`query-replace`、多 buffer 搜索不在本轮范围；它们后续各自单独设计。
-行为规范以本文为准；[`design.md`](design.md) 的 M4 与偏离表已同步，实现取舍见
-[`impl.md`](impl.md) §6.7。
+本文覆盖 **当前 buffer 内的字面量与 regexp 增量搜索**（`C-s` / `C-r`、
+`C-M-s` / `C-M-r`）。项目级全局搜索、`query-replace`、`occur`、多 buffer 搜索不在
+本轮范围；它们后续各自单独设计。行为规范以本文为准；[`design.md`](design.md) 的
+M4 与偏离表已同步，实现取舍见 [`impl.md`](impl.md) §6.7。
 
 ## 1. 目标与不变量
 
@@ -23,8 +23,10 @@
 
 | 键 | 行为 |
 |---|---|
-| `C-s` | `isearch-forward`：从 point 开始向前搜索 |
-| `C-r` | `isearch-backward`：从 point 开始向后搜索 |
+| `C-s` | `isearch-forward`：从 point 开始向前字面量搜索 |
+| `C-r` | `isearch-backward`：从 point 开始向后字面量搜索 |
+| `C-M-s` | `isearch-forward-regexp`：向前 regexp 搜索 |
+| `C-M-r` | `isearch-backward-regexp`：向后 regexp 搜索 |
 | `Enter` | 接受：保留当前匹配与 point，移除 overlay |
 | `C-g` | 取消：point 回到进入时的位置，移除 overlay，按现有 `Quit` 路径显示 |
 | `Esc` | 与 `C-g` 相同（v1 不把 Esc 当 meta 前缀） |
@@ -84,7 +86,21 @@
 - 判定留在 Scheme：`(not (string=? query (string-downcase query)))`。
 - Unicode 大小写折叠由 Rust 匹配原语负责；不做 Turkish/ß 之类的特例承诺。
 
-### 2.8 提示与日志
+### 2.8 Regexp 模式
+
+- 入口：`C-M-s` / `C-M-r`，或 `M-x isearch-forward-regexp` /
+  `M-x isearch-backward-regexp`（终端不能编码 Ctrl+Alt 组合时的兜底）。
+- 匹配语法是 Rust `regex`：支持字符类、`\b`、`(?m)` 等；**不支持反向引用和
+  lookaround**。这是明确的偏离，不冒充 Emacs regexp。
+- smart-case 同样适用；查询含大写时精确匹配，否则忽略大小写。
+- 非法正则（例如输入到一半的 `[`、`(`）不终止搜索：保留上一次成功匹配、显示
+  `Invalid regexp: ...`，继续输入到合法模式后自动恢复。
+- 零宽匹配（`^`、`$`、`\b`、`a*`）可以命中，但不高亮（没有可绘制的区间）。
+  - 向前重复 `C-s` 时从匹配位置的下一个字符继续，避免原地打转。
+  - 向后搜索忽略“正好落在搜索起点上”的零宽匹配，保证 `C-r` 能向前推进。
+- 字面量与 regexp 各自保存上次接受的查询；`C-s` 和 `C-M-s` 不互相污染。
+
+### 2.9 提示与日志
 
 - 提示写 `Chrome.echo`（`%set-echo!`），不写 `*messages*`，否则每敲一个字符都会
   往日志里塞一条。
@@ -123,23 +139,26 @@
 ### 4.1 搜索
 
 ```scheme
-(%buffer-search-forward  BUFFER START QUERY CASE-SENSITIVE?)  ; => #(START END) | #()
-(%buffer-search-backward BUFFER START QUERY CASE-SENSITIVE?)  ; => #(START END) | #()
+(%buffer-search-forward         BUFFER START QUERY   CASE-SENSITIVE?)  ; 字面量
+(%buffer-search-backward        BUFFER START QUERY   CASE-SENSITIVE?)  ; 字面量
+(%buffer-search-regexp-forward  BUFFER START PATTERN CASE-SENSITIVE?)  ; regexp
+(%buffer-search-regexp-backward BUFFER START PATTERN CASE-SENSITIVE?)  ; regexp
 ```
 
 - `BUFFER`：opaque buffer id。
 - `START`：char index；forward 是包含的下界，backward 是排除的上界（只返回
   `end <= START` 的匹配）。
-- `QUERY`：非空；空串直接返回 `#()`，不构造正则。
+- `QUERY` / `PATTERN`：非空；空串直接返回 `#()`。字面量模式先 `regex::escape`，
+  regexp 模式直接编译。
 - `CASE-SENSITIVE?`：`#t` 精确匹配，`#f` 忽略大小写。
 - 返回 `#(start end)`（char index，半开区间）或 `#()`。用 vector 长度区分“没找到”
   与“在 0 处找到”。
 - 位置越界时 clamp 到 buffer 边界；buffer id 无效返回可读错误。
-- 匹配实现用 `regex` crate：字面量查询先 `regex::escape`，大小写敏感用
-  `RegexBuilder::case_insensitive`。这样 Unicode 简单大小写折叠和 byte→char
-  换算都由成熟实现负责，也为后续 regexp isearch 留同一入口。
-- `regex` 已在 `Cargo.lock`（tree-sitter 的传递依赖，1.13.2）；已提升为 workspace
-  直接依赖并 pin `=1.13.2`。
+- regexp 模式遇到非法语法返回 Steel 错误（`Invalid regexp: ...`），由 Scheme 的
+  `isearch-attempt` 捕获；字面量模式没有语法错误。
+- backward 会忽略“正好落在 `START` 上”的零宽匹配，避免 `C-r` 在原位打转；
+  非零宽匹配不受影响。
+- 匹配实现用 `regex` crate；已提升为 workspace 直接依赖并 pin `=1.13.2`。
 
 ### 4.2 overlay
 
@@ -154,16 +173,19 @@
 
 新文件 `lisp/core/isearch.scm`，由 `init.scm` 加载。
 
-状态（用 vector 或 alist，字段少、保持可测试）：
+状态是 9 字段 vector
+`#(mode direction query origin match failing wrapped error status)`：
 
 | 字段 | 含义 |
 |---|---|
+| `mode` | `literal` / `regexp` |
 | `direction` | `forward` / `backward` |
 | `query` | 当前查询串 |
 | `origin` | 进入 isearch 时的 point |
 | `match` | `#f` 或 `#(start end)` |
 | `failing` | 本次搜索是否失败 |
 | `wrapped` | 上一次搜索是否回绕 |
+| `error` | `#f` 或非法 regexp 的单行提示 |
 | `status` | `active` / `accepted` / `cancelled` |
 
 只读状态转移与副作用分开：
@@ -172,15 +194,17 @@
   overlay / echo，供测试直接调用。
 - `(isearch-apply! buffer overlay state note)` → 设置 point、overlay、echo，返回
   新的 overlay id；`note` 用于 `Key ignored` 这类一次性提示。
-- `(isearch-run-query direction query origin advance? previous-match failing?)` →
-  `#(match wrapped)`；封装原语、非重叠推进和回绕。失败时由调用方保留
-  `previous-match`，让红底留在最后一次成功匹配上。
-- `(isearch-forward)` / `(isearch-backward)` → 交互命令，跑循环。
-- `(search-forward query)` / `(search-backward query)` → 可直接调用的业务函数：
-  从 point 找下一个/上一个匹配、移动 point、返回范围或 `#f`，不读键盘、不建
-  overlay、不回绕。向前停在匹配 end，向后停在匹配 start，便于连续调用；与
-  isearch 接受后的 point 落点（start/end）不同。供 collab 脚本和以后的
-  `query-replace` 复用。
+- `(isearch-run-query mode direction query origin advance? previous-match failing?)`
+  → `(ok MATCH WRAPPED)` 或 `(invalid MESSAGE)`；封装原语、非重叠推进、零宽推进和
+  回绕。失败/非法时由调用方保留 `previous-match`，让红底留在最后一次成功匹配上。
+- `(isearch-forward)` / `(isearch-backward)` / `(isearch-forward-regexp)` /
+  `(isearch-backward-regexp)` → 交互命令，跑循环。
+- `(search-forward query)` / `(search-backward query)` /
+  `(search-forward-regexp pattern)` / `(search-backward-regexp pattern)` → 可直接
+  调用的业务函数：从 point 找下一个/上一个匹配、移动 point、返回范围或 `#f`，不读
+  键盘、不建 overlay、不回绕。向前停在匹配 end，向后停在匹配 start，便于连续调用；
+  与 isearch 接受后的 point 落点（start/end）不同。业务函数遇到非法 regexp 直接
+  抛错，由调用方处理。
 
 实现是 `lisp/core/isearch.scm` 的 `isearch-loop`：进入时先 apply 初始状态，之后
 每轮 `next-event`；Enter/C-g 先经 `isearch-apply!` 清理再以 status 退出。
@@ -195,11 +219,11 @@ overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
 
 | 文件 | 内容 |
 |---|---|
-| `crates/zako-lisp/src/search.rs` | 字面量匹配纯函数与 Rust 单测 |
-| `crates/zako-lisp/src/native/search.rs` | `%buffer-search-forward` / `-backward` |
+| `crates/zako-lisp/src/search.rs` | 字面量/regexp 匹配纯函数与 Rust 单测 |
+| `crates/zako-lisp/src/native/search.rs` | 四个 `%buffer-search-*` 原语 |
 | `crates/zako-lisp/src/native/buffer.rs` | `%overlay-remove` |
 | `lisp/core/isearch.scm` | 状态机、交互循环、业务函数、命令注册 |
-| `lisp/core/faces.scm` / `init.scm` | 两个 face、`C-s` / `C-r` 绑定 |
+| `lisp/core/faces.scm` / `init.scm` | 两个 face、四个搜索键位 |
 
 ## 6. 高亮
 
@@ -219,13 +243,15 @@ overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
 放在搜索原语旁（`crates/zako-lisp/src/search.rs` 或 `native/search.rs` 的
 `#[cfg(test)]`）：
 
-已落地 7 个 Rust 单测（`crates/zako-lisp/src/search.rs`）：
+已落地 12 个 Rust 单测（`crates/zako-lisp/src/search.rs`）：
 
 - 基本前后向、边界（0、末尾）。
 - 大小写敏感/不敏感（含 `É`/`é`）；smart-case 由 Scheme 测。
 - CJK、emoji：返回的 char index 不按字节切坏。
 - 非重叠重复：`"aaa"` 里搜 `"aa"`，重复前进只命中一次。
 - 空查询、越界 start 的行为。
+- literal 不解释正则元字符；regexp 命中字符类/数字，非法语法返回错误。
+- regexp 的 Unicode 大小写折叠、零宽前进、backward 跳过边界零宽匹配。
 - `%overlay-remove` 由 core-test 断言“删一次成功、再删返回 `#f`”。
 
 ### 7.2 `lisp/tests/core-test.scm`
@@ -235,18 +261,26 @@ overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
 
 ### 7.3 `lisp/tests/collab/isearch.scm`
 
-- 直接调 `search-forward` / `search-backward`：point、返回值、smart-case。
-- 直接调 `isearch-transition`：追加/退格/C-s/C-r/Enter/C-g 的状态变化；回绕与失败。
+- 直接调 `search-forward` / `search-backward` / `search-forward-regexp` /
+  `search-backward-regexp`：point、返回值、smart-case、非法 regexp 抛错。
+- 直接调 `isearch-transition`：追加/退格/C-s/C-r/Enter/C-g 的状态变化；回绕、失败、
+  regexp 模式、非法 regexp 恢复、零宽匹配前进。
 - 取消/接受的状态断言；交互层的 echo/overlay 由 TUI PTY 覆盖。
+- `lookup-key-exact` 断言 `C-M-s` / `C-M-r` 绑定。
 
 ### 7.4 TUI PTY
 
-`crates/zako/tests/tui/` 的 3 个用例：
+`crates/zako/tests/tui/` 的 5 个用例：
 
 - `tui_isearch_finds_and_accepts`：`C-s` + 输入 + Enter；光标落在匹配 start；
   重复 `C-s` 前进。
 - `tui_isearch_cancels_with_c_g`：搜索中光标跟随匹配，`C-g` 回到起点。
-- `tui_isearch_reports_failure_and_wrap`：`[Wrapped]` 瞬时提示、失败提示与光标保持。
+- `tui_isearch_reports_failure_and_wrap`：`[Wrapped]` 瞬时提示、失败提示与光标保持；
+  失败后切方向不漂移。
+- `tui_isearch_regexp_recovers_from_an_invalid_pattern`：`M-x` 进入 regexp 搜索、
+  非法 `(` 提示、Backspace 恢复、重复命中第二个数字。
+- `tui_isearch_regexp_binding_starts_regexp_mode`：PTY 直接发 `C-M-s`，确认终端解码
+  和 keymap 生效。
 
 `C-r` 的方向切换由 collab 状态机断言覆盖，未单独做 PTY 用例。
 
@@ -255,6 +289,7 @@ overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
 ```powershell
 target\debug\zako.exe lisp\tests\fixtures\cjk.txt
 # C-s 输入片段；C-s 重复；C-r 反向；Backspace；Enter；再 C-s 用上次查询；C-g
+# C-M-s 输入 [0-9]+ 或 ( ，观察命中 / Invalid regexp 恢复
 ```
 
 用 `--dump-frame=ansi` 可复核颜色。
@@ -264,7 +299,7 @@ target\debug\zako.exe lisp\tests\fixtures\cjk.txt
 已同步：
 
 - [`design.md`](design.md)：M4 状态；“偏离”表增加 isearch 条目（非重叠匹配、
-  忽略其他键、Esc 取消、单匹配高亮）。
+  忽略其他键、Esc 取消、单匹配高亮、Rust regexp 语法与零宽规则）。
 - [`impl.md`](impl.md)：M4 状态与 §6.7 实现取舍。
 - [`architecture.md`](architecture.md) §9：标注 isearch 已用嵌套循环落地。
 - [`testing.md`](testing.md)：新脚本、TUI 用例与实现位置。
@@ -280,10 +315,19 @@ target\debug\zako.exe lisp\tests\fixtures\cjk.txt
    清理路径；TUI PTY 用例。
 4. **文档与验证**：同步上述文档，`cargo xtask check --offline` 与
    `cargo xtask test --offline` 通过。
+5. **regexp 扩展**：`SearchMode::Regexp`、四个原语、状态机 `mode`/`error`、
+   `C-M-s`/`C-M-r`；非法正则与零宽匹配单独测试。
 
 ## 10. 风险与开放问题
 
 - **regex 依赖**：已确认并加入 workspace（`=1.13.2`），用于 Unicode 大小写折叠。
+- **regexp 语法**：使用 Rust `regex`，不支持反向引用和 lookaround；这是已记录的
+  偏离，不承诺 Emacs regexp 兼容。
+- **零宽匹配**：向前重复前进一个字符；向后忽略正好落在起点上的零宽匹配；零宽
+  匹配不高亮。极端模式（如只在 buffer 末尾空的 `$`）在向后搜索时可能表现为
+  “找不到”，属于可接受边界。
+- **`C-M-s` 终端编码**：Windows PTY 已验证；少数终端可能不发送 Ctrl+Alt 组合，
+  用 `M-x isearch-forward-regexp` 兜底。
 - **性能**：每次按键编译正则并扫描全 buffer；普通文件可接受，超大文件可能可感知。
   后续可缓存编译结果或按 buffer version 缓存。
 - **重复/重叠语义**：本轮明确非重叠；如果用户需要 Emacs 式重叠匹配，只改

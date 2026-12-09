@@ -51,6 +51,8 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 | isearch 其他键 | 执行对应命令 | 忽略并提示 `Key ignored` | v1 没有 `unread-command-events`，避免吞键或半执行 |
 | isearch Esc | Meta 前缀 | 取消搜索 | 终端没有统一的 Meta 报键；Esc 作取消更直观 |
 | isearch 高亮 | lazy highlight 所有可见匹配 | 只高亮当前匹配 | v1 不做视口扫描；后续可加，状态机接口不变 |
+| regexp 语法 | Emacs regexp | Rust `regex`；不支持反向引用/lookaround | 复用已有 `regex` 依赖，行为可测试、错误可展示 |
+| regexp 零宽匹配 | 可停在零宽位置 | 可命中但不绘制高亮；向前重复前进一个字符，向后忽略起点零宽 | 避免重复搜索原地打转，同时保留 `^`/`$`/`\b` 的可用性 |
 
 ## 1. 分层
 
@@ -304,6 +306,7 @@ crossterm 在 raw 模式下对字节的改写：
 | `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank | 同 |
 | `C-x u` | undo | 同 |
 | `C-s` / `C-r` | isearch-forward / isearch-backward | 同 |
+| `C-M-s` / `C-M-r` | isearch-forward-regexp / isearch-backward-regexp | 同 |
 | `C-x C-f/s/w` `C-x i` `C-x C-c` | 文件 | 同 |
 | `C-x b/k` | buffer | 同 |
 | `C-x 2/3/o/0/1` | window | 同 |
@@ -483,8 +486,8 @@ lisp/
 
 ### M4：搜索与编辑体验（约 1 周）
 
-- isearch 已落地：字面量增量搜索、smart-case、回绕、失败高亮，见
-  [`isearch.md`](isearch.md)。
+- isearch 已落地：字面量与 regexp 增量搜索、smart-case、回绕、失败/非法正则提示，
+  见 [`isearch.md`](isearch.md)。
 - undo boundary、完整 kill ring、mark/register 仍未做。
 - 验收：日常文本编辑不依赖 GUI。
 

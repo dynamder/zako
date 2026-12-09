@@ -17,7 +17,7 @@ Scheme core 已在同一日期落地；2026-12-09 的架构重构（P0–P4）�
 | M1 Buffer / 编辑 | 完成 | ropey、grapheme 编辑、undo、marker/overlay、UTF-8/16/GBK、CRLF/BOM |
 | M2 Scheme 核心 | 完成 | command-loop、keymap alias、`*scratch*`、eval-last-sexp、load-file、`*messages*` |
 | M3 窗口与模式 | 完成 | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
-| M4 搜索/编辑体验 | 部分 | isearch 已落地（字面量、smart-case、回绕、失败高亮，见 [`isearch.md`](isearch.md)）；完整 kill ring、register 等未做 |
+| M4 搜索/编辑体验 | 部分 | isearch 已落地（字面量 + regexp、smart-case、回绕、失败/非法正则提示，见 [`isearch.md`](isearch.md)）；完整 kill ring、register 等未做 |
 | M5 TUI polish | 部分 | paste/focus/resize 事件已接通；鼠标捕获暂不开启（保留终端选择）；颜色按终端默认；无 emoji 宽度策略 |
 | M6 高亮 / LSP | L0–L3 完成 | tree-sitter grammar/解析/高亮、通用缩进与结构导航、LSP 诊断/定义/hover；细节见 [`language.md`](language.md) |
 
@@ -233,31 +233,39 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
 
 ### 6.7 isearch（2026-12-10）
 
-- `crates/zako-lisp/src/search.rs` 是纯字面量匹配：`regex::escape` 后按需
-  `case_insensitive`，对外只暴露 char 位置；`native/search.rs` 注册
-  `%buffer-search-forward` / `%buffer-search-backward`，返回 `#(start end)` 或
-  `#()`。新增 `%overlay-remove` 用于精确清理搜索高亮。
-- `lisp/core/isearch.scm` 用 7 字段状态向量
-  `#(direction query origin match failing wrapped status)`；嵌套循环消费
-  `next-event`，策略（方向、回绕、smart-case、提示、失败保留）都在 Scheme。
+- `crates/zako-lisp/src/search.rs` 是纯匹配：`SearchMode::{Literal, Regexp}`，
+  literal 先 `regex::escape`，regexp 直接编译，大小写用
+  `RegexBuilder::case_insensitive`；对外只暴露 char 位置。`native/search.rs` 注册
+  `%buffer-search-forward` / `-backward` / `-regexp-forward` / `-regexp-backward`，
+  返回 `#(start end)` 或 `#()`；非法 regexp 返回 `Invalid regexp: ...` 的 Steel
+  错误，由 Scheme 捕获。新增 `%overlay-remove` 用于精确清理搜索高亮。
+- `lisp/core/isearch.scm` 用 9 字段状态向量
+  `#(mode direction query origin match failing wrapped error status)`；嵌套循环消费
+  `next-event`，策略（方向、回绕、smart-case、提示、失败/非法保留）都在 Scheme。
   `isearch-apply!` 每步调 `refresh-modelines`，mode-line 的 `Lx:y` 随搜索实时更新。
 - smart-case 用 `(not (string=? query (string-downcase query)))` 判定；大小写折叠
-  由 `regex = 1.13.2` 负责。`C-s` / `C-r` 绑定在 `init.scm`，face 在
-  `faces.scm`（`isearch` / `isearch-fail`）。
-- 业务函数 `search-forward` / `search-backward` 不回绕、不建 overlay；向前停在
-  匹配 end、向后停在匹配 start，便于连续调用。它们与交互循环的 point 落点不同。
-- 已记录的取舍：非重叠推进、其他键忽略、Esc 取消、只高亮当前匹配（见
-  [`design.md`](design.md) 偏离表）；`[Wrapped]` 是瞬时提示，下一键清除。
-- 覆盖：搜索模块 7 个 Rust 单测、`core-test.scm` 原语断言、
-  `lisp/tests/collab/isearch.scm` 状态机断言、3 个 TUI PTY 用例
-  （接受/前进、C-g 取消、失败与回绕提示）。
+  由 `regex = 1.13.2` 负责。字面量与 regexp 各自保存上次查询。
+  `C-s`/`C-r`、`C-M-s`/`C-M-r` 绑定在 `init.scm`，face 在 `faces.scm`
+  （`isearch` / `isearch-fail`）。
+- 零宽匹配：向前重复从匹配位置的下一个字符继续；backward 原语忽略正好落在
+  `START` 上的零宽匹配；零宽匹配不绘制 overlay。
+- 业务函数 `search-forward` / `search-backward` / `search-forward-regexp` /
+  `search-backward-regexp` 不回绕、不建 overlay；向前停在匹配 end、向后停在匹配
+  start，便于连续调用。它们与交互循环的 point 落点不同；regexp 版本遇到非法模式
+  直接抛错。
+- 已记录的取舍：非重叠推进、其他键忽略、Esc 取消、只高亮当前匹配、Rust regexp
+  语法、零宽规则（见 [`design.md`](design.md) 偏离表）；`[Wrapped]` 是瞬时提示，
+  下一键清除。
+- 覆盖：搜索模块 12 个 Rust 单测、`core-test.scm` 原语断言、
+  `lisp/tests/collab/isearch.scm` 状态机断言、5 个 TUI PTY 用例
+  （接受/前进、C-g 取消、失败与回绕、regexp 非法恢复、`C-M-s` 解码）。
 
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + collab 命令级测试。
 - release（磁盘 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
-- collab 测试覆盖：CJK 输入、grapheme 删除、undo、isearch 状态机、命令分发、
+- collab 测试覆盖：CJK 输入、grapheme 删除、undo、isearch/regexp 状态机、命令分发、
   文件保存、分屏、CRLF/GBK/UTF-16LE 往返。
 - CRLF 往返：`one\r\ntwo\r\n` + 追加 → 仍全 CRLF；GBK/UTF-16LE+BOM 保持原编码。
 
@@ -282,8 +290,9 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
    参数），因为模块内的绑定带 mangling，从 `vars.scm` 里 `eval` 符号拿不到。`load`
    会重跑顶层注册，所以"改命令定义后重新 load"仍然有效；单独 `eval` 一个已注册命令
    的 `define` 不会再刷新命令表。
-9. **core 完全从磁盘加载**（M6-0）：20 个 core 文件都是 `require` 模块，各自声明
-    `require`/`provide`；`init.scm` 是组合根（require 其余 19 个），被 Rust `load` 后
+9. **core 完全从磁盘加载**（M6-0）：21 个 core 文件都是 `require` 模块，各自声明
+    `require`/`provide`；`init.scm` 是组合根（require 其余 19 个；`lsp.scm` 由 LSP
+    扩展加载），被 Rust `load` 后
     把其余模块拉进全局环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`
     （`ZAKO_CORE_DIR`、当前目录或可执行文件祖先），找不到会明确报错。模块缓存意味着
     `C-c C-l` 重载 core 文件只在首次生效——热重载语义待单独设计，见

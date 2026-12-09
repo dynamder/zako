@@ -47,10 +47,11 @@ collab 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
 force 保存并重试。`kill-buffer` 对已修改 buffer 返回 `#f` 并保留 buffer，
 `kill-buffer-force` 才真正删除。
 
-isearch 是按这个约定拆的：`isearch-forward` / `isearch-backward` 是读按键的交互
-循环；`search-forward` / `search-backward` 是不回绕、不建 overlay 的业务函数；
-`isearch-transition` 只读 buffer、返回新状态，供 collab 脚本直接断言。真实按键
-路径由 TUI PTY 覆盖。
+isearch 是按这个约定拆的：`isearch-forward` / `isearch-backward`（以及
+`isearch-forward-regexp` / `isearch-backward-regexp`）是读按键的交互循环；
+`search-forward` / `search-backward`（以及 regexp 版本）是不回绕、不建 overlay 的
+业务函数；`isearch-transition` 只读 buffer、返回新状态，供 collab 脚本直接断言。
+真实按键路径由 TUI PTY 覆盖。
 
 ## 2. 测试脚本
 
@@ -159,7 +160,7 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
   `crates/zako/tests/tui/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
   空格和末尾空行），光标位置单独断言，不写进快照；
 - TUI 输入只注入固定按键：字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`、`C-s` / `C-r`、
-  `Enter`、`Backspace`；
+  `C-M-s` / `C-M-r`、`Enter`、`Backspace`；
 - 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
   `?25h`（恢复光标）。
 
@@ -174,6 +175,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `tui_isearch_finds_and_accepts` | `C-s` 增量输入、Enter 接受、重复搜索前进 |
 | `tui_isearch_cancels_with_c_g` | 搜索中 point 跟随匹配，`C-g` 回到起点 |
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
+| `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
+| `tui_isearch_regexp_binding_starts_regexp_mode` | `C-M-s` 的终端解码与 keymap |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
 | `tui_quit_restores_the_terminal` | `C-q` 退出码、离开 alternate screen、恢复光标 |
 
