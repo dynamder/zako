@@ -87,9 +87,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |window: usize, start: usize| -> Result<(), SteelErr> {
             let mut editor = rt.editor.lock();
             editor
-                .window_mut(win_of(window))
-                .map_err(core_err)?
-                .set_start(CharPos::new(start));
+                .set_window_start(win_of(window), CharPos::new(start))
+                .map_err(core_err)?;
             Ok(())
         }
     });

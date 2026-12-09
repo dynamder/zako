@@ -158,6 +158,14 @@ impl Editor {
             .ok_or_else(|| CoreError::NoSuchWindow(crate::ids::key_to_u64(id)))
     }
 
+    /// Move the viewport start, clamped to the buffer end.
+    pub fn set_window_start(&mut self, window: WindowId, start: CharPos) -> Result<()> {
+        let buffer = self.window(window)?.buffer();
+        let end = self.buffer(buffer)?.end();
+        self.window_mut(window)?.set_start(start.min(end));
+        Ok(())
+    }
+
     pub fn selected_frame(&self) -> &Frame {
         self.frames
             .get(self.selected_frame)
@@ -627,6 +635,19 @@ mod tests {
         assert_eq!(editor.windows.len(), 1);
         assert_eq!(editor.selected_window_id(), first);
         assert!(editor.delete_window(first).is_err());
+    }
+
+    #[test]
+    fn window_start_clamps_to_buffer_end() {
+        let mut editor = Editor::new((80, 24));
+        let window = editor.selected_window_id();
+        editor
+            .buffer_mut(editor.current_buffer_id())
+            .unwrap()
+            .set_text("one\ntwo\n");
+        let end = editor.current_buffer().end();
+        editor.set_window_start(window, CharPos::new(999)).unwrap();
+        assert_eq!(editor.window(window).unwrap().start(), end);
     }
 
     #[test]

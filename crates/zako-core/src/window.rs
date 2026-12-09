@@ -36,7 +36,7 @@ impl Window {
         self.buffer
     }
 
-    pub fn set_buffer(&mut self, buffer: BufferId) {
+    pub(crate) fn set_buffer(&mut self, buffer: BufferId) {
         self.buffer = buffer;
     }
 
@@ -44,7 +44,7 @@ impl Window {
         self.start
     }
 
-    pub fn set_start(&mut self, start: CharPos) {
+    pub(crate) fn set_start(&mut self, start: CharPos) {
         self.start = start;
     }
 
