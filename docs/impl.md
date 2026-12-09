@@ -144,8 +144,9 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
 
 - `Chrome` 从 `zako-render` 移到 `zako-core`，作为 `Editor.chrome`；模型只有一个锁。
 - `build_frame(&Editor)` 不再接收 chrome，成为纯函数；`Runtime::view()` 只读。
-- `Runtime` 拆成 `finalize` / `view` / `commit`：`finalize` 做 scroll 归一化、
-  derived cache 刷新和 LSP drain；`commit` 才递增 `committed_version` 并发布。
+- `Runtime` 拆成 `finalize` / `view` / `commit`：`finalize` 做水平滚动、derived cache
+  刷新和 LSP drain（垂直起点已随 point 移动同步）；`commit` 才递增
+  `committed_version` 并发布。
 - `%next-event` 在阻塞前 commit，渲染节拍由 runtime 掌握；`%redisplay` 保留为强制发布。
 - 每会话 `cwd` 进了 `Runtime`，文件与 LSP 原语不再读进程 cwd；`OwnerOptions.cwd`
   留出了 daemon 按会话指定工作目录的入口。
@@ -241,28 +242,39 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
   `RegexBuilder::case_insensitive`；对外只暴露 char 位置。`native/search.rs` 注册
   `%buffer-search-forward` / `-backward` / `-regexp-forward` / `-regexp-backward`，
   返回 `#(start end)` 或 `#()`；非法 regexp 返回 `Invalid regexp: ...` 的 Steel
-  错误，由 Scheme 捕获。新增 `%overlay-remove` 用于精确清理搜索高亮。
+  错误，由 Scheme 捕获。`find_all_in` 是可见范围高亮用的批量版本：
+  `%buffer-search-all` / `%buffer-search-regexp-all` 返回
+  `#(#(start end) ...)`，非重叠、只取 `START <= start < END`、跳过零宽、按
+  `LIMIT` 限制检查的匹配数。新增 `%overlay-remove` 用于精确清理搜索高亮。
+- 可见范围：`Editor::visible_range` 读当前 `window.start` + `text_rows`，返回
+  行对齐 char 区间；`native/window.rs` 暴露 `%window-visible-range`。为了让这个
+  原语在 `goto-char` 之后就是真当前值，`%set-buffer-point!` 调用
+  `Editor::follow_point`，只同步选中窗口的垂直起点；`ensure_point_visible` 与
+  `follow_point` 共用 `vertical_start`，水平滚动仍留在 `finalize`。
 - `lisp/core/isearch.scm` 用 9 字段状态向量
   `#(mode direction query origin match failing wrapped error status)`；嵌套循环消费
   `next-event`，策略（方向、回绕、smart-case、提示、失败/非法保留）都在 Scheme。
-  `isearch-apply!` 每步调 `refresh-modelines`，mode-line 的 `Lx:y` 随搜索实时更新。
+  `isearch-apply!` 每步先清旧 overlay、移动 point，再用可见区间重算 lazy/active
+  overlay，并调 `refresh-modelines`；overlay id 列表存 box 供异常清理。
+  mode-line 的 `Lx:y` 随搜索实时更新。
 - smart-case 用 `(not (string=? query (string-downcase query)))` 判定；大小写折叠
   由 `regex = 1.13.2` 负责。字面量与 regexp 各自保存上次查询。
   `C-s`/`C-r`、`C-M-s`/`C-M-r` 绑定在 `init.scm`，face 在 `faces.scm`
-  （`isearch` / `isearch-fail`）。
+  （`isearch` 亮黄、`isearch-lazy` 普通黄、`isearch-fail` 红底）。
 - 零宽匹配：向前重复从匹配位置的下一个字符继续；backward 原语忽略正好落在
   `START` 上的零宽匹配；零宽匹配不绘制 overlay。
 - 业务函数 `search-forward` / `search-backward` / `search-forward-regexp` /
   `search-backward-regexp` 不回绕、不建 overlay；向前停在匹配 end、向后停在匹配
   start，便于连续调用。它们与交互循环的 point 落点不同；regexp 版本遇到非法模式
   直接抛错。
-- 已记录的取舍：非重叠推进、其他键忽略、Esc 取消、只高亮当前匹配、Rust regexp
-  语法、零宽规则（见 [`design.md`](design.md) 偏离表）；`[Wrapped]` 是瞬时提示，
-  下一键清除。
-- 覆盖：搜索模块 15 个 Rust 单测（含 query-replace 的捕获组）、
-  `core-test.scm` 原语断言、`lisp/tests/collab/isearch.scm` 状态机断言、
-  5 个 TUI PTY 用例
-  （接受/前进、C-g 取消、失败与回绕、regexp 非法恢复、`C-M-s` 解码）。
+- 已记录的取舍：非重叠推进、其他键忽略、Esc 取消、Rust regexp 语法、零宽规则、
+  可见范围高亮上限 1000（见 [`design.md`](design.md) 偏离表）；`[Wrapped]` 是
+  瞬时提示，下一键清除。
+- 覆盖：搜索模块 21 个 Rust 单测（含 query-replace 的捕获组与 `find_all_in`）、
+  `editor.rs` 的 `follow_point` / `visible_range` 单测、`core-test.scm` 原语断言、
+  `lisp/tests/collab/isearch.scm` 状态机断言、7 个 TUI PTY 用例
+  （接受/前进、C-g 取消、失败与回绕、regexp 非法恢复、`C-M-s` 解码、
+  可见匹配 active/lazy 配色、跨视口滚动重算）。
 
 ### 6.8 query-replace（2026-12-10）
 

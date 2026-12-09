@@ -73,7 +73,8 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 ClientMessage ──▶ update (Scheme, owner thread)
                       │
                       ▼
-                 finalize (Rust)      归一化：scroll、derived cache（LSP 在事件泵里 poll）
+                 finalize (Rust)      归一化：水平滚动、derived cache（垂直起点已随 point
+                                      移动同步；LSP 在事件泵里 poll）
                       │
                       ▼
                  view(&Editor)        纯函数：Editor → FrameDisplay
@@ -87,7 +88,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
   selected frame 是私有状态，外部只能通过访问器读写；buffer point / window start
   由方法维护不变量（不允许越界或悬垂窗口）。
 - **Update** 是 `lisp/core` 的命令循环与事件处理，运行在 owner 线程。
-- **finalize** 是唯一允许在 view 之前改 model 的阶段。
+- **finalize** 是 view 之前最后的归一化阶段；垂直窗口起点在 update 期间由
+  `%set-buffer-point!` 同步，finalize 仍负责水平滚动与兜底。
 - **View** 是 `zako_render::build_frame(&Editor) -> FrameDisplay`。
 
 **状态**：P0 已完成。`Chrome` 在 `Editor` 内，`build_frame(&Editor)` 是纯函数；
@@ -172,8 +174,9 @@ LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载
 ### 3.5 尺寸
 
 canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
-Scheme 调 `%resize-frame!` 更新 frame；`finalize` 的 `ensure_point_visible` 使用同一
-尺寸。`Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
+Scheme 调 `%resize-frame!` 更新 frame；`relayout` 与 `finalize` 的
+`ensure_point_visible` 使用同一尺寸，并在 relayout 后同步选中窗口的垂直起点。
+`Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 
 ## 4. 客户端上下文（2026-12-09 修订）

@@ -117,7 +117,7 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 | regexp 语法 | Emacs regexp | Rust `regex` | 复用已有依赖与错误提示 |
 | `\,` | Lisp 求值 | 报错 | 不在 v1 安全模型内 |
 | region / 反向 / delimited | 支持 | 只做 point 到末尾的向前替换 | 先固定最小可用闭环 |
-| lazy highlight | 高亮其他匹配 | 只高亮当前匹配 | 与 isearch 一致 |
+| lazy highlight | 高亮其他匹配 | 只高亮当前匹配 | query-replace 未做；isearch 已做可见范围 lazy highlight |
 
 ## 8. 分层与实现落点
 

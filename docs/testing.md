@@ -177,6 +177,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `tui_typing_does_not_reach_the_cli_context` | TUI 输入进入 session buffer，CLI 私有 context 仍为空 |
 | `tui_find_file_prompt_cancels_with_c_g` | `C-x C-f` 提示符、光标位置、`C-g` 取消并回到 buffer |
 | `tui_isearch_finds_and_accepts` | `C-s` 增量输入、Enter 接受、重复搜索前进 |
+| `tui_isearch_highlights_visible_matches` | 可见匹配 active/lazy 两种底色、Enter 清除、失败只留 fail |
+| `tui_isearch_lazy_highlights_follow_scrolling` | 重复 `C-s` 滚动后新视口的 active/lazy 底色正确 |
 | `tui_isearch_cancels_with_c_g` | 搜索中 point 跟随匹配，`C-g` 回到起点 |
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
@@ -206,6 +208,8 @@ cargo insta review
 daemon 和 TUI 的 `APPDATA` / `XDG_CONFIG_HOME` / `LOCALAPPDATA` /
 `XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<pid>-<n>`，避免用户 init
 和共享 Steel 缓存影响快照。等待一律是带超时的轮询，不用固定 sleep。
+harness 会从子进程环境移除 `NO_COLOR`：crossterm 在检测到它时会关闭颜色，
+否则 `vt100` 读不到 cell 底色。
 
 一个测试独占一个 daemon；`Daemon::eval` 取 `&mut self`，所以同一测试不会并发
 发起 eval。owner 线程会把多个 client 的 eval 串行执行，但到达顺序不是测试契约：
