@@ -68,8 +68,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
 - **finalize** 是唯一允许在 view 之前改 model 的阶段。
 - **View** 是 `zako_render::build_frame(&Editor) -> FrameDisplay`。
 
-**状态**：P0 正在按此收敛。当前 `Runtime::build_display` 仍在 view 前做
-`pump_lsp` / `sync_lsp` / `lang.refresh` / `ensure_point_visible`。
+**状态**：P0 已完成。`Chrome` 在 `Editor` 内，`build_frame(&Editor)` 是纯函数；
+`Runtime` 拆成 `finalize` / `view` / `commit`，`%next-event` 在阻塞前 commit。
 
 ### 2.2 为什么不是完整 Elm
 
@@ -183,7 +183,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 进行中 |
+| P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 完成 |
 | P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 未开始 |
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt`；异步 task 原语 | 未开始 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 走同一客户端 | 未开始 |

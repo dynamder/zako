@@ -32,6 +32,9 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 - `Editor` 放在 `Arc<parking_lot::Mutex<Editor>>`；只有 owner 线程 lock。
 - 快照走 `zako_render::RenderSlot`（`Mutex<Option<Arc<FrameDisplay>>> + Condvar`），
   latest-wins；owner 的 `publish` 永不阻塞。
+- `build_frame(&Editor)` 是纯函数；`Chrome`（minibuffer/echo）存在 `Editor` 里，
+  不再有第二个锁。`%next-event` 在阻塞前执行 finalize + publish，`%redisplay` 是
+  强制立即 finalize + publish（P1 会把它从命令循环里移除）。
 - 输入走 crossbeam unbounded channel；`%next-event` 是唯一阻塞点。
 - 终端清理：`TerminalGuard` + panic hook，严格按 design 5.2：
   `disable_raw_mode` → `LeaveAlternateScreen`（单独）→ `Show` → 分别关 mouse/paste/focus
@@ -45,7 +48,7 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 
 | crate | 内容 |
 |---|---|
-| `zako-core` | `buffer.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` |
+| `zako-core` | `buffer.rs` `chrome.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` |
 | `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs`、`sexp.rs`（tree-sitter 之上的 sexp 原语） |
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs` |
@@ -93,7 +96,6 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 - 热重载：`M-x load-file` 重跑文件；C-x C-e 在 scratch 里定义命令后 M-x 立即可见。
 
 ## 6. 与 design 的差异（已确认或实现性取舍）
-
 1. **LineDisplay 用“已展开 tab、已裁剪的显示串 + face runs”**，不是 `chars: Range`。
    原因：tab 展开/hscroll 需要列宽，owner 侧算最稳；UI 仍不持锁不碰 Editor。
 2. **`FrameDisplay` 增加 cursor 字段**（绝对 cell 坐标）。design 没列，但 UI 需要。
@@ -111,6 +113,17 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
    候选顺序是 `STEEL_HOME`、`ZAKO_STEEL_HOME`、`%LOCALAPPDATA%\zako\steel`、
    `target/steel-home`。xtask 会把 `STEEL_HOME` 注入 `cargo test`/`run` 的子进程，
    所以测试不要自己 `set_var`。
+
+### 6.1 P0 重构（2026-12-09）
+
+- `Chrome` 从 `zako-render` 移到 `zako-core`，作为 `Editor.chrome`；模型只有一个锁。
+- `build_frame(&Editor)` 不再接收 chrome，成为纯函数；`Runtime::view()` 只读。
+- `Runtime` 拆成 `finalize` / `view` / `commit`：`finalize` 做 scroll 归一化、
+  derived cache 刷新和 LSP drain；`commit` 才递增 `committed_version` 并发布。
+- `%next-event` 在阻塞前 commit，渲染节拍由 runtime 掌握；`%redisplay` 保留为强制发布。
+- 每会话 `cwd` 进了 `Runtime`，文件与 LSP 原语不再读进程 cwd；`OwnerOptions.cwd`
+  留出了 daemon 按会话指定工作目录的入口。
+- 新增不变量测试：帧幂等、尺寸往返、`view` 不改 model、不推进版本。
 
 ## 7. 实测
 
@@ -163,6 +176,8 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
     遍历 cwd 下所有 `.scm`），大仓库启动慢；超时 15 s。默认不自动启动，`M-x lsp-start`。
 14. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能
     不受影响；`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
+15. **P0 暂时双发布**：命令循环还保留显式 `%redisplay`，`%next-event` 又会 commit，
+    同一条命令会发布两次。P1 把 `%redisplay` 从 core 循环里移除后消失。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 
