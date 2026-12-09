@@ -74,10 +74,10 @@ impl Listener {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            return Ok(Self::Unix {
+            Ok(Self::Unix {
                 listener: UnixListener::bind(&path)?,
                 path,
-            });
+            })
         }
         #[cfg(windows)]
         {
@@ -119,7 +119,7 @@ pub fn connect(endpoint: &str) -> io::Result<Connection> {
     }
     #[cfg(unix)]
     {
-        return Ok(Connection::Unix(UnixStream::connect(endpoint)?));
+        Ok(Connection::Unix(UnixStream::connect(endpoint)?))
     }
     #[cfg(windows)]
     {
