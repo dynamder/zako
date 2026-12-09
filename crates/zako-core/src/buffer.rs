@@ -13,9 +13,16 @@ use crate::encoding::{self, Eol, TextEncoding};
 use crate::error::{CoreError, Result};
 use crate::grapheme;
 use crate::highlight::HighlightLayer;
+use crate::ids::ClientId;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
 use crate::undo::UndoLog;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferVisibility {
+    Shared,
+    Private(ClientId),
+}
 
 #[derive(Debug)]
 pub struct Buffer {
@@ -40,6 +47,9 @@ pub struct Buffer {
     pub highlight: Option<HighlightLayer>,
     /// Pushed by the language server; the renderer underlines the ranges.
     pub diagnostics: Vec<Diagnostic>,
+    /// Shared buffers are visible to every client; private buffers only to
+    /// their owner. This is a UI visibility rule, not a security boundary.
+    pub visibility: BufferVisibility,
 }
 
 impl Buffer {
@@ -63,6 +73,7 @@ impl Buffer {
             language: None,
             highlight: None,
             diagnostics: Vec::new(),
+            visibility: BufferVisibility::Shared,
         }
     }
 

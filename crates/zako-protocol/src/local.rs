@@ -9,11 +9,13 @@ use crossbeam_channel::{Receiver, Sender};
 use zako_render::RenderSlot;
 
 use crate::{
-    Client, ClientEnvelope, ClientMessage, InterruptFn, ServerEnvelope, ServerMessage, SessionId,
+    Client, ClientEnvelope, ClientId, ClientMessage, InterruptFn, ServerEnvelope, ServerMessage,
+    SessionId,
 };
 
 pub struct LocalClient {
     session: SessionId,
+    client: Option<ClientId>,
     requests: Sender<ClientEnvelope>,
     replies: Receiver<ServerEnvelope>,
     frames: Arc<RenderSlot>,
@@ -23,8 +25,10 @@ pub struct LocalClient {
 }
 
 impl LocalClient {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         session: SessionId,
+        client: Option<ClientId>,
         requests: Sender<ClientEnvelope>,
         replies: Receiver<ServerEnvelope>,
         frames: Arc<RenderSlot>,
@@ -34,6 +38,7 @@ impl LocalClient {
     ) -> Arc<Self> {
         Arc::new(Self {
             session,
+            client,
             requests,
             replies,
             frames,
@@ -48,6 +53,7 @@ impl Client for LocalClient {
     fn send(&self, message: ClientMessage) {
         let _ = self.requests.send(ClientEnvelope {
             session: self.session,
+            client: self.client,
             body: message,
         });
     }

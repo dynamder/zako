@@ -50,13 +50,19 @@
       (lambda (error) (%session-eval-failed! (value->string error)))
       (eval (read (open-input-string source))))))
 
-;; CLI / AI eval requests. The request id stays in the runtime; the result is
-;; sent back through the transport.
+;; CLI / AI eval requests. The eval runs in the client's private context
+;; buffer; the request id stays in the runtime and the result is sent back
+;; through the transport.
 (on-async 'zako-client/eval
   (lambda (source)
+    (%client-eval-begin!)
     (with-handler
-      (lambda (error) (%client-eval-failed! (value->string error)))
-      (%client-eval-result! (value->string (eval (read (open-input-string source))))))))
+      (lambda (error)
+        (%client-eval-failed! (value->string error))
+        (%client-eval-end!))
+      (begin
+        (%client-eval-result! (value->string (eval (read (open-input-string source)))))
+        (%client-eval-end!)))))
 
 ;; The Rust side serializes this value; Scheme owns the shape.
 (on-async 'zako-client/state

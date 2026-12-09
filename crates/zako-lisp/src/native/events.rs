@@ -33,7 +33,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     return Ok(event_value(event));
                 }
                 while let Ok(envelope) = rt.mailbox.try_recv() {
-                    if let Some(event) = rt.handle_client(envelope.body) {
+                    if let Some(event) = rt.handle_client(envelope) {
                         if matches!(event, InputEvent::Quit) {
                             rt.request_quit();
                         }
@@ -82,7 +82,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     },
                     recv(rt.mailbox) -> message => match message {
                         Ok(envelope) => {
-                            if let Some(event) = rt.handle_client(envelope.body) {
+                            if let Some(event) = rt.handle_client(envelope) {
                                 break event;
                             }
                         }
@@ -112,6 +112,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%session-eval-failed!", |rt| {
         move |message: String| {
             rt.session_eval_failed(message);
+        }
+    });
+    prim(engine, &rt, "%client-eval-begin!", |rt| {
+        move || -> Result<(), SteelErr> { rt.begin_client_eval().map_err(err) }
+    });
+    prim(engine, &rt, "%client-eval-end!", |rt| {
+        move || {
+            rt.end_client_eval();
         }
     });
     prim(engine, &rt, "%client-eval-result!", |rt| {

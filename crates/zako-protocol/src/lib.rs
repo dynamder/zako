@@ -8,32 +8,40 @@
 //! session, so it is always `SessionId(0)`; multi-session routing only fills in
 //! the field.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
+pub use zako_core::ClientId;
 use zako_core::InputEvent;
 use zako_render::FrameDisplay;
 
 pub mod local;
+pub mod remote;
+pub mod transport;
 
 pub use local::LocalClient;
+pub use remote::RemoteClient;
 
 pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
+
+/// Per-client reply routes shared by the daemon transport and the owner.
+pub type ReplyRoutes = Arc<Mutex<HashMap<ClientId, Sender<ServerEnvelope>>>>;
+
+pub fn reply_routes() -> ReplyRoutes {
+    Arc::new(Mutex::new(HashMap::new()))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionId(pub u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientId(pub u64);
-
-/// Write capability. The owner thread always holds the model; a client only
-/// holds the right to send mutating messages. The epoch invalidates messages
-/// from a previous holder.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Lease {
-    pub holder: ClientId,
-    pub epoch: u64,
+pub enum ClientRole {
+    Tui,
+    Cli,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,27 +70,55 @@ pub enum QueryResult {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMessage {
+    /// First message on a connection. The daemon assigns the client id.
+    Attach {
+        role: ClientRole,
+        cwd: PathBuf,
+        name: String,
+    },
     Input(InputEvent),
-    Query { id: u64, query: Query },
-    Eval { id: u64, source: String },
+    Query {
+        id: u64,
+        query: Query,
+    },
+    Eval {
+        id: u64,
+        source: String,
+    },
+    Interrupt,
+    /// Close this connection without stopping the session.
+    Detach,
+    /// Stop the whole session. Only the TUI/owner should send this.
     Quit,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMessage {
+    Attached {
+        client: ClientId,
+        session: SessionId,
+    },
     Frame(Arc<FrameDisplay>),
-    Reply { id: u64, result: QueryResult },
+    Reply {
+        id: u64,
+        result: QueryResult,
+    },
     Status(String),
+    Detached,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Envelope<T> {
+pub struct ClientEnvelope {
     pub session: SessionId,
-    pub body: T,
+    pub client: Option<ClientId>,
+    pub body: ClientMessage,
 }
 
-pub type ClientEnvelope = Envelope<ClientMessage>;
-pub type ServerEnvelope = Envelope<ServerMessage>;
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ServerEnvelope {
+    pub session: SessionId,
+    pub body: ServerMessage,
+}
 
 /// What a frontend needs from a session. TUI and CLI only speak this trait;
 /// they never touch the editor or the Scheme engine.
@@ -92,6 +128,10 @@ pub trait Client: Send + Sync {
     fn recv_timeout(&self, timeout: Duration) -> Option<ServerMessage>;
     /// Abort a running command. Idle sessions must not be interrupted.
     fn interrupt(&self);
+    /// Close this client without stopping the session.
+    fn detach(&self) {
+        self.send(ClientMessage::Detach);
+    }
     /// Ask the session to quit; the frontend still owns terminal cleanup.
     fn quit(&self);
     /// True once the session has published its final quit.
@@ -115,10 +155,21 @@ mod tests {
         let messages = [
             ClientEnvelope {
                 session: SessionId(0),
+                client: None,
+                body: ClientMessage::Attach {
+                    role: ClientRole::Cli,
+                    cwd: PathBuf::from("D:/ws"),
+                    name: "ai".to_string(),
+                },
+            },
+            ClientEnvelope {
+                session: SessionId(0),
+                client: Some(ClientId(1)),
                 body: ClientMessage::Input(InputEvent::Key(zako_core::KeyInput::press("C-x"))),
             },
             ClientEnvelope {
                 session: SessionId(0),
+                client: Some(ClientId(1)),
                 body: ClientMessage::Query {
                     id: 7,
                     query: Query::Frame,
@@ -126,6 +177,7 @@ mod tests {
             },
             ClientEnvelope {
                 session: SessionId(0),
+                client: Some(ClientId(1)),
                 body: ClientMessage::Eval {
                     id: 8,
                     source: "(+ 1 2)".to_string(),
@@ -133,6 +185,12 @@ mod tests {
             },
             ClientEnvelope {
                 session: SessionId(0),
+                client: Some(ClientId(1)),
+                body: ClientMessage::Detach,
+            },
+            ClientEnvelope {
+                session: SessionId(0),
+                client: Some(ClientId(1)),
                 body: ClientMessage::Quit,
             },
         ];

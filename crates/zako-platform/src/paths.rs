@@ -58,6 +58,39 @@ pub fn init_file() -> PathBuf {
     config_dir().join("init.scm")
 }
 
+/// Default local endpoint for the session daemon.
+///
+/// Windows uses a per-user named pipe; Unix uses a socket in the per-user data
+/// directory. The session id is not part of the name yet because v1 has one
+/// session.
+pub fn endpoint() -> String {
+    #[cfg(windows)]
+    {
+        let user = env::var("USERNAME")
+            .or_else(|_| env::var("USER"))
+            .unwrap_or_else(|_| "user".to_string());
+        let user: String = user
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+            .collect();
+        format!(r"\\.\pipe\zako-{user}")
+    }
+    #[cfg(unix)]
+    {
+        data_dir().join("zako.sock").to_string_lossy().into_owned()
+    }
+}
+
+/// Create the endpoint's parent directory when it has one.
+pub fn prepare_endpoint() -> io::Result<String> {
+    let endpoint = endpoint();
+    #[cfg(unix)]
+    if let Some(parent) = Path::new(&endpoint).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(endpoint)
+}
+
 /// Directory holding the Scheme core (`init.scm` plus its modules).
 ///
 /// The core always comes from disk; there is no embedded copy. Search order:

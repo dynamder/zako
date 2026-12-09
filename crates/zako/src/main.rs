@@ -1,6 +1,7 @@
 //! zako entry point: terminal UI by default, CLI and headless modes for tests.
 
 mod cli;
+mod daemon;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -13,7 +14,10 @@ use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
 use zako_lisp::{HeadlessOptions, OwnerOptions, SnapshotMode, Source, run_headless, spawn};
-use zako_protocol::{Client, ClientMessage, LocalClient, Query, QueryResult, SessionId};
+use zako_protocol::{
+    Client, ClientId, ClientMessage, ClientRole, LocalClient, Query, QueryResult, RemoteClient,
+    SessionId,
+};
 use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -51,6 +55,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Mode::OneShot(one_shot) => run_one_shot(one_shot, options.core_dir),
         Mode::Batch(batch) => run_batch(options.core_dir, batch),
         Mode::Keys(keys) => run_keys(options.core_dir, keys),
+        Mode::Daemon => daemon::run(options.core_dir),
     }
 }
 
@@ -120,6 +125,7 @@ fn start_session(
     file: Option<PathBuf>,
     core_dir: Option<PathBuf>,
     size: (u16, u16),
+    role: ClientRole,
 ) -> Result<LocalSession, String> {
     let editor = Arc::new(Mutex::new(Editor::new(size)));
     if let Some(path) = file {
@@ -130,6 +136,7 @@ fn start_session(
     }
 
     let render = RenderSlot::new();
+    let reply_routes = zako_protocol::reply_routes();
     let (requests, mailbox) = unbounded();
     let (replies, reply_rx) = unbounded();
     let waiting = Arc::new(AtomicBool::new(false));
@@ -141,6 +148,7 @@ fn start_session(
         zako_lisp::OwnerChannels {
             mailbox,
             replies,
+            reply_routes,
             render: render.clone(),
             editor,
             waiting: waiting.clone(),
@@ -170,6 +178,7 @@ fn start_session(
 
     let client = LocalClient::new(
         SessionId(0),
+        Some(ClientId(1)),
         requests,
         reply_rx,
         render,
@@ -177,6 +186,11 @@ fn start_session(
         quit,
         interrupt,
     );
+    client.send(ClientMessage::Attach {
+        role,
+        cwd: std::env::current_dir().unwrap_or_default(),
+        name: format!("{role:?}"),
+    });
     Ok(LocalSession { client, handle })
 }
 
@@ -185,13 +199,30 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
         return Err("not a terminal; use --cli, --batch or --keys".to_string());
     }
     let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
-    let session = start_session(options.file, core_dir, (width, height))?;
 
     let startup = if options.panic_after_start {
         zako_tui::Startup::PanicAfterFirstFrame
     } else {
         zako_tui::Startup::Normal
     };
+
+    if options.connect {
+        let endpoint =
+            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
+        let client = RemoteClient::connect(
+            &endpoint,
+            ClientRole::Tui,
+            std::env::current_dir().unwrap_or_default(),
+            "tui".to_string(),
+            Arc::new(|| {}),
+        )
+        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+        let ui_result = zako_tui::run_ui(client.clone(), startup);
+        client.detach();
+        return ui_result.map_err(|error| format!("terminal: {error}"));
+    }
+
+    let session = start_session(options.file, core_dir, (width, height), ClientRole::Tui)?;
     let ui_result = zako_tui::run_ui(session.client.clone(), startup);
     if ui_result.is_err() {
         session.client.quit();
@@ -206,7 +237,23 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
 }
 
 fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
-    let session = start_session(options.file, core_dir, (80, 24))?;
+    if options.connect {
+        let endpoint =
+            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
+        let client = RemoteClient::connect(
+            &endpoint,
+            ClientRole::Cli,
+            std::env::current_dir().unwrap_or_default(),
+            "cli".to_string(),
+            Arc::new(|| {}),
+        )
+        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+        let result = cli::run(client.clone());
+        client.detach();
+        return result;
+    }
+
+    let session = start_session(options.file, core_dir, (80, 24), ClientRole::Cli)?;
     let result = cli::run(session.client.clone());
     session.client.quit();
     let owner_result = session
@@ -218,7 +265,12 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
 }
 
 fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
-    let session = start_session(options.file.clone(), core_dir, options.size)?;
+    let session = start_session(
+        options.file.clone(),
+        core_dir,
+        options.size,
+        ClientRole::Cli,
+    )?;
     let client = session.client.clone();
     let result = match &options.action {
         OneShotAction::Query(path) => query_result(&client, path),
@@ -338,6 +390,7 @@ struct Options {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
+    Daemon,
     Tui(TuiOptions),
     Cli(CliOptions),
     OneShot(OneShotOptions),
@@ -349,11 +402,13 @@ enum Mode {
 struct TuiOptions {
     file: Option<PathBuf>,
     panic_after_start: bool,
+    connect: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct CliOptions {
     file: Option<PathBuf>,
+    connect: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -388,6 +443,8 @@ struct KeysOptions {
 }
 
 struct RawArgs {
+    daemon: bool,
+    connect: bool,
     batch: Option<PathBuf>,
     cli: bool,
     query: Option<String>,
@@ -472,11 +529,33 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         frame: raw.dump_frame,
         buffer: raw.dump_buffer,
     };
+    if raw.daemon {
+        if raw.connect
+            || raw.cli
+            || raw.batch.is_some()
+            || raw.keys.is_some()
+            || raw.query.is_some()
+            || raw.eval.is_some()
+            || raw.file.is_some()
+            || raw.init.is_some()
+            || raw.bless
+            || raw.snapshots.is_some()
+            || raw.panic_after_start
+            || output.frame != FrameDump::None
+            || output.buffer
+        {
+            return Err(CliError::ConflictingModes);
+        }
+        return Ok(Invocation::Run(Options {
+            core_dir: raw.core_dir,
+            mode: Mode::Daemon,
+        }));
+    }
     if raw.query.is_some() || raw.eval.is_some() {
         if raw.query.is_some() && raw.eval.is_some() {
             return Err(CliError::QueryAndEval);
         }
-        if raw.cli || raw.batch.is_some() || raw.keys.is_some() {
+        if raw.connect || raw.cli || raw.batch.is_some() || raw.keys.is_some() {
             return Err(CliError::ConflictingModes);
         }
         if raw.panic_after_start {
@@ -511,6 +590,9 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
     }
 
     if raw.cli {
+        if raw.connect && raw.file.is_some() {
+            return Err(CliError::CliTakesNoOption("--connect with FILE"));
+        }
         if raw.batch.is_some() || raw.keys.is_some() {
             return Err(CliError::ConflictingModes);
         }
@@ -531,7 +613,10 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         }
         return Ok(Invocation::Run(Options {
             core_dir: raw.core_dir,
-            mode: Mode::Cli(CliOptions { file: raw.file }),
+            mode: Mode::Cli(CliOptions {
+                file: raw.file,
+                connect: raw.connect,
+            }),
         }));
     }
 
@@ -582,9 +667,13 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             if output.frame != FrameDump::None || output.buffer {
                 return Err(CliError::DumpNeedsHeadless);
             }
+            if raw.connect && raw.file.is_some() {
+                return Err(CliError::CliTakesNoOption("--connect with FILE"));
+            }
             Mode::Tui(TuiOptions {
                 file: raw.file,
                 panic_after_start: raw.panic_after_start,
+                connect: raw.connect,
             })
         }
     };
@@ -597,6 +686,8 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
 
 fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
     let mut raw = RawArgs {
+        daemon: false,
+        connect: false,
         batch: None,
         cli: false,
         query: None,
@@ -617,6 +708,8 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--daemon" => raw.daemon = true,
+            "--connect" => raw.connect = true,
             "--batch" => raw.batch = Some(path_value(args, &mut index, "--batch")?),
             "--cli" => raw.cli = true,
             "--query" => raw.query = Some(value(args, &mut index, "--query")?),
@@ -692,14 +785,20 @@ fn print_help() {
     println!("zako {VERSION} — a tiny Scheme-powered editor");
     println!();
     println!("usage: zako [FILE]                 open the TUI");
+    println!("       zako --daemon               run the shared session daemon");
     println!("       zako --cli [FILE]           headless REPL on a local session");
+    println!("       zako --cli --connect        REPL against the running daemon");
     println!("       zako --query PATH [opts]    one-shot state query");
     println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
-    println!("  --cli           REPL: :frame, :version, :state, :tasks, :keys, :eval, :quit");
+    println!("  --daemon        run the single-session local daemon");
+    println!(
+        "  --connect       CLI: connect to the running daemon instead of starting a local session"
+    );
+    println!("  --cli           REPL: :frame, :version, :eval, :quit; a bare line is eval");
     println!("  --query PATH    state, buffers, windows, tasks, frame, version, buffer/ID/text");
     println!("  --eval SRC      evaluate one expression, print its value");
     println!("  --size WxH      session frame size (default 80x24)");
@@ -748,6 +847,7 @@ mod tests {
                 mode: Mode::Tui(TuiOptions {
                     file: Some(PathBuf::from("notes.scm")),
                     panic_after_start: false,
+                    connect: false,
                 }),
             })
         );
@@ -760,6 +860,7 @@ mod tests {
             Mode::Tui(TuiOptions {
                 file: Some(PathBuf::from("notes.scm")),
                 panic_after_start: true,
+                connect: false,
             })
         );
         assert_eq!(
@@ -877,6 +978,7 @@ mod tests {
             mode(&["--cli", "notes.scm"]),
             Mode::Cli(CliOptions {
                 file: Some(PathBuf::from("notes.scm")),
+                connect: false,
             })
         );
         assert_eq!(

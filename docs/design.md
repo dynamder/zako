@@ -4,7 +4,9 @@
 [`steel-spike.md`](steel-spike.md) 和 [`tui-spike.md`](tui-spike.md)。
 scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
 Rust/Scheme 的职责边界、Model/View 形状与客户端消息模型见
-[`architecture.md`](architecture.md)；本文描述行为与原型现状，架构文档描述目标。
+[`architecture.md`](architecture.md)；TUI/CLI 的协作模型、私有 context buffer 与
+daemon 传输见 [`collaboration.md`](collaboration.md)；本文描述行为与原型现状，架构
+文档描述目标。
 
 ## 0. 决策摘要
 

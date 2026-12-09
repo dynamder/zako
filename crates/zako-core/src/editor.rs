@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 
 use slotmap::SlotMap;
 
-use crate::buffer::Buffer;
+use crate::buffer::{Buffer, BufferVisibility};
 use crate::chrome::Chrome;
 use crate::error::{CoreError, Result};
 use crate::face::FaceTable;
 use crate::frame::Frame;
-use crate::ids::{BufferId, FrameId, WindowId};
+use crate::ids::{BufferId, ClientId, FrameId, WindowId};
 use crate::options::DisplayOptions;
 use crate::rect::Rect;
 use crate::window::Window;
@@ -150,6 +150,32 @@ impl Editor {
     pub fn create_buffer(&mut self, name: &str) -> BufferId {
         let name = self.unique_buffer_name(name);
         self.buffers.insert(Buffer::new(name))
+    }
+
+    /// Create the real, owner-only scratch buffer used as a client's eval
+    /// context. It is hidden from every other client by `visibility`.
+    pub fn create_client_buffer(&mut self, owner: ClientId, name: &str) -> BufferId {
+        let name = self.unique_buffer_name(name);
+        let mut buffer = Buffer::new(name);
+        buffer.visibility = BufferVisibility::Private(owner);
+        self.buffers.insert(buffer)
+    }
+
+    /// `None` is the daemon/internal view and sees every buffer. A client sees
+    /// shared buffers plus its own private buffer.
+    pub fn buffer_visible_to(&self, id: BufferId, viewer: Option<ClientId>) -> bool {
+        match self.buffers.get(id).map(|buffer| buffer.visibility) {
+            Some(BufferVisibility::Shared) => true,
+            Some(BufferVisibility::Private(owner)) => viewer == Some(owner),
+            None => false,
+        }
+    }
+
+    pub fn visible_buffer_ids(&self, viewer: Option<ClientId>) -> Vec<BufferId> {
+        self.buffers
+            .keys()
+            .filter(|id| self.buffer_visible_to(*id, viewer))
+            .collect()
     }
 
     pub fn unique_buffer_name(&self, base: &str) -> String {

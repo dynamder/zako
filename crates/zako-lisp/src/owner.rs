@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use zako_core::Editor;
-use zako_protocol::{ClientEnvelope, ServerEnvelope};
+use zako_protocol::{ClientEnvelope, ReplyRoutes, ServerEnvelope};
 use zako_render::{FrameDisplay, RenderSlot};
 
 use crate::engine;
@@ -70,6 +70,7 @@ pub struct HeadlessOutcome {
 pub struct OwnerChannels {
     pub mailbox: Receiver<ClientEnvelope>,
     pub replies: Sender<ServerEnvelope>,
+    pub reply_routes: ReplyRoutes,
     pub render: Arc<RenderSlot>,
     pub editor: Arc<Mutex<Editor>>,
     pub waiting: Arc<AtomicBool>,
@@ -100,6 +101,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     let OwnerChannels {
         mailbox,
         replies,
+        reply_routes,
         render,
         editor,
         waiting,
@@ -110,6 +112,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
         editor,
         mailbox,
         replies,
+        reply_routes,
         render.clone(),
         waiting,
         quit,
@@ -217,6 +220,7 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         editor.clone(),
         mailbox,
         replies,
+        zako_protocol::reply_routes(),
         render.clone(),
         waiting,
         quit.clone(),
@@ -310,6 +314,7 @@ pub fn eval_once(source: &str) -> Result<String, String> {
         editor,
         mailbox,
         replies,
+        zako_protocol::reply_routes(),
         render,
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),

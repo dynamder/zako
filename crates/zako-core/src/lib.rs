@@ -26,7 +26,7 @@ pub mod window;
 #[cfg(test)]
 mod test_support;
 
-pub use buffer::Buffer;
+pub use buffer::{Buffer, BufferVisibility};
 pub use chrome::Chrome;
 pub use diagnostics::Diagnostic;
 pub use editor::Editor;
@@ -36,7 +36,8 @@ pub use face::{Color, Face, FaceId, FaceTable};
 pub use frame::{Frame, Layout};
 pub use highlight::{HighlightLayer, HighlightRun};
 pub use ids::{
-    BufferId, FrameId, WindowId, buffer_from_u64, frame_from_u64, key_to_u64, window_from_u64,
+    BufferId, ClientId, FrameId, WindowId, buffer_from_u64, frame_from_u64, key_to_u64,
+    window_from_u64,
 };
 pub use options::DisplayOptions;
 pub use rect::Rect;

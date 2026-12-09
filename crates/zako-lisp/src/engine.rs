@@ -78,7 +78,7 @@ mod tests {
 
     use crate::runtime::Runtime;
     use crate::task::{TaskResult, WaitOutcome};
-    use zako_protocol::{ClientEnvelope, ClientMessage, ServerEnvelope, SessionId};
+    use zako_protocol::{ClientEnvelope, ClientId, ClientMessage, ServerEnvelope, SessionId};
 
     fn test_runtime() -> (
         Arc<Runtime>,
@@ -93,6 +93,7 @@ mod tests {
             editor,
             mailbox,
             replies,
+            zako_protocol::reply_routes(),
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
@@ -104,6 +105,7 @@ mod tests {
     fn send_key(tx: &crossbeam_channel::Sender<ClientEnvelope>, key: &str) {
         tx.send(ClientEnvelope {
             session: SessionId(0),
+            client: Some(ClientId(1)),
             body: ClientMessage::Input(zako_core::InputEvent::Key(zako_core::KeyInput::press(key))),
         })
         .expect("queue key");

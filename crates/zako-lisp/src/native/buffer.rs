@@ -55,19 +55,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%current-buffer", |rt| {
-        move || -> usize { key_to_u64(rt.editor.lock().current_buffer_id()) as usize }
+        move || -> usize { key_to_u64(rt.current_buffer_id()) as usize }
     });
     prim(engine, &rt, "%focus-buffer", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
-            rt.editor.lock().focus_buffer(id_of(id)).map_err(core_err)
-        }
+        move |id: usize| -> Result<(), SteelErr> { rt.focus_buffer(id_of(id)).map_err(core_err) }
     });
     prim(engine, &rt, "%buffer-list", |rt| {
         move || -> SteelVal {
-            let editor = rt.editor.lock();
-            let ids: Vec<SteelVal> = editor
-                .buffers
-                .keys()
+            let ids: Vec<SteelVal> = rt
+                .visible_buffer_ids()
+                .into_iter()
                 .map(|id| n(key_to_u64(id) as usize))
                 .collect();
             vector(ids)
@@ -81,11 +78,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%buffer-find", |rt| {
         move |name: String| -> usize {
-            rt.editor
-                .lock()
-                .find_buffer_by_name(&name)
-                .map(|id| key_to_u64(id) as usize)
-                .unwrap_or(0)
+            let viewer = rt.current_viewer();
+            let editor = rt.editor.lock();
+            let Some(id) = editor.find_buffer_by_name(&name) else {
+                return 0;
+            };
+            if editor.buffer_visible_to(id, viewer) {
+                key_to_u64(id) as usize
+            } else {
+                0
+            }
         }
     });
     prim(engine, &rt, "%buffer-kill", |rt| {

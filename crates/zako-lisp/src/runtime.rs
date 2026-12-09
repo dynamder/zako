@@ -10,9 +10,10 @@ use std::time::Instant;
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use zako_core::ids::buffer_from_u64;
-use zako_core::{Editor, InputEvent};
+use zako_core::{BufferId, ClientId, Editor, InputEvent};
 use zako_protocol::{
-    ClientEnvelope, ClientMessage, Query, QueryResult, ServerEnvelope, ServerMessage, SessionId,
+    ClientEnvelope, ClientMessage, ClientRole, Query, QueryResult, ReplyRoutes, ServerEnvelope,
+    ServerMessage, SessionId,
 };
 
 use crate::lang::LangState;
@@ -22,12 +23,28 @@ use crate::state_json;
 use crate::task::{Task, TaskResult, TaskStatus, WaitOutcome};
 use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
+#[derive(Clone, Debug)]
+pub struct ClientState {
+    pub role: ClientRole,
+    pub context: BufferId,
+    pub cwd: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EvalContext {
+    client: ClientId,
+    buffer: BufferId,
+    previous_client: Option<ClientId>,
+}
+
 pub struct Runtime {
     pub editor: Arc<Mutex<Editor>>,
     /// Client requests. `%next-event` is the only reader.
     pub(crate) mailbox: Receiver<ClientEnvelope>,
-    /// Replies to in-flight queries and evals.
+    /// Replies to in-flight queries and evals without a per-client route.
     replies: Sender<ServerEnvelope>,
+    /// Per-client reply senders installed by a daemon transport.
+    reply_routes: ReplyRoutes,
     /// Background events (`%post-async`, LSP, timers). They are delivered
     /// before the next scripted event so tests can observe them in order.
     pub(crate) async_rx: Receiver<InputEvent>,
@@ -44,8 +61,20 @@ pub struct Runtime {
     pub cwd: PathBuf,
     /// Client whose eval is running; the reply carries this id.
     pending_eval: Mutex<Option<u64>>,
+    /// Client that submitted the pending eval.
+    pending_eval_client: Mutex<Option<ClientId>>,
+    /// Monotonic id source for clients that did not bring their own id.
+    next_client: AtomicU64,
+    /// Connected clients and their private context buffers.
+    clients: Mutex<HashMap<ClientId, ClientState>>,
+    /// Client whose message is currently being handled.
+    current_client: Mutex<Option<ClientId>>,
+    /// Active eval context. While set, `%current-buffer` resolves to it and
+    /// buffer-list is filtered for that client.
+    eval_context: Mutex<Option<EvalContext>>,
     /// Client waiting for the Scheme state document.
     pending_state: Mutex<Option<u64>>,
+    pending_state_client: Mutex<Option<ClientId>>,
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
@@ -85,10 +114,12 @@ pub enum ScriptStep {
 }
 
 impl Runtime {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         editor: Arc<Mutex<Editor>>,
         mailbox: Receiver<ClientEnvelope>,
         replies: Sender<ServerEnvelope>,
+        reply_routes: ReplyRoutes,
         render: Arc<RenderSlot>,
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
@@ -99,6 +130,7 @@ impl Runtime {
             editor,
             mailbox,
             replies,
+            reply_routes,
             async_rx,
             async_tx,
             render,
@@ -107,7 +139,13 @@ impl Runtime {
             committed_version: AtomicU64::new(0),
             cwd,
             pending_eval: Mutex::new(None),
+            pending_eval_client: Mutex::new(None),
+            next_client: AtomicU64::new(1),
+            clients: Mutex::new(HashMap::new()),
+            current_client: Mutex::new(None),
+            eval_context: Mutex::new(None),
             pending_state: Mutex::new(None),
+            pending_state_client: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
@@ -377,11 +415,43 @@ impl Runtime {
         tasks
     }
 
-    /// Handle one client request. Returns an input event when the request is
-    /// meant for the Scheme command loop; control requests are answered here.
-    pub fn handle_client(&self, message: ClientMessage) -> Option<InputEvent> {
-        match message {
-            ClientMessage::Input(event) => Some(event),
+    /// Handle one client envelope. The connection is already associated with a
+    /// client id; `Attach` may create the private context buffer.
+    pub fn handle_client(&self, envelope: ClientEnvelope) -> Option<InputEvent> {
+        let ClientEnvelope {
+            session: _,
+            client,
+            body,
+        } = envelope;
+        let previous = *self.current_client.lock();
+        *self.current_client.lock() = client;
+        match body {
+            ClientMessage::Attach { role, cwd, name } => {
+                let id = client
+                    .unwrap_or_else(|| ClientId(self.next_client.fetch_add(1, Ordering::SeqCst)));
+                self.attach_client(id, role, cwd, name);
+                None
+            }
+            ClientMessage::Detach => {
+                if let Some(client) = client {
+                    self.detach_client(client);
+                }
+                None
+            }
+            ClientMessage::Interrupt => {
+                self.request_interrupt();
+                None
+            }
+            ClientMessage::Input(event) => {
+                if matches!(self.client_role(client), Some(ClientRole::Cli)) {
+                    self.send_to(
+                        client,
+                        ServerMessage::Status("input is TUI-only".to_string()),
+                    );
+                    return None;
+                }
+                Some(event)
+            }
             ClientMessage::Quit => {
                 self.request_quit();
                 Some(InputEvent::Quit)
@@ -389,18 +459,33 @@ impl Runtime {
             ClientMessage::Query { id, query } => match query {
                 Query::State => {
                     *self.pending_state.lock() = Some(id);
+                    *self.pending_state_client.lock() = client;
                     Some(InputEvent::Async {
                         topic: "zako-client/state".to_string(),
                         payload: String::new(),
                     })
                 }
                 query => {
-                    self.answer_query(id, query);
+                    self.answer_query(client, id, query);
                     None
                 }
             },
             ClientMessage::Eval { id, source } => {
+                if self.client_role(client) == Some(ClientRole::Tui) {
+                    self.send_to(
+                        client,
+                        ServerMessage::Reply {
+                            id,
+                            result: QueryResult::Error("eval is CLI-only".to_string()),
+                        },
+                    );
+                    return None;
+                }
                 *self.pending_eval.lock() = Some(id);
+                *self.pending_eval_client.lock() = client;
+                // The eval handler installs its own context in
+                // `begin_client_eval`; restore the session's client until then.
+                *self.current_client.lock() = previous;
                 Some(InputEvent::Async {
                     topic: "zako-client/eval".to_string(),
                     payload: source,
@@ -409,13 +494,180 @@ impl Runtime {
         }
     }
 
-    fn answer_query(&self, id: u64, query: Query) {
+    fn client_role(&self, client: Option<ClientId>) -> Option<ClientRole> {
+        client.and_then(|id| self.clients.lock().get(&id).map(|state| state.role))
+    }
+
+    fn attach_client(&self, id: ClientId, role: ClientRole, cwd: PathBuf, _name: String) {
+        if role == ClientRole::Tui
+            && self
+                .clients
+                .lock()
+                .values()
+                .any(|c| c.role == ClientRole::Tui)
+        {
+            self.send_to(
+                Some(id),
+                ServerMessage::Status("only one TUI client is allowed".to_string()),
+            );
+            return;
+        }
+        let context = {
+            let mut editor = self.editor.lock();
+            editor.create_client_buffer(id, &format!(" *client-{}*", id.0))
+        };
+        self.clients
+            .lock()
+            .insert(id, ClientState { role, context, cwd });
+        self.send_to(
+            Some(id),
+            ServerMessage::Attached {
+                client: id,
+                session: SessionId(0),
+            },
+        );
+    }
+
+    fn detach_client(&self, id: ClientId) {
+        if let Some(state) = self.clients.lock().remove(&id) {
+            let _ = self.editor.lock().kill_buffer(state.context);
+        }
+        self.send_to(Some(id), ServerMessage::Detached);
+    }
+
+    /// Install the reply route for a daemon client. In-process clients keep
+    /// using the shared `replies` channel.
+    pub fn register_reply(&self, client: ClientId, replies: Sender<ServerEnvelope>) {
+        self.reply_routes
+            .lock()
+            .expect("reply routes")
+            .insert(client, replies);
+    }
+
+    fn send_to(&self, client: Option<ClientId>, message: ServerMessage) {
+        let envelope = ServerEnvelope {
+            session: SessionId(0),
+            body: message,
+        };
+        if let Some(client) = client {
+            let sender = self
+                .reply_routes
+                .lock()
+                .expect("reply routes")
+                .get(&client)
+                .cloned();
+            if let Some(sender) = sender {
+                let _ = sender.send(envelope);
+                return;
+            }
+        }
+        let _ = self.replies.send(envelope);
+    }
+
+    /// Set up the private context for the eval whose client is pending.
+    pub fn begin_client_eval(&self) -> Result<(), String> {
+        let client = self
+            .pending_eval_client
+            .lock()
+            .take()
+            .or(*self.current_client.lock())
+            .ok_or_else(|| "eval has no client".to_string())?;
+        let buffer = self
+            .clients
+            .lock()
+            .get(&client)
+            .map(|state| state.context)
+            .ok_or_else(|| "eval client is not attached".to_string())?;
+        let previous_client = *self.current_client.lock();
+        *self.current_client.lock() = Some(client);
+        *self.eval_context.lock() = Some(EvalContext {
+            client,
+            buffer,
+            previous_client,
+        });
+        Ok(())
+    }
+
+    pub fn end_client_eval(&self) {
+        let previous = self
+            .eval_context
+            .lock()
+            .take()
+            .map(|context| context.previous_client)
+            .unwrap_or(None);
+        *self.current_client.lock() = previous;
+    }
+
+    /// Buffer that `current-buffer` should resolve to for the active eval, or
+    /// the editor's selected buffer outside an eval.
+    pub fn current_buffer_id(&self) -> BufferId {
+        if let Some(context) = *self.eval_context.lock() {
+            return context.buffer;
+        }
+        self.editor.lock().current_buffer_id()
+    }
+
+    /// Change the eval context's buffer; outside an eval this focuses the
+    /// editor's selected window.
+    pub fn focus_buffer(&self, id: BufferId) -> zako_core::Result<()> {
+        if let Some(context) = *self.eval_context.lock() {
+            if !self
+                .editor
+                .lock()
+                .buffer_visible_to(id, Some(context.client))
+            {
+                return Err(zako_core::CoreError::NoSuchBuffer(
+                    zako_core::ids::key_to_u64(id),
+                ));
+            }
+            *self.eval_context.lock() = Some(EvalContext {
+                buffer: id,
+                ..context
+            });
+            return Ok(());
+        }
+        let viewer = *self.current_client.lock();
+        let mut editor = self.editor.lock();
+        if !editor.buffer_visible_to(id, viewer) {
+            return Err(zako_core::CoreError::NoSuchBuffer(
+                zako_core::ids::key_to_u64(id),
+            ));
+        }
+        editor.focus_buffer(id)
+    }
+
+    pub fn current_viewer(&self) -> Option<ClientId> {
+        self.eval_context
+            .lock()
+            .map(|context| context.client)
+            .or(*self.current_client.lock())
+    }
+
+    pub fn buffer_visible_to_current(&self, id: BufferId) -> bool {
+        let viewer = self.current_viewer();
+        self.editor.lock().buffer_visible_to(id, viewer)
+    }
+
+    pub fn visible_buffer_ids(&self) -> Vec<BufferId> {
+        let viewer = self.current_viewer();
+        self.editor.lock().visible_buffer_ids(viewer)
+    }
+
+    fn answer_query(&self, client: Option<ClientId>, id: u64, query: Query) {
         let result = match query {
             Query::Frame => QueryResult::Frame(Arc::new(self.view())),
             Query::Version => QueryResult::Text(self.committed_version().to_string()),
             Query::BufferText { buffer, start, end } => {
                 let editor = self.editor.lock();
-                match editor.buffers.get(buffer_from_u64(buffer)) {
+                let buffer_id = buffer_from_u64(buffer);
+                if !editor.buffer_visible_to(buffer_id, client) {
+                    return self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("no such buffer".to_string()),
+                    );
+                }
+                match editor.buffers.get(buffer_id) {
                     Some(buffer) => {
                         let len = buffer.len();
                         let start = start.min(len);
@@ -427,7 +679,7 @@ impl Runtime {
             }
             Query::State => QueryResult::Error("state is answered by Scheme".to_string()),
         };
-        self.reply(id, result);
+        self.reply(client, id, result);
     }
 
     /// Serialize the Scheme state document and answer the pending query.
@@ -438,27 +690,27 @@ impl Runtime {
             .lock()
             .take()
             .ok_or_else(|| "no pending state query".to_string())?;
+        let client = *self.pending_state_client.lock();
         if let serde_json::Value::Object(ref mut map) = json {
             map.insert(
                 "version".to_string(),
                 serde_json::Value::from(self.committed_version()),
             );
         }
-        self.reply(id, QueryResult::Json(json));
+        self.reply(client, id, QueryResult::Json(json));
         Ok(())
     }
 
-    fn reply(&self, id: u64, result: QueryResult) {
-        let _ = self.replies.send(ServerEnvelope {
-            session: SessionId(0),
-            body: ServerMessage::Reply { id, result },
-        });
+    fn reply(&self, client: Option<ClientId>, id: u64, result: QueryResult) {
+        self.send_to(client, ServerMessage::Reply { id, result });
     }
 
     /// Complete the eval whose id is parked in `pending_eval`.
     pub fn reply_eval(&self, result: QueryResult) {
-        if let Some(id) = self.pending_eval.lock().take() {
-            self.reply(id, result);
+        let id = self.pending_eval.lock().take();
+        let client = self.pending_eval_client.lock().take();
+        if let Some(id) = id {
+            self.reply(client, id, result);
         }
     }
 
@@ -596,4 +848,95 @@ fn artifact_dir(source: &str) -> PathBuf {
 /// Draw an empty frame once the owner is ready.
 pub fn empty_frame(editor: &Editor) -> FrameDisplay {
     build_frame(editor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use zako_core::Editor;
+    use zako_protocol::ClientRole;
+    use zako_render::RenderSlot;
+
+    fn runtime() -> Arc<Runtime> {
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, _rx) = crossbeam_channel::unbounded();
+        Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            zako_protocol::reply_routes(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+        )
+    }
+
+    fn attach(rt: &Runtime, id: ClientId, role: ClientRole) {
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(id),
+            body: ClientMessage::Attach {
+                role,
+                cwd: PathBuf::from("."),
+                name: format!("client-{}", id.0),
+            },
+        });
+    }
+
+    fn names(rt: &Runtime, ids: &[BufferId]) -> Vec<String> {
+        let editor = rt.editor.lock();
+        ids.iter()
+            .map(|id| editor.buffer(*id).expect("buffer").name.clone())
+            .collect()
+    }
+
+    #[test]
+    fn private_context_buffers_are_owner_only() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+
+        let visible = names(&rt, &rt.visible_buffer_ids());
+        assert!(visible.iter().any(|name| name == " *client-2*"));
+        assert!(!visible.iter().any(|name| name == " *client-1*"));
+
+        *rt.current_client.lock() = Some(ClientId(1));
+        let visible = names(&rt, &rt.visible_buffer_ids());
+        assert!(visible.iter().any(|name| name == " *client-1*"));
+        assert!(!visible.iter().any(|name| name == " *client-2*"));
+
+        rt.detach_client(ClientId(2));
+        let visible = names(&rt, &rt.visible_buffer_ids());
+        assert!(!visible.iter().any(|name| name == " *client-2*"));
+    }
+
+    #[test]
+    fn eval_context_switches_current_buffer_and_restores_it() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+        let original = rt.editor.lock().current_buffer_id();
+
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(2)),
+            body: ClientMessage::Eval {
+                id: 1,
+                source: "(current-buffer)".to_string(),
+            },
+        });
+        rt.begin_client_eval().expect("eval context");
+        let context = rt.current_buffer_id();
+        assert_ne!(context, original);
+        assert_eq!(
+            rt.editor.lock().buffer(context).expect("context").name,
+            " *client-2*"
+        );
+
+        rt.end_client_eval();
+        assert_eq!(rt.current_buffer_id(), original);
+    }
 }

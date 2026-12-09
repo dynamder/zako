@@ -5,7 +5,8 @@
 
 现状与目标的差距在每节标注 **状态**；文末的迁移表记录进度。行为规范仍在
 [`design.md`](design.md)，语言与测试细节在 [`language.md`](language.md)、
-[`testing.md`](testing.md)。
+[`testing.md`](testing.md)。TUI/CLI 协作、私有 context buffer 与 daemon 传输的
+最终方案见 [`collaboration.md`](collaboration.md)。
 
 ## 0. 一句话
 
@@ -151,7 +152,12 @@ canonical frame size 是会话属性，由写租约持有者设置，供 finaliz
 尺寸渲染；因为 view 是纯的，这不会造成状态分叉。只读 TUI 因此是镜像，v1 不做
 本地滚动覆盖。
 
-## 4. 写租约
+## 4. 客户端上下文（2026-12-09 修订）
+
+> 本节早期版本设计了 writer lease / read-only query。最终方案改为
+> “单 session + 单 TUI + CLI eval + 每 client 私有 context buffer”，不做租约、
+> 不做 reader namespace、不改 Steel。完整语义见
+> [`collaboration.md`](collaboration.md)。下面保留租约讨论作为历史记录。
 
 物理上没有任何 client 持有 `&mut Editor`：owner 线程永远独占。client 持有的是
 **写租约**（capability），daemon 按租约拒绝越权消息。

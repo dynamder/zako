@@ -2173,8 +2173,10 @@ name = "zako-protocol"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "parking_lot",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
  "zako-core",
  "zako-render",
 ]

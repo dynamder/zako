@@ -5,11 +5,9 @@ use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use zako_core::{InputEvent, KeyInput};
 use zako_protocol::{Client, ClientMessage, Query, QueryResult, ServerMessage};
 
-const COMMANDS: &str =
-    "commands: :frame, :version, :keys KEYS, :eval SRC, :quit; a bare line is eval";
+const COMMANDS: &str = "commands: :frame, :version, :eval SRC, :quit; a bare line is eval";
 
 pub fn run(client: Arc<dyn Client>) -> Result<(), String> {
     let stdin = io::stdin();
@@ -58,28 +56,6 @@ pub fn run(client: Arc<dyn Client>) -> Result<(), String> {
                 },
             )?;
             print_result(result);
-        } else if input == ":state" || input.starts_with(":state ") {
-            let result = exchange(
-                &client,
-                id,
-                ClientMessage::Query {
-                    id,
-                    query: Query::State,
-                },
-            )?;
-            print_state(result, input.strip_prefix(":state").unwrap_or("").trim());
-        } else if input == ":tasks" {
-            let result = exchange(
-                &client,
-                id,
-                ClientMessage::Query {
-                    id,
-                    query: Query::State,
-                },
-            )?;
-            print_state(result, "tasks");
-        } else if let Some(rest) = input.strip_prefix(":keys ") {
-            send_keys(&client, rest);
         } else if let Some(rest) = input.strip_prefix(":eval ") {
             let result = exchange(
                 &client,
@@ -108,20 +84,6 @@ pub fn run(client: Arc<dyn Client>) -> Result<(), String> {
     }
 
     Ok(())
-}
-
-fn send_keys(client: &Arc<dyn Client>, spec: &str) {
-    let chords = zako_core::key::parse_kbd(spec);
-    if chords.is_empty() {
-        eprintln!("no keys parsed from {spec:?}");
-        return;
-    }
-    for chord in chords {
-        client.send(ClientMessage::Input(InputEvent::Key(KeyInput::press(
-            chord,
-        ))));
-    }
-    println!("sent");
 }
 
 pub(crate) fn exchange(
@@ -155,16 +117,6 @@ fn print_result(result: QueryResult) {
         QueryResult::Frame(frame) => print!("{}", zako_tui::render_text(&frame)),
         QueryResult::Json(value) => println!("{}", pretty(&value)),
         QueryResult::Error(error) => eprintln!("error: {error}"),
-    }
-}
-
-fn print_state(result: QueryResult, path: &str) {
-    match result {
-        QueryResult::Json(value) => {
-            let selected = state_at(&value, path).unwrap_or(&value);
-            println!("{}", pretty(selected));
-        }
-        other => print_result(other),
     }
 }
 
