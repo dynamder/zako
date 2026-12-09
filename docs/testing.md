@@ -146,8 +146,9 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
   TUI/CLI，避免先探测空闲端口再交给 daemon 的竞争导致连到别的 daemon；
 - `portable-pty` 以 80x24 起 `zako --connect`，`vt100` 把 ANSI 流还原成整屏；
 - 测试用 `zako --eval SRC --connect` 改动共享 buffer，轮询屏幕直到内容出现；
-- 快照是归一化纯文本（去掉行尾空格和末尾空行），基线在
-  `lisp/tests/tui/snapshots/*.frame`；光标位置单独断言，不写进基线；
+- 快照用 `insta::assert_snapshot!`，基线在
+  `crates/zako/tests/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
+  空格和末尾空行），光标位置单独断言，不写进快照；
 - 只注入 `C-q` 退出，其余内容全部走 CLI eval，避免把输入解码、keymap、
   编辑逻辑耦合进一个断言；
 - 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
@@ -156,10 +157,18 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 重新生成基线：
 
 ```powershell
-$env:UPDATE_SNAPSHOTS = "1"
-cargo test -p zako --test tui
-Remove-Item Env:UPDATE_SNAPSHOTS
+cargo insta test --accept -- -p zako --test tui
 ```
+
+只跑测试、把差异写成 `.snap.new` 再人工审阅：
+
+```powershell
+cargo insta test -- -p zako --test tui
+cargo insta review
+```
+
+`.snap.new` 已在 `.gitignore` 中；直接覆盖基线也可以用
+`$env:INSTA_UPDATE = "always"` + `cargo test -p zako --test tui`。
 
 daemon 和 TUI 的 `APPDATA` / `XDG_CONFIG_HOME` / `LOCALAPPDATA` /
 `XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<pid>-<n>`，避免用户 init
@@ -187,7 +196,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 事件泵：`crates/zako-lisp/src/native/events.rs`
 - headless 入口：`crates/zako-lisp/src/owner.rs`
 - 集成测试：`crates/zako/tests/headless.rs`、`crates/zako/tests/tui.rs`
-- TUI 快照：`lisp/tests/tui/snapshots/*.frame`
+- TUI 快照：`crates/zako/tests/snapshots/tui__*.snap`
 
 `cargo xtask test` 会跑 collab 脚本并注入 `STEEL_HOME=target/steel-home`；
 直接 `cargo test` 没有这层保护。TUI 测试会用自己的 per-test `STEEL_HOME`。

@@ -2,3 +2,4 @@ target/
 docs/assets/
 /big.scm
 dist/
+*.snap.new

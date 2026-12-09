@@ -20,7 +20,6 @@ use support::{root, zako_binary};
 
 const WIDTH: u16 = 80;
 const HEIGHT: u16 = 24;
-const SNAPSHOT_DIR: &str = "lisp/tests/tui/snapshots";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(25);
@@ -244,32 +243,6 @@ impl Tui {
         normalize(&self.contents())
     }
 
-    fn snapshot(&self, name: &str) {
-        let path = root().join(SNAPSHOT_DIR).join(format!("{name}.frame"));
-        let actual = self.screen_text();
-        if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
-            fs::create_dir_all(path.parent().expect("snapshot parent"))
-                .expect("create snapshot dir");
-            fs::write(&path, &actual).expect("write snapshot");
-            return;
-        }
-        let expected = match fs::read_to_string(&path) {
-            Ok(text) => text.replace("\r\n", "\n"),
-            Err(error) => panic!(
-                "missing snapshot {}: {error}\nactual:\n{actual}\n\
-                 run UPDATE_SNAPSHOTS=1 cargo test -p zako --test tui",
-                path.display()
-            ),
-        };
-        assert!(
-            expected == actual,
-            "snapshot mismatch: {}\n{}\n\
-             run UPDATE_SNAPSHOTS=1 cargo test -p zako --test tui to refresh",
-            path.display(),
-            diff(&expected, &actual)
-        );
-    }
-
     fn quit(&mut self) {
         self.writer.write_all(b"\x11").expect("send C-q");
         self.writer.flush().expect("flush C-q");
@@ -387,28 +360,6 @@ fn normalize(contents: &str) -> String {
     text
 }
 
-fn diff(expected: &str, actual: &str) -> String {
-    let mut report = String::new();
-    let mut shown = 0;
-    for (index, (expected, actual)) in expected.lines().zip(actual.lines()).enumerate() {
-        if expected != actual && shown < 12 {
-            report.push_str(&format!(
-                "line {}:\n  expected {expected:?}\n  actual   {actual:?}\n",
-                index + 1
-            ));
-            shown += 1;
-        }
-    }
-    if expected.lines().count() != actual.lines().count() {
-        report.push_str(&format!(
-            "line count: expected {}, actual {}\n",
-            expected.lines().count(),
-            actual.lines().count()
-        ));
-    }
-    report
-}
-
 #[test]
 fn tui_shows_the_session_startup() {
     let daemon = Daemon::start();
@@ -420,7 +371,7 @@ fn tui_shows_the_session_startup() {
         tui.alternate_screen(),
         "TUI did not enter the alternate screen"
     );
-    tui.snapshot("startup");
+    insta::assert_snapshot!("startup", tui.screen_text());
     tui.quit();
 }
 
@@ -448,7 +399,7 @@ fn cli_eval_updates_the_tui_frame() {
         !screen.contains("*client-"),
         "CLI context buffer leaked into the TUI frame:\n{screen}"
     );
-    tui.snapshot("cli-eval-opened");
+    insta::assert_snapshot!("cli_eval_opened", tui.screen_text());
     tui.quit();
     let _ = fs::remove_file(fixture);
 }

@@ -1,3 +1,7 @@
+---
+source: crates/zako/tests/tui.rs
+expression: tui.screen_text()
+---
 
 
 

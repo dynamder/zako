@@ -34,7 +34,7 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - `.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
 - `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本；
 - TUI 端到端 daemon 测试：真 PTY、`tcp://`、CLI eval 驱动、整屏快照
-  （`crates/zako/tests/tui.rs`，基线在 `lisp/tests/tui/snapshots/`）。
+  （`crates/zako/tests/tui.rs`，基线在 `crates/zako/tests/snapshots/`）。
 
 未完成：
 
