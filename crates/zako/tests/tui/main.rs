@@ -101,6 +101,29 @@ fn tui_typing_updates_the_frame() {
 }
 
 #[test]
+fn tui_typing_does_not_reach_the_cli_context() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    tui.send(b"human");
+    tui.wait_for("human");
+    assert_eq!(
+        daemon
+            .eval("(string-length (buffer-text (current-buffer)))")
+            .trim(),
+        "0"
+    );
+    assert_eq!(
+        daemon
+            .eval("(string=? (buffer-text (find-buffer \"*scratch*\")) \"human\")")
+            .trim(),
+        "#true"
+    );
+    tui.quit();
+}
+
+#[test]
 fn tui_find_file_prompt_cancels_with_c_g() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

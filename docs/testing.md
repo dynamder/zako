@@ -161,6 +161,7 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `cli_eval_opens_the_file_in_the_tui` | CLI eval 打开文件并推送到 TUI，私有 context 不泄漏 |
 | `cli_eval_edits_the_shared_buffer` | CLI 修改共享 buffer 后 TUI 文本、dirty `*`、point 同步 |
 | `tui_typing_updates_the_frame` | 字符输入、keymap、self-insert、dirty mode line |
+| `tui_typing_does_not_reach_the_cli_context` | TUI 输入进入 session buffer，CLI 私有 context 仍为空 |
 | `tui_find_file_prompt_cancels_with_c_g` | `C-x C-f` 提示符、光标位置、`C-g` 取消并回到 buffer |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
 | `tui_quit_restores_the_terminal` | `C-q` 退出码、离开 alternate screen、恢复光标 |
