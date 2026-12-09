@@ -672,16 +672,15 @@ fn print_help() {
     println!("       zako --daemon               run the shared session daemon");
     println!("       zako --cli [FILE]           headless REPL on a local session");
     println!("       zako --cli --connect        REPL against the running daemon");
+    println!("       zako --connect              TUI attached to the running daemon");
     println!("       zako --query PATH [opts]    one-shot frame/version/buffer query");
-    println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
-    println!("       zako --load FILE [opts]     one-shot eval of FILE in a fresh session");
+    println!("       zako --eval SRC [opts]      one-shot eval");
+    println!("       zako --load FILE [opts]     one-shot eval of FILE");
     println!("       zako --batch FILE           load the core and a Scheme test file");
     println!();
     println!("options:");
     println!("  --daemon        run the single-session local daemon");
-    println!(
-        "  --connect       CLI: connect to the running daemon instead of starting a local session"
-    );
+    println!("  --connect       connect to the running daemon instead of starting a local session");
     println!("  --cli           REPL: :frame, :version, :eval, :quit; a bare line is eval");
     println!("  --query PATH    frame, version, buffer/ID/text");
     println!("  --eval SRC      evaluate one expression, print its value");
