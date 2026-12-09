@@ -81,8 +81,10 @@ impl FrameDisplay {
                     return line.text.clone();
                 }
             }
+            let bottom = window.rect.y as usize + window.rect.h as usize;
             if let Some(modeline) = &window.modeline
-                && window.rect.y as usize + window.rect.h as usize - 1 == row
+                && bottom > 0
+                && bottom - 1 == row
             {
                 return modeline.text.clone();
             }
@@ -126,8 +128,10 @@ impl FrameDisplay {
                 }
                 return self.faces.name(zako_core::face::FaceId::DEFAULT);
             }
+            let bottom = window.rect.y as usize + window.rect.h as usize;
             if let Some(modeline) = &window.modeline
-                && window.rect.y as usize + window.rect.h as usize - 1 == row
+                && bottom > 0
+                && bottom - 1 == row
             {
                 let cell = col - left;
                 for run in &modeline.runs {
@@ -227,6 +231,21 @@ impl Default for WindowDisplay {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn zero_height_windows_do_not_underflow() {
+        let mut frame = FrameDisplay::empty((10, 5));
+        frame.windows.push(WindowDisplay {
+            rect: Rect::new(0, 0, 10, 0),
+            buffer: 1,
+            version: 0,
+            lines: Vec::new(),
+            modeline: Some(TextLine::new("mode", FaceId::DEFAULT)),
+            selected: true,
+        });
+        assert_eq!(frame.row_text(0), "");
+        assert_eq!(frame.face_at(0, 0), None);
+    }
 
     #[test]
     fn render_slot_is_latest_wins_and_wakes() {
