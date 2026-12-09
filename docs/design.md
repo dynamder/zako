@@ -53,6 +53,10 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 | isearch 高亮 | lazy highlight 所有可见匹配 | 只高亮当前匹配 | v1 不做视口扫描；后续可加，状态机接口不变 |
 | regexp 语法 | Emacs regexp | Rust `regex`；不支持反向引用/lookaround | 复用已有 `regex` 依赖，行为可测试、错误可展示 |
 | regexp 零宽匹配 | 可停在零宽位置 | 可命中但不绘制高亮；向前重复前进一个字符，向后忽略起点零宽 | 避免重复搜索原地打转，同时保留 `^`/`$`/`\b` 的可用性 |
+| query-replace 范围 | region、反向、delimited | 只做 point 到 buffer 末尾的向前替换 | 先固定最小可用闭环 |
+| query-replace 高级键 | `,` `^` `u` `U` `e` `E` `C-r` `C-w` `d` | 不支持，显示 `Key not supported` | 递归编辑/替换栈/编辑替换串留到后续 |
+| query-replace 其他键 | 退出并把该键当普通命令重放 | 退出并丢弃该键 | 没有 `unread-command-events` |
+| query-replace regexp 语法 | Emacs regexp + `\,` | Rust `regex`；`\&`/`\N`/`\\`/`\?`；`\,` 报错 | 与 regexp isearch 共用引擎 |
 
 ## 1. 分层
 
@@ -307,6 +311,7 @@ crossterm 在 raw 模式下对字节的改写：
 | `C-x u` | undo | 同 |
 | `C-s` / `C-r` | isearch-forward / isearch-backward | 同 |
 | `C-M-s` / `C-M-r` | isearch-forward-regexp / isearch-backward-regexp | 同 |
+| `M-%` / `C-M-%` | query-replace / query-replace-regexp | 同 |
 | `C-x C-f/s/w` `C-x i` `C-x C-c` | 文件 | 同 |
 | `C-x b/k` | buffer | 同 |
 | `C-x 2/3/o/0/1` | window | 同 |
@@ -488,7 +493,9 @@ lisp/
 
 - isearch 已落地：字面量与 regexp 增量搜索、smart-case、回绕、失败/非法正则提示，
   见 [`isearch.md`](isearch.md)。
-- undo boundary、完整 kill ring、mark/register 仍未做。
+- query-replace 已落地：字面量/regexp 替换、大小写保持、逐匹配键位与 undo 分组，
+  见 [`query-replace.md`](query-replace.md)。
+- 完整 kill ring、register 仍未做。
 - 验收：日常文本编辑不依赖 GUI。
 
 ### M5：TUI polish

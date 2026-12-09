@@ -53,6 +53,10 @@ isearch 是按这个约定拆的：`isearch-forward` / `isearch-backward`（以�
 业务函数；`isearch-transition` 只读 buffer、返回新状态，供 collab 脚本直接断言。
 真实按键路径由 TUI PTY 覆盖。
 
+query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐匹配提示；
+`query-replace-all`、`query-replace-case-action`、`query-replace-expand-regexp` 是
+可直接断言的非交互辅助函数。
+
 ## 2. 测试脚本
 
 一个脚本是普通 Scheme 文件，测试前先加载 `harness.scm`：
@@ -160,7 +164,7 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
   `crates/zako/tests/tui/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
   空格和末尾空行），光标位置单独断言，不写进快照；
 - TUI 输入只注入固定按键：字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`、`C-s` / `C-r`、
-  `C-M-s` / `C-M-r`、`Enter`、`Backspace`；
+  `C-M-s` / `C-M-r`、`M-%`、`Enter`、`Backspace`；
 - 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
   `?25h`（恢复光标）。
 
@@ -177,6 +181,9 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
 | `tui_isearch_regexp_binding_starts_regexp_mode` | `C-M-s` 的终端解码与 keymap |
+| `tui_query_replace_asks_and_undoes_one_replacement` | `M-%`、y/y/q、大小写保持、逐替换 undo |
+| `tui_query_replace_regexp_expands_groups` | regexp 替换、`\2\1` 展开、`!` |
+| `tui_query_replace_skips_and_exits_on_dot` | `n` 跳过、`.` 替换并退出 |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
 | `tui_quit_restores_the_terminal` | `C-q` 退出码、离开 alternate screen、恢复光标 |
 
@@ -219,6 +226,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 断言与 harness：`lisp/tests/collab/harness.scm`
 - 搜索匹配：`crates/zako-lisp/src/search.rs`、`crates/zako-lisp/src/native/search.rs`
 - 搜索交互：`lisp/core/isearch.scm`
+- 替换交互：`lisp/core/query-replace.scm`
 - 帧快照：`crates/zako-lisp/src/frame_text.rs`
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`

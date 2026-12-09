@@ -26,12 +26,13 @@ zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我�
 
 zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
 磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 部分完成：字面量与
-regexp isearch（`C-s`/`C-r`、`C-M-s`/`C-M-r`）已可用；完整 kill ring 尚未实现，
-当前 kill/yank 只有单槽。单会话 daemon 和远程 TUI/CLI 客户端是实验性功能，目前
-已经可用。
+regexp isearch（`C-s`/`C-r`、`C-M-s`/`C-M-r`）以及 query-replace（`M-%`、`C-M-%`）
+已可用；完整 kill ring 尚未实现，当前 kill/yank 只有单槽。单会话 daemon 和远程
+TUI/CLI 客户端是实验性功能，目前已经可用。
 
 目前可用：打开、编辑、保存文件；带 smart-case、回绕和失败/非法模式提示的
-增量字面量与 regexp 搜索；
+增量字面量与 regexp 搜索；带 Emacs 风格大小写保持和逐替换 undo 分组的
+literal/regexp 交互替换；
 `scm-mode` 的缩进、electric pair、注释、sexp/defun 导航和求值；`define-command`、
 `M-x`、`C-x C-e`、`load-file`；tree-sitter 高亮；LSP 诊断、`M-.` 跳转定义和 hover。
 真正使用 LSP 需要安装 `steel-language-server`。
@@ -92,6 +93,8 @@ cargo xtask ci
   UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
 - **搜索**——字面量与 regexp 增量搜索（`C-s` / `C-r`、`C-M-s` / `C-M-r`），支持
   smart-case、回绕以及失败/非法模式提示；交互在 Scheme 侧，Rust 只负责找匹配。
+- **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
+  键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
 - **窗口**——分屏、minibuffer、mode line、major/minor mode、hook、buffer-local 变量，
   全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
@@ -129,6 +132,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 |---|---|
 | `C-s` / `C-r` | 向前 / 向后增量搜索（`Enter` 接受，`C-g` 取消） |
 | `C-M-s` / `C-M-r` | 向前 / 向后 regexp 增量搜索（兜底：`M-x isearch-forward-regexp`） |
+| `M-%` / `C-M-%` | literal / regexp query-replace（`y`/`n`/`!`/`.`/`q`，兜底：`M-x query-replace`） |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | 打开 / 保存 / 另存为 |
 | `C-x C-c` | 保存并退出（`F10`、`Ctrl-Q` 兜底） |
 | `C-x b` / `C-x k` | 切换 / 杀掉 buffer |

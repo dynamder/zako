@@ -28,13 +28,14 @@ Zako will mainly target Windows and Linux, and try my best to make macos work(I 
 zako is an early prototype. Milestones M0–M3 are complete, M5 is partially done, and the
 M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed, though
 L4/L5 are incomplete (imenu, completion). M4 is partially done: literal and regexp
-`isearch` (`C-s`/`C-r`, `C-M-s`/`C-M-r`) works; a full kill ring is still missing, so
-kill/yank uses a single slot. A single-session daemon with remote TUI/CLI clients is
-experimental but already usable.
+`isearch` (`C-s`/`C-r`, `C-M-s`/`C-M-r`) and `query-replace` (`M-%`, `C-M-%`) work;
+a full kill ring is still missing, so kill/yank uses a single slot. A single-session
+daemon with remote TUI/CLI clients is experimental but already usable.
 
 What works today: open, edit, and save files; incremental literal and regexp search
-with smart-case, wrapping, and failure/invalid-pattern highlighting; `scm-mode` with
-indentation, electric pairs,
+with smart-case, wrapping, and failure/invalid-pattern highlighting; interactive
+literal/regexp replacement with Emacs-style case preservation and undo groups;
+`scm-mode` with indentation, electric pairs,
 comments, sexp/defun navigation, and evaluation; user commands via `define-command`,
 `M-x`, `C-x C-e`, and `load-file`; tree-sitter highlighting; LSP diagnostics,
 go-to-definition (`M-.`), and hover. Real LSP features require
@@ -99,6 +100,9 @@ Add `--offline` to any xtask command when building without network access.
 - **Search** — incremental literal and regexp isearch (`C-s` / `C-r`,
   `C-M-s` / `C-M-r`) with smart-case, wrapping, and failure/invalid-pattern feedback;
   Scheme owns the interaction, Rust only finds matches.
+- **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
+  Emacs-style per-match keys, literal case preservation, `\&`/`\N` expansion, and
+  per-replacement undo groups.
 - **Windows** — splits, minibuffer, mode line, major/minor modes, hooks, and
   buffer-local variables implemented in Scheme.
 - **Scheme runtime** — a command loop driven by an editable Scheme core; commands,
@@ -139,6 +143,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 |---|---|
 | `C-s` / `C-r` | incremental search forward / backward (`Enter` accept, `C-g` cancel) |
 | `C-M-s` / `C-M-r` | incremental regexp search forward / backward (fallback: `M-x isearch-forward-regexp`) |
+| `M-%` / `C-M-%` | query-replace literal / regexp (`y`/`n`/`!`/`.`/`q`, fallback: `M-x query-replace`) |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | open / save / save as |
 | `C-x C-c` | save and exit (`F10`, `Ctrl-Q` as fallback) |
 | `C-x b` / `C-x k` | switch / kill buffer |

@@ -3,9 +3,10 @@
 状态：已实现（字面量 2026-12-10；regexp 同日扩展）。
 
 本文覆盖 **当前 buffer 内的字面量与 regexp 增量搜索**（`C-s` / `C-r`、
-`C-M-s` / `C-M-r`）。项目级全局搜索、`query-replace`、`occur`、多 buffer 搜索不在
-本轮范围；它们后续各自单独设计。行为规范以本文为准；[`design.md`](design.md) 的
-M4 与偏离表已同步，实现取舍见 [`impl.md`](impl.md) §6.7。
+`C-M-s` / `C-M-r`）。`query-replace` 见 [`query-replace.md`](query-replace.md)；
+项目级全局搜索、`occur`、多 buffer 搜索不在本轮范围。行为规范以本文为准；
+[`design.md`](design.md) 的 M4 与偏离表已同步，实现取舍见
+[`impl.md`](impl.md) §6.7。
 
 ## 1. 目标与不变量
 
@@ -243,7 +244,8 @@ overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
 放在搜索原语旁（`crates/zako-lisp/src/search.rs` 或 `native/search.rs` 的
 `#[cfg(test)]`）：
 
-已落地 12 个 Rust 单测（`crates/zako-lisp/src/search.rs`）：
+搜索模块目前 15 个 Rust 单测（`crates/zako-lisp/src/search.rs`；其中 3 个是
+query-replace 的捕获组测试）：
 
 - 基本前后向、边界（0、末尾）。
 - 大小写敏感/不敏感（含 `É`/`é`）；smart-case 由 Scheme 测。
