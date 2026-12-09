@@ -1,0 +1,39 @@
+;;; K1/K2/K3/K4/K7: fake LSP server -> diagnostics face, definition, hover and
+;;; stop. The Rust test provides the server via ZAKO_LSP_*.
+
+(if (string=? (%getenv "ZAKO_LSP_COMMAND") "")
+    #t
+    (begin
+      (set-buffer (visit-file "target/lsp-work/sample.scm"))
+      (lsp-start)
+      (check-echo "running" "LSP: running")
+
+      (let loop ((n 0))
+        (if (and (< n 40) (= (%lsp-diagnostics-count (current-buffer)) 0))
+            (begin (%sleep-ms 50) (%redisplay) (loop (+ n 1)))
+            #t))
+      (message (number->string (%lsp-diagnostics-count (current-buffer))))
+      (check-echo "diagnostics" "3")
+      (check-face "error face" 1 1 "error")
+      (check-face "warning face" 2 2 "warning")
+      (check-face "info face" 2 10 "info")
+
+      (goto-char 22)
+      (lsp-goto-definition)
+      (check-point "definition point" 2 3)
+      (check-echo "definition echo" "Definition")
+      (check "no pending task after definition"
+             "0"
+             (number->string (vector-length (%task-list))))
+
+      (lsp-hover)
+      (check-echo "hover echo" "fake hover")
+      (check "no pending task after hover"
+             "0"
+             (number->string (vector-length (%task-list))))
+
+      (lsp-stop)
+      (check-echo "stopped" "LSP: off")
+      (check "diagnostics cleared"
+             "0"
+             (number->string (%lsp-diagnostics-count (current-buffer))))))

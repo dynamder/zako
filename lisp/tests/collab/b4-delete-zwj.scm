@@ -2,7 +2,7 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(paste "👨‍👩‍👧‍👦")
+(insert "👨‍👩‍👧‍👦")
 (check-buffer "zwj text" "👨‍👩‍👧‍👦")
-(press "Backspace")
+(delete-backward-char)
 (check-buffer "backspace removes family" "")

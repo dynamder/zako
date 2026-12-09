@@ -1,5 +1,0 @@
-# H3: C-c C-l loads the file visited by the current buffer.
-size: 80x24
-open: lisp/tests/fixtures/load-me.scm
-C-c C-l
-eval: "(if (= (eval 'session-loaded) 99) #t (error \"current-file load missing\"))"

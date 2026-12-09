@@ -1,3 +1,0 @@
-# One self-insert group; C-x u undoes the whole run.
-text: abc
-C-x u

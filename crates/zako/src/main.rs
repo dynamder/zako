@@ -7,18 +7,14 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
-use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
-use zako_lisp::{HeadlessOptions, OwnerOptions, SnapshotMode, Source, run_headless, spawn};
+use zako_lisp::{HeadlessOptions, OwnerOptions, run_headless};
 use zako_protocol::{
     Client, ClientId, ClientMessage, ClientRole, LocalClient, Query, QueryResult, RemoteClient,
     SessionId,
 };
-use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,7 +50,6 @@ fn run(args: &[String]) -> Result<(), String> {
         Mode::Cli(cli) => run_cli(cli, options.core_dir),
         Mode::OneShot(one_shot) => run_one_shot(one_shot, options.core_dir),
         Mode::Batch(batch) => run_batch(options.core_dir, batch),
-        Mode::Keys(keys) => run_keys(options.core_dir, keys),
         Mode::Daemon => daemon::run(options.core_dir),
     }
 }
@@ -63,49 +58,10 @@ fn run_batch(core_dir: Option<PathBuf>, options: BatchOptions) -> Result<(), Str
     let outcome = run_headless(HeadlessOptions {
         core_dir,
         init: options.init,
-        source: Source::Script(options.script),
+        script: options.script,
         open_file: None,
-        snapshots: SnapshotMode::Off,
     })?;
     print_outcome(&outcome, &options.output);
-    Ok(())
-}
-
-fn run_keys(core_dir: Option<PathBuf>, options: KeysOptions) -> Result<(), String> {
-    let text = std::fs::read_to_string(&options.script)
-        .map_err(|error| format!("{}: {error}", options.script.display()))?;
-    let steps = zako_lisp::session::parse(&text)
-        .map_err(|error| format!("{}: {error}", options.script.display()))?;
-    let snapshot_dir = options.snapshots.unwrap_or_else(|| {
-        options
-            .script
-            .parent()
-            .map(|parent| parent.join("snapshots"))
-            .unwrap_or_else(|| PathBuf::from("snapshots"))
-    });
-    let snapshots = if options.bless {
-        SnapshotMode::Bless(snapshot_dir)
-    } else {
-        SnapshotMode::Compare(snapshot_dir)
-    };
-    let outcome = run_headless(HeadlessOptions {
-        core_dir,
-        init: options.init,
-        source: Source::Steps {
-            steps,
-            source: options.script.display().to_string(),
-        },
-        open_file: options.file,
-        snapshots,
-    })?;
-    print_outcome(&outcome, &options.output);
-    if options.output.frame == FrameDump::None && !options.output.buffer {
-        println!(
-            "ok ({} bytes in {})",
-            outcome.buffer_text.len(),
-            outcome.buffer_name
-        );
-    }
     Ok(())
 }
 
@@ -123,6 +79,7 @@ struct LocalSession {
 
 fn start_session(
     file: Option<PathBuf>,
+    init: Option<PathBuf>,
     core_dir: Option<PathBuf>,
     size: (u16, u16),
     role: ClientRole,
@@ -135,68 +92,53 @@ fn start_session(
             .map_err(|error| format!("{}: {error}", path.display()))?;
     }
 
-    let render = RenderSlot::new();
-    let reply_routes = zako_protocol::reply_routes();
-    let (requests, mailbox) = unbounded();
-    let (replies, reply_rx) = unbounded();
-    let waiting = Arc::new(AtomicBool::new(false));
-    let quit = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx): (_, Receiver<Result<zako_protocol::InterruptFn, String>>) =
-        bounded(1);
-
-    let handle = spawn(
-        zako_lisp::OwnerChannels {
-            mailbox,
-            replies,
-            reply_routes,
-            render: render.clone(),
-            editor,
-            waiting: waiting.clone(),
-            quit: quit.clone(),
-            ready: ready_tx,
-        },
+    let owner = zako_lisp::start(
+        editor,
         OwnerOptions {
             core_dir,
-            init_file: Some(zako_platform::init_file()),
+            init_file: Some(init.unwrap_or_else(zako_platform::init_file)),
             load_init: true,
             cwd: None,
         },
-    );
-
-    let interrupt = match ready_rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(interrupt)) => interrupt,
-        Ok(Err(message)) => {
-            let _ = handle.join();
-            return Err(message);
-        }
-        Err(_) => {
-            quit.store(true, std::sync::atomic::Ordering::SeqCst);
-            let _ = handle.join();
-            return Err("timed out starting the Scheme engine".to_string());
-        }
-    };
+    )?;
 
     let client = LocalClient::new(
         SessionId(0),
         Some(ClientId(1)),
-        requests,
-        reply_rx,
-        render,
-        waiting,
-        quit,
-        interrupt,
+        owner.requests,
+        owner.replies,
+        owner.render,
+        owner.waiting,
+        owner.quit,
+        owner.interrupt,
     );
     client.send(ClientMessage::Attach {
         role,
         cwd: std::env::current_dir().unwrap_or_default(),
         name: format!("{role:?}"),
     });
-    Ok(LocalSession { client, handle })
+    Ok(LocalSession {
+        client,
+        handle: owner.handle,
+    })
+}
+
+fn connect(role: ClientRole, name: &str) -> Result<Arc<RemoteClient>, String> {
+    let endpoint =
+        zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
+    RemoteClient::connect(
+        &endpoint,
+        role,
+        std::env::current_dir().unwrap_or_default(),
+        name.to_string(),
+        Arc::new(|| {}),
+    )
+    .map_err(|error| format!("connect {endpoint}: {error}"))
 }
 
 fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
     if !zako_tui::terminal::stdout_is_tty() {
-        return Err("not a terminal; use --cli, --batch or --keys".to_string());
+        return Err("not a terminal; use --cli or --batch".to_string());
     }
     let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
 
@@ -207,22 +149,19 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
     };
 
     if options.connect {
-        let endpoint =
-            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
-        let client = RemoteClient::connect(
-            &endpoint,
-            ClientRole::Tui,
-            std::env::current_dir().unwrap_or_default(),
-            "tui".to_string(),
-            Arc::new(|| {}),
-        )
-        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+        let client = connect(ClientRole::Tui, "tui")?;
         let ui_result = zako_tui::run_ui(client.clone(), startup);
         client.detach();
         return ui_result.map_err(|error| format!("terminal: {error}"));
     }
 
-    let session = start_session(options.file, core_dir, (width, height), ClientRole::Tui)?;
+    let session = start_session(
+        options.file,
+        None,
+        core_dir,
+        (width, height),
+        ClientRole::Tui,
+    )?;
     let ui_result = zako_tui::run_ui(session.client.clone(), startup);
     if ui_result.is_err() {
         session.client.quit();
@@ -238,22 +177,13 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
 
 fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
     if options.connect {
-        let endpoint =
-            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
-        let client = RemoteClient::connect(
-            &endpoint,
-            ClientRole::Cli,
-            std::env::current_dir().unwrap_or_default(),
-            "cli".to_string(),
-            Arc::new(|| {}),
-        )
-        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+        let client = connect(ClientRole::Cli, "cli")?;
         let result = cli::run(client.clone());
         client.detach();
         return result;
     }
 
-    let session = start_session(options.file, core_dir, (80, 24), ClientRole::Cli)?;
+    let session = start_session(options.file, None, core_dir, (80, 24), ClientRole::Cli)?;
     let result = cli::run(session.client.clone());
     session.client.quit();
     let owner_result = session
@@ -266,17 +196,7 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
 
 fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
     if options.connect {
-        let endpoint =
-            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
-        let client = RemoteClient::connect(
-            &endpoint,
-            ClientRole::Cli,
-            std::env::current_dir().unwrap_or_default(),
-            "one-shot".to_string(),
-            Arc::new(|| {}),
-        )
-        .map_err(|error| format!("connect {endpoint}: {error}"))?;
-        let client: Arc<dyn Client> = client;
+        let client: Arc<dyn Client> = connect(ClientRole::Cli, "one-shot")?;
         let result = one_shot_result(&client, &options)?;
         client.detach();
         return print_one_shot(result, &options);
@@ -284,6 +204,7 @@ fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<()
 
     let session = start_session(
         options.file.clone(),
+        options.init.clone(),
         core_dir,
         options.size,
         ClientRole::Cli,
@@ -378,6 +299,10 @@ fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, Str
     )
 }
 
+fn is_state_root(path: &str) -> bool {
+    path == "state" || path == "state/" || path.is_empty()
+}
+
 fn buffer_text_id(path: &str) -> Option<u64> {
     path.strip_prefix("buffer/")?
         .strip_suffix("/text")?
@@ -389,20 +314,15 @@ fn print_one_shot(result: QueryResult, options: &OneShotOptions) -> Result<(), S
     match result {
         QueryResult::Json(value) => {
             let selected = match &options.action {
-                OneShotAction::Query(path)
-                    if path != "state" && !path.is_empty() && path != "state/" =>
-                {
+                OneShotAction::Query(path) if !is_state_root(path) => {
                     cli::state_at(&value, path)
                         .ok_or_else(|| format!("no such state path: {path}"))?
                 }
                 _ => &value,
             };
-            if options.json {
-                println!("{}", serde_json::to_string(selected).unwrap_or_default());
-            } else {
-                println!("{}", cli::pretty(selected));
-            }
+            println!("{}", cli::json_text(selected, options.json));
         }
+        QueryResult::Text(text) => println!("{text}"),
         QueryResult::Frame(frame) => {
             if options.json {
                 println!("{}", serde_json::to_string(&frame).unwrap_or_default());
@@ -410,7 +330,6 @@ fn print_one_shot(result: QueryResult, options: &OneShotOptions) -> Result<(), S
                 print!("{}", zako_tui::render_text(&frame));
             }
         }
-        QueryResult::Text(text) => println!("{text}"),
         QueryResult::Error(error) => return Err(error),
     }
     Ok(())
@@ -436,7 +355,6 @@ enum Mode {
     Cli(CliOptions),
     OneShot(OneShotOptions),
     Batch(BatchOptions),
-    Keys(KeysOptions),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -457,6 +375,7 @@ struct OneShotOptions {
     action: OneShotAction,
     file: Option<PathBuf>,
     size: (u16, u16),
+    init: Option<PathBuf>,
     json: bool,
     connect: bool,
 }
@@ -475,16 +394,6 @@ struct BatchOptions {
     output: HeadlessOutput,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct KeysOptions {
-    script: PathBuf,
-    file: Option<PathBuf>,
-    init: Option<PathBuf>,
-    snapshots: Option<PathBuf>,
-    bless: bool,
-    output: HeadlessOutput,
-}
-
 struct RawArgs {
     daemon: bool,
     connect: bool,
@@ -495,13 +404,10 @@ struct RawArgs {
     load: Vec<PathBuf>,
     size: Option<(u16, u16)>,
     json: bool,
-    keys: Option<PathBuf>,
     file: Option<PathBuf>,
     core_dir: Option<PathBuf>,
     dump_frame: FrameDump,
     dump_buffer: bool,
-    bless: bool,
-    snapshots: Option<PathBuf>,
     init: Option<PathBuf>,
     panic_after_start: bool,
 }
@@ -529,7 +435,6 @@ enum CliError {
     BadSize,
     BatchTakesNoFile,
     PanicNeedsTui,
-    SessionOnlyOption(&'static str),
     InitNeedsHeadless,
     DumpNeedsHeadless,
     MultipleFiles,
@@ -540,17 +445,12 @@ impl fmt::Display for CliError {
         match self {
             Self::MissingValue(option) => write!(f, "{option} needs a value"),
             Self::UnknownOption(option) => write!(f, "unknown option: {option}"),
-            Self::ConflictingModes => write!(f, "--batch, --keys and --cli are mutually exclusive"),
+            Self::ConflictingModes => write!(f, "--batch and --cli are mutually exclusive"),
             Self::CliTakesNoOption(option) => write!(f, "{option} does not apply to --cli"),
             Self::QueryAndEval => write!(f, "--query and --eval are mutually exclusive"),
             Self::BadSize => write!(f, "--size expects WIDTHxHEIGHT"),
-            Self::BatchTakesNoFile => {
-                write!(f, "--batch runs a script; pass the file to --keys instead")
-            }
+            Self::BatchTakesNoFile => write!(f, "--batch runs a script; it takes no file"),
             Self::PanicNeedsTui => write!(f, "--panic only applies to the TUI"),
-            Self::SessionOnlyOption(option) => {
-                write!(f, "{option} only applies to --keys session scripts")
-            }
             Self::InitNeedsHeadless => write!(f, "--init only applies to headless modes"),
             Self::DumpNeedsHeadless => {
                 write!(f, "--dump-frame/--dump-buffer only apply to headless modes")
@@ -577,13 +477,10 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         if raw.connect
             || raw.cli
             || raw.batch.is_some()
-            || raw.keys.is_some()
             || raw.query.is_some()
             || raw.eval.is_some()
             || raw.file.is_some()
             || raw.init.is_some()
-            || raw.bless
-            || raw.snapshots.is_some()
             || raw.panic_after_start
             || output.frame != FrameDump::None
             || output.buffer
@@ -602,20 +499,14 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         if actions > 1 {
             return Err(CliError::QueryAndEval);
         }
-        if raw.cli || raw.batch.is_some() || raw.keys.is_some() {
+        if raw.cli || raw.batch.is_some() {
             return Err(CliError::ConflictingModes);
         }
         if raw.panic_after_start {
             return Err(CliError::PanicNeedsTui);
         }
-        if raw.bless {
-            return Err(CliError::CliTakesNoOption("--bless"));
-        }
-        if raw.snapshots.is_some() {
-            return Err(CliError::CliTakesNoOption("--snapshots"));
-        }
-        if raw.init.is_some() {
-            return Err(CliError::CliTakesNoOption("--init"));
+        if raw.connect && raw.init.is_some() {
+            return Err(CliError::CliTakesNoOption("--init with --connect"));
         }
         if output.frame != FrameDump::None || output.buffer {
             return Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"));
@@ -632,6 +523,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
                 action,
                 file: raw.file,
                 size: raw.size.unwrap_or((80, 24)),
+                init: raw.init,
                 json: raw.json,
                 connect: raw.connect,
             }),
@@ -642,17 +534,11 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         if raw.connect && raw.file.is_some() {
             return Err(CliError::CliTakesNoOption("--connect with FILE"));
         }
-        if raw.batch.is_some() || raw.keys.is_some() {
+        if raw.batch.is_some() {
             return Err(CliError::ConflictingModes);
         }
         if raw.panic_after_start {
             return Err(CliError::PanicNeedsTui);
-        }
-        if raw.bless {
-            return Err(CliError::CliTakesNoOption("--bless"));
-        }
-        if raw.snapshots.is_some() {
-            return Err(CliError::CliTakesNoOption("--snapshots"));
         }
         if raw.init.is_some() {
             return Err(CliError::CliTakesNoOption("--init"));
@@ -669,67 +555,39 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         }));
     }
 
-    let mode = match (raw.batch, raw.keys) {
-        (Some(_), Some(_)) => return Err(CliError::ConflictingModes),
-        (Some(script), None) => {
-            if raw.file.is_some() {
-                return Err(CliError::BatchTakesNoFile);
-            }
-            if raw.panic_after_start {
-                return Err(CliError::PanicNeedsTui);
-            }
-            if raw.bless {
-                return Err(CliError::SessionOnlyOption("--bless"));
-            }
-            if raw.snapshots.is_some() {
-                return Err(CliError::SessionOnlyOption("--snapshots"));
-            }
-            Mode::Batch(BatchOptions {
+    if let Some(script) = raw.batch {
+        if raw.file.is_some() {
+            return Err(CliError::BatchTakesNoFile);
+        }
+        if raw.panic_after_start {
+            return Err(CliError::PanicNeedsTui);
+        }
+        return Ok(Invocation::Run(Options {
+            core_dir: raw.core_dir,
+            mode: Mode::Batch(BatchOptions {
                 script,
                 init: raw.init,
                 output,
-            })
-        }
-        (None, Some(script)) => {
-            if raw.panic_after_start {
-                return Err(CliError::PanicNeedsTui);
-            }
-            Mode::Keys(KeysOptions {
-                script,
-                file: raw.file,
-                init: raw.init,
-                snapshots: raw.snapshots,
-                bless: raw.bless,
-                output,
-            })
-        }
-        (None, None) => {
-            if raw.bless {
-                return Err(CliError::SessionOnlyOption("--bless"));
-            }
-            if raw.snapshots.is_some() {
-                return Err(CliError::SessionOnlyOption("--snapshots"));
-            }
-            if raw.init.is_some() {
-                return Err(CliError::InitNeedsHeadless);
-            }
-            if output.frame != FrameDump::None || output.buffer {
-                return Err(CliError::DumpNeedsHeadless);
-            }
-            if raw.connect && raw.file.is_some() {
-                return Err(CliError::CliTakesNoOption("--connect with FILE"));
-            }
-            Mode::Tui(TuiOptions {
-                file: raw.file,
-                panic_after_start: raw.panic_after_start,
-                connect: raw.connect,
-            })
-        }
-    };
+            }),
+        }));
+    }
 
+    if raw.init.is_some() {
+        return Err(CliError::InitNeedsHeadless);
+    }
+    if output.frame != FrameDump::None || output.buffer {
+        return Err(CliError::DumpNeedsHeadless);
+    }
+    if raw.connect && raw.file.is_some() {
+        return Err(CliError::CliTakesNoOption("--connect with FILE"));
+    }
     Ok(Invocation::Run(Options {
         core_dir: raw.core_dir,
-        mode,
+        mode: Mode::Tui(TuiOptions {
+            file: raw.file,
+            panic_after_start: raw.panic_after_start,
+            connect: raw.connect,
+        }),
     }))
 }
 
@@ -744,13 +602,10 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
         load: Vec::new(),
         size: None,
         json: false,
-        keys: None,
         file: None,
         core_dir: None,
         dump_frame: FrameDump::None,
         dump_buffer: false,
-        bless: false,
-        snapshots: None,
         init: None,
         panic_after_start: false,
     };
@@ -767,14 +622,11 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
             "--load" => raw.load.push(path_value(args, &mut index, "--load")?),
             "--size" => raw.size = Some(size_value(&value(args, &mut index, "--size")?)?),
             "--json" => raw.json = true,
-            "--keys" => raw.keys = Some(path_value(args, &mut index, "--keys")?),
             "--core" => raw.core_dir = Some(path_value(args, &mut index, "--core")?),
-            "--snapshots" => raw.snapshots = Some(path_value(args, &mut index, "--snapshots")?),
             "--init" => raw.init = Some(path_value(args, &mut index, "--init")?),
             "--dump-frame" | "--dump-frame=text" => raw.dump_frame = FrameDump::Text,
             "--dump-frame=ansi" => raw.dump_frame = FrameDump::Ansi,
             "--dump-buffer" => raw.dump_buffer = true,
-            "--bless" => raw.bless = true,
             "--panic" => raw.panic_after_start = true,
             other if other.starts_with('-') => {
                 return Err(CliError::UnknownOption(other.to_string()));
@@ -843,7 +695,6 @@ fn print_help() {
     println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
     println!("       zako --load FILE [opts]     one-shot eval of FILE in a fresh session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
-    println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
     println!("  --daemon        run the single-session local daemon");
@@ -858,14 +709,9 @@ fn print_help() {
     println!("  --json          compact JSON for --query");
     println!("  --dump-frame[=text|ansi]  headless: print the final frame (plain/colored)");
     println!("  --dump-buffer   headless: print the final buffer contents");
-    println!("  --bless         session: write missing snapshots instead of comparing");
-    println!("  --snapshots DIR session: where snapshot baselines live");
     println!("  --init FILE     headless: load a user init file before the session");
     println!("  --core DIR      load the Scheme core from DIR instead of searching");
     println!("  --panic         TUI only: panic after the first frame (terminal restore test)");
-    println!();
-    println!("session: text:/paste:/eval:/sleep:/resize:/mouse:, with expect-* checks");
-    println!("         and snapshot: baselines (docs/testing.md)");
     println!();
     println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, F10/C-q force quit");
 }
@@ -921,7 +767,7 @@ mod tests {
             Err(CliError::PanicNeedsTui)
         );
         assert_eq!(
-            parse(&["--keys", "k.zkeys", "--panic"]),
+            parse(&["--batch", "k.scm", "--panic"]),
             Err(CliError::PanicNeedsTui)
         );
     }
@@ -935,28 +781,16 @@ mod tests {
     }
 
     #[test]
-    fn batch_and_keys_are_mutually_exclusive() {
-        assert_eq!(
-            parse(&["--batch", "a.scm", "--keys", "b.zkeys"]),
-            Err(CliError::ConflictingModes)
-        );
-    }
-
-    #[test]
     fn missing_option_values_are_reported() {
         assert_eq!(parse(&["--batch"]), Err(CliError::MissingValue("--batch")));
         assert_eq!(parse(&["--core"]), Err(CliError::MissingValue("--core")));
-        assert_eq!(
-            parse(&["--snapshots"]),
-            Err(CliError::MissingValue("--snapshots"))
-        );
         assert_eq!(parse(&["--init"]), Err(CliError::MissingValue("--init")));
     }
 
     #[test]
     fn core_override_is_carried_without_touching_the_environment() {
         let Invocation::Run(options) =
-            parse(&["--core", "lisp/core", "--keys", "keys.zkeys"]).unwrap()
+            parse(&["--core", "lisp/core", "--batch", "keys.scm"]).unwrap()
         else {
             panic!("expected run");
         };
@@ -975,26 +809,10 @@ mod tests {
 
     #[test]
     fn ansi_frame_dump_is_parsed() {
-        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--dump-frame=ansi"]) else {
-            panic!("expected keys");
+        let Mode::Batch(batch) = mode(&["--batch", "k.scm", "--dump-frame=ansi"]) else {
+            panic!("expected batch");
         };
-        assert_eq!(keys.output.frame, FrameDump::Ansi);
-    }
-
-    #[test]
-    fn session_only_options_are_rejected_elsewhere() {
-        assert_eq!(
-            parse(&["--batch", "t.scm", "--bless"]),
-            Err(CliError::SessionOnlyOption("--bless"))
-        );
-        assert_eq!(
-            parse(&["--bless"]),
-            Err(CliError::SessionOnlyOption("--bless"))
-        );
-        assert_eq!(
-            parse(&["--snapshots", "dir"]),
-            Err(CliError::SessionOnlyOption("--snapshots"))
-        );
+        assert_eq!(batch.output.frame, FrameDump::Ansi);
     }
 
     #[test]
@@ -1009,20 +827,10 @@ mod tests {
             parse(&["--init", "init.scm"]),
             Err(CliError::InitNeedsHeadless)
         );
-        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--init", "init.scm"]) else {
-            panic!("expected keys");
+        let Mode::Batch(batch) = mode(&["--batch", "k.scm", "--init", "init.scm"]) else {
+            panic!("expected batch");
         };
-        assert_eq!(keys.init, Some(PathBuf::from("init.scm")));
-    }
-
-    #[test]
-    fn keys_accepts_bless_and_snapshot_dir() {
-        let Mode::Keys(keys) = mode(&["--keys", "k.zkeys", "--bless", "--snapshots", "baselines"])
-        else {
-            panic!("expected keys");
-        };
-        assert!(keys.bless);
-        assert_eq!(keys.snapshots, Some(PathBuf::from("baselines")));
+        assert_eq!(batch.init, Some(PathBuf::from("init.scm")));
     }
 
     #[test]

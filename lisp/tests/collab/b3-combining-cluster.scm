@@ -2,7 +2,7 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(paste "e\u{301}")
+(insert "e\u{301}")
 (check-buffer "combining text" "e\u{301}")
-(press "Backspace")
+(delete-backward-char)
 (check-buffer "backspace removes cluster" "")

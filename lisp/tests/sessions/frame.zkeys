@@ -1,3 +1,0 @@
-# The frame is 24 rows: 23 is the mode-line, 24 the echo area.
-expect-frame-row: 23 " *scratch*  Scheme  L1:1  -"
-expect-frame-row: 24 "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"

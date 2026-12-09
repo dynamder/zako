@@ -1,6 +1,0 @@
-C-x b
-text: plain-new-buffer
-Enter
-C-x C-w
-text: target/headless-new-buffer.scm
-Enter

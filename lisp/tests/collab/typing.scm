@@ -4,13 +4,13 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "hello 你好")
+(insert "hello 你好")
 (check-line "typed line" 1 "hello 你好")
 
-(press "C-a")
-(press "C-d")
+(beginning-of-line)
+(delete-char)
 (check-line "delete first grapheme" 1 "ello 你好")
 
-(press "C-e")
-(type "!")
+(end-of-line)
+(insert "!")
 (check-buffer "appended" "ello 你好!")

@@ -61,7 +61,7 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 | `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`lsp.rs` |
 | `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
 | `zako-platform` | `STEEL_HOME`/配置目录、剪贴板 |
-| `zako` | CLI：TUI、`--batch`、`--keys`、`--dump-frame[=ansi]/buffer`、`--bless`、`--snapshots`、`--init`、`--core` |
+| `zako` | CLI：TUI、`--batch`、`--dump-frame[=ansi]/buffer`、`--init`、`--core` |
 | `xtask` | `build` / `run` / `test` / `smoke` / `lsp-smoke` / `check` / `ci` / `fmt` / `doctor` |
 
 Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Scheme 值。
@@ -89,6 +89,8 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 - 命令表存 `(symbol doc function)`，`command-lookup` 优先返回闭包，缺函数时才回退到
   `(eval symbol)`；`define-command` 宏展开成 `(define (name) ...)` +
   `(register-command! 'name doc name)`。
+- 交互命令拆成业务函数和 `*-interactive` 包装：业务函数参数齐全、不做 prompt，
+  包装只负责读 minibuffer 后调用业务函数；注册的是包装，测试调用业务函数。
 - keymap：可变 vector `#(keymap ALIST)`；global + buffer-local，key 是 canonical
   chord 串（`"C-x C-s"`）；prefix 查询 local/global 取并集。
 - `kbd` 走 Rust `%kbd`（`zako_core::key::parse_kbd`），TUI 与 `kbd` 共用同一套
@@ -140,7 +142,7 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 - `Runtime` 的 `input: Receiver<InputEvent>` 换成 `mailbox: Receiver<ClientEnvelope>`；
   `%next-event` 是唯一读取点，`Query::Frame` / `Query::Version` 在 owner 线程直接回答，
   `Eval` 变成 `zako-client/eval` async 事件并由 Scheme 执行。
-- 新增 `zako --cli`：本地会话的 REPL，支持 `:frame`、`:version`、`:keys`、`:eval`、
+- 新增 `zako --cli`：本地会话的 REPL，支持 `:frame`、`:version`、`:eval`、
   `:quit`，裸行按 `eval` 处理；与 TUI 共用同一个 `LocalClient`。
 - 命令循环与 minibuffer 不再显式调用 `%redisplay`，渲染只由 `%next-event` 的
   finalize + publish 驱动；`%redisplay` 保留给长命令中途强制刷新。
@@ -186,7 +188,7 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
   （`buffers`、`windows`、`tasks`、`buffers/0/name`）、`frame`、`version`、
   `buffer/<id>/text`。
 - CLI REPL 增加 `:state [path]` 与 `:tasks`。
-- `.zkeys` 执行器仍保留原实现（它与 ClientMessage 语义一致，但 checks 是测试专用）；
+- 测试改为直接调用命令函数；prompt 由 `*-interactive` 包装负责；
   统一到客户端消息留到 daemon 阶段，避免为测试改写会话脚本。
 - 重构回归用例：`p3-tasks`、`p3-cursor`、`p3-mark`、`p3-highlight`、
   `p3-minibuffer`、`p3-mode-line`；LSP 会话脚本增加 severity 1/2/3 的 face
@@ -194,11 +196,11 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 
 ## 7. 实测
 
-- `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。
+- `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + collab 命令级测试。
 - release（磁盘 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
-- 按键回放覆盖：CJK 输入、grapheme 删除、undo、M-x、minibuffer C-g、分屏、
-  CRLF/GBK/UTF-16LE 往返、C-x C-s/C-x C-c。
+- collab 测试覆盖：CJK 输入、grapheme 删除、undo、命令分发、文件保存、分屏、
+  CRLF/GBK/UTF-16LE 往返。
 - CRLF 往返：`one\r\ntwo\r\n` + 追加 → 仍全 CRLF；GBK/UTF-16LE+BOM 保持原编码。
 
 ## 8. 已知问题 / 下一轮
@@ -252,8 +254,7 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
     没问题，多客户端阶段要改成队列。客户端侧等待 10 s 超时，避免 handler 出错时挂死。
 18. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
     AI 场景建议保持 init 安静；后续可加 `--quiet-init` 或把结果写到文件描述符。
-19. **`.zkeys` 执行器尚未切到 ClientMessage**：消息语义已经覆盖它，但 checks 是测试专用；
-    统一放到 daemon 阶段，避免为一个已工作的测试框架重写 28 个脚本。
+19. **测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用 `lookup-key-exact` 断言。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 
@@ -298,8 +299,7 @@ cargo xtask test --offline
 cargo xtask smoke --offline
 cargo xtask lsp-smoke --offline
 cargo xtask run -- --batch lisp\tests\core-test.scm
-cargo xtask run -- --keys lisp\tests\keys\typing.zkeys --dump-buffer
-cargo xtask run -- --keys lisp\tests\sessions\typing.zkeys
+cargo xtask run -- --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
 ```
 
 手工验收（TUI）：见 [`acceptance.md`](acceptance.md)。那份清单按 A–L 分组，

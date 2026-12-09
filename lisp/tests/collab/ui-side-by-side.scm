@@ -2,7 +2,7 @@
 ;;; window's own x offset.
 
 (set-buffer (find-buffer "*scratch*"))
-(press "C-x 3")
+(split-window-right)
 (refresh-modelines)
 
 (check-window "left" 1 1 1 40 23 "*scratch*" "unselected")

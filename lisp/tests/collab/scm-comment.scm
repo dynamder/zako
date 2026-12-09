@@ -5,16 +5,16 @@
 (insert "(foo)\n(bar)\n")
 (goto-char 0)
 
-(press "M-;")
+(comment-dwim)
 (check-buffer "comment line" "; (foo)\n(bar)\n")
 
-(press "M-;")
+(comment-dwim)
 (check-buffer "uncomment line" "(foo)\n(bar)\n")
 
-(press "C-@")
-(press "C-n")
-(press "M-;")
+(set-mark-command)
+(next-line)
+(comment-dwim)
 (check-buffer "comment region" "; (foo)\n; (bar)\n")
 
-(press "M-;")
+(comment-dwim)
 (check-buffer "uncomment region" "(foo)\n(bar)\n")

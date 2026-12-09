@@ -13,7 +13,7 @@ use zako_protocol::QueryResult;
 
 use super::register::prim;
 use super::{err, n, s, vector};
-use crate::runtime::{Runtime, ScriptStep};
+use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%next-event", |rt| {
@@ -22,48 +22,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             // LSP polling happens here, at the event boundary, never in a view.
             rt.poll_lsp();
             rt.commit();
-            // Async events are dispatched before the next scripted step, so a
-            // check always observes background work that has already arrived.
-            loop {
-                if let Some(event) = rt.take_test_input() {
+            // Async events are dispatched before the next input event, so
+            // background work that already arrived is observed first.
+            if let Ok(event) = rt.async_rx.try_recv() {
+                return Ok(event_value(event));
+            }
+            while let Ok(envelope) = rt.mailbox.try_recv() {
+                if let Some(event) = rt.handle_client(envelope) {
+                    if matches!(event, InputEvent::Quit) {
+                        rt.request_quit();
+                    }
                     return Ok(event_value(event));
-                }
-                if rt.session_failed() {
-                    rt.request_quit();
-                    return Ok(event_value(InputEvent::Quit));
-                }
-                if let Ok(event) = rt.async_rx.try_recv() {
-                    return Ok(event_value(event));
-                }
-                while let Ok(envelope) = rt.mailbox.try_recv() {
-                    if let Some(event) = rt.handle_client(envelope) {
-                        if matches!(event, InputEvent::Quit) {
-                            rt.request_quit();
-                        }
-                        return Ok(event_value(event));
-                    }
-                }
-                match rt.next_script() {
-                    ScriptStep::Continue => continue,
-                    ScriptStep::Event(event) => {
-                        if matches!(event, InputEvent::Quit) {
-                            rt.request_quit();
-                        }
-                        return Ok(event_value(event));
-                    }
-                    ScriptStep::Eval { source, .. } => {
-                        return Ok(event_value(InputEvent::Async {
-                            topic: "zako-session/eval".to_string(),
-                            payload: source,
-                        }));
-                    }
-                    ScriptStep::Done => {
-                        if rt.has_session() {
-                            rt.request_quit();
-                            return Ok(event_value(InputEvent::Quit));
-                        }
-                        break;
-                    }
                 }
             }
 
@@ -104,27 +73,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(event_value(event))
         }
     });
-    prim(engine, &rt, "%queue-key!", |rt| {
-        move |key: String| {
-            rt.queue_test_key(&key);
-        }
-    });
-    prim(engine, &rt, "%queue-paste!", |rt| {
-        move |text: String| {
-            rt.queue_test_paste(text);
-        }
-    });
-    prim(engine, &rt, "%check-interrupt", |rt| {
-        move || -> bool { rt.interrupt_requested() }
-    });
     prim(engine, &rt, "%post-async", |rt| {
         move |topic: String, payload: String| {
             rt.post(topic, payload);
-        }
-    });
-    prim(engine, &rt, "%session-eval-failed!", |rt| {
-        move |message: String| {
-            rt.session_eval_failed(message);
         }
     });
     prim(engine, &rt, "%client-eval-begin!", |rt| {

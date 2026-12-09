@@ -1,5 +1,0 @@
-# B4: Backspace removes one whole ZWJ family, not a code point.
-paste: "👨‍👩‍👧‍👦"
-expect-buffer: "👨‍👩‍👧‍👦"
-Backspace
-expect-buffer: ""

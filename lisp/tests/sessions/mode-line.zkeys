@@ -1,3 +1,0 @@
-# The mode-line shows buffer, mode, point and the modified flag.
-text: x
-expect-mode-line: " *scratch*  Scheme  L1:2  *"

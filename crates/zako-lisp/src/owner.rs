@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
-use crossbeam_channel::{Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
 use zako_protocol::{ClientEnvelope, ReplyRoutes, ServerEnvelope};
@@ -25,31 +26,11 @@ pub struct OwnerOptions {
     pub cwd: Option<PathBuf>,
 }
 
-/// Where a headless run takes its input from.
-pub enum Source {
-    /// Load a Scheme file once, as `--batch` does.
-    Script(PathBuf),
-    /// Replay `.zkeys` steps through the command loop.
-    Steps {
-        steps: Vec<crate::session::Step>,
-        /// Name used in check failures, e.g. `lisp/tests/sessions/typing.zkeys`.
-        source: String,
-    },
-}
-
-/// How `--keys` runs handle `snapshot:` baselines.
-pub enum SnapshotMode {
-    Off,
-    Compare(PathBuf),
-    Bless(PathBuf),
-}
-
 pub struct HeadlessOptions {
     pub core_dir: Option<PathBuf>,
     pub init: Option<PathBuf>,
-    pub source: Source,
+    pub script: PathBuf,
     pub open_file: Option<PathBuf>,
-    pub snapshots: SnapshotMode,
 }
 
 /// Ensure the UI leaves the alternate screen even if the owner panics.
@@ -67,7 +48,7 @@ pub struct HeadlessOutcome {
     pub buffer_name: String,
 }
 
-pub struct OwnerChannels {
+struct OwnerChannels {
     pub mailbox: Receiver<ClientEnvelope>,
     pub replies: Sender<ServerEnvelope>,
     pub reply_routes: ReplyRoutes,
@@ -78,7 +59,68 @@ pub struct OwnerChannels {
     pub ready: Sender<Result<InterruptFn, String>>,
 }
 
-pub fn spawn(
+/// A running owner thread plus the channels a transport needs to talk to it.
+pub struct OwnerSession {
+    pub requests: Sender<ClientEnvelope>,
+    pub replies: Receiver<ServerEnvelope>,
+    pub reply_routes: ReplyRoutes,
+    pub render: Arc<RenderSlot>,
+    pub waiting: Arc<AtomicBool>,
+    pub quit: Arc<AtomicBool>,
+    pub interrupt: InterruptFn,
+    pub handle: std::thread::JoinHandle<Result<(), String>>,
+}
+
+/// Start the owner thread and wait until the Scheme core is loaded.
+pub fn start(editor: Arc<Mutex<Editor>>, options: OwnerOptions) -> Result<OwnerSession, String> {
+    let render = RenderSlot::new();
+    let reply_routes = zako_protocol::ReplyRoutes::new();
+    let (requests, mailbox) = unbounded();
+    let (replies, reply_rx) = unbounded();
+    let waiting = Arc::new(AtomicBool::new(false));
+    let quit = Arc::new(AtomicBool::new(false));
+    let (ready_tx, ready_rx): (_, Receiver<Result<InterruptFn, String>>) = bounded(1);
+
+    let handle = spawn(
+        OwnerChannels {
+            mailbox,
+            replies,
+            reply_routes: reply_routes.clone(),
+            render: render.clone(),
+            editor,
+            waiting: waiting.clone(),
+            quit: quit.clone(),
+            ready: ready_tx,
+        },
+        options,
+    );
+
+    let interrupt = match ready_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(interrupt)) => interrupt,
+        Ok(Err(message)) => {
+            let _ = handle.join();
+            return Err(message);
+        }
+        Err(_) => {
+            quit.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = handle.join();
+            return Err("timed out starting the Scheme engine".to_string());
+        }
+    };
+
+    Ok(OwnerSession {
+        requests,
+        replies: reply_rx,
+        reply_routes,
+        render,
+        waiting,
+        quit,
+        interrupt,
+        handle,
+    })
+}
+
+fn spawn(
     channels: OwnerChannels,
     options: OwnerOptions,
 ) -> std::thread::JoinHandle<Result<(), String>> {
@@ -122,7 +164,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
     );
     let _quit_guard = QuitOnDrop(render.clone());
-    let mut engine = engine::create_engine(&runtime);
+    let mut engine = engine::bootstrap(&runtime, options.core_dir.as_deref())?;
     let controller = engine.get_thread_state_controller();
     let interrupt: InterruptFn = {
         let controller = controller.clone();
@@ -133,14 +175,6 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
         })
     };
 
-    engine::load_core(&mut engine, options.core_dir.as_deref())?;
-    runtime.set_globals(
-        engine
-            .globals()
-            .iter()
-            .map(|name| name.resolve().to_string())
-            .collect(),
-    );
     if options.load_init {
         if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
             if let Err(error) = engine::load_file(&mut engine, &path) {
@@ -194,9 +228,8 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     let HeadlessOptions {
         core_dir,
         init,
-        source,
+        script,
         open_file,
-        snapshots,
     } = options;
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
@@ -220,34 +253,14 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         editor.clone(),
         mailbox,
         replies,
-        zako_protocol::reply_routes(),
+        zako_protocol::ReplyRoutes::new(),
         render.clone(),
         waiting,
         quit.clone(),
         std::env::current_dir().unwrap_or_default(),
     );
-    let mut engine = engine::create_engine(&runtime);
-    let controller = engine.get_thread_state_controller();
+    let mut engine = engine::bootstrap(&runtime, core_dir.as_deref())?;
 
-    if let Source::Steps { steps, source } = &source {
-        let (snapshot_dir, bless) = match &snapshots {
-            SnapshotMode::Off => (PathBuf::from("snapshots"), false),
-            SnapshotMode::Compare(dir) => (dir.clone(), false),
-            SnapshotMode::Bless(dir) => (dir.clone(), true),
-        };
-        let session =
-            crate::session::Session::new(source.clone(), steps.clone(), snapshot_dir, bless);
-        runtime.attach_session(session);
-    }
-
-    engine::load_core(&mut engine, core_dir.as_deref())?;
-    runtime.set_globals(
-        engine
-            .globals()
-            .iter()
-            .map(|name| name.resolve().to_string())
-            .collect(),
-    );
     if let Some(path) = init.filter(|path| path.exists())
         && let Err(error) = engine::load_file(&mut engine, &path)
     {
@@ -259,33 +272,8 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         );
     }
 
-    match source {
-        Source::Script(script) => engine::load_file(&mut engine, &script)?,
-        Source::Steps { .. } => loop {
-            if runtime.is_quit() {
-                break;
-            }
-            match engine.call_function_by_name_with_args("command-loop", vec![]) {
-                Ok(_) => break,
-                Err(error) => {
-                    if let Some(failure) = runtime.session_failure() {
-                        return Err(failure);
-                    }
-                    let message = error.to_string();
-                    if message.contains("Interrupted by user") {
-                        controller.resume();
-                        continue;
-                    }
-                    return Err(message);
-                }
-            }
-        },
-    }
+    engine::load_file(&mut engine, &script)?;
 
-    runtime.finish_session();
-    if let Some(failure) = runtime.session_failure() {
-        return Err(failure);
-    }
     runtime.redisplay();
     let frame = render.take();
     let (buffer_text, buffer_name) = {
@@ -300,40 +288,4 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         buffer_text,
         buffer_name,
     })
-}
-
-/// Run a single Scheme expression in a fresh engine (used by tests/tools).
-pub fn eval_once(source: &str) -> Result<String, String> {
-    let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
-    let render = RenderSlot::new();
-    let (mailbox_tx, mailbox) = crossbeam_channel::unbounded();
-    let _keep_mailbox_alive = mailbox_tx;
-    let (replies, reply_rx) = crossbeam_channel::unbounded();
-    let _keep_replies_alive = reply_rx;
-    let runtime = Runtime::new(
-        editor,
-        mailbox,
-        replies,
-        zako_protocol::reply_routes(),
-        render,
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicBool::new(false)),
-        std::env::current_dir().unwrap_or_default(),
-    );
-    let mut engine = engine::create_engine(&runtime);
-    engine::load_core(&mut engine, None)?;
-    runtime.set_globals(
-        engine
-            .globals()
-            .iter()
-            .map(|name| name.resolve().to_string())
-            .collect(),
-    );
-    let value = engine
-        .run(source.to_string())
-        .map_err(|error| error.to_string())?;
-    Ok(value
-        .last()
-        .map(|value| format!("{value}"))
-        .unwrap_or_default())
 }

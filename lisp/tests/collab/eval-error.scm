@@ -4,9 +4,9 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "(car 1)")
-(press "C-x C-e")
+(eval-last-sexp)
 (check-echo "eval error"
             "Eval error at line 1: car expected a list or pair, found: 1")
 
-(type "ok")
+(insert "ok")
 (check-line "input still works" 1 "(car 1)ok")

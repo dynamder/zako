@@ -224,7 +224,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
 | P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
-| P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 统一延后 | 完成 |
+| P3 | `(zako-state)` + 查询路径 + 一次性 CLI | 完成 |
 | P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
 
@@ -242,6 +242,6 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 - 多 frame（每 client 一个 frame）与 per-window point。
 - `recursive-edit`、isearch 等需要真正状态机的交互。
 - `unread-command-events` 式的输入回放：isearch / 复杂 modal 交互需要；task await 不需要，因为它不消费输入。
-- `.zkeys` 执行器迁移到客户端消息：checks 是测试专用，等 daemon 阶段一起收口。
+- 测试迁移到命令级 Scheme 脚本；`.zkeys` 执行器已删除。
 - 确定性重放（消息日志 + 副作用录制）。
 - daemon 崩溃后的会话恢复 / autosave。

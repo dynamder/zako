@@ -1,3 +1,0 @@
-# L3: --core takes precedence over the built-in search and the custom init
-# message is what the command loop sees.
-expect-echo: "custom core loaded"

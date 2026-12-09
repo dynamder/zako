@@ -1,5 +1,0 @@
-# F5: a CJK file name keeps the mode-line readable and aligned.
-size: 80x24
-open: target/中文文件.scm
-expect-mode-line: " 中文文件.scm  Scheme  L1:1  -"
-expect-frame-row: 23 " 中文文件.scm  Scheme  L1:1  -"

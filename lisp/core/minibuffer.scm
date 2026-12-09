@@ -75,4 +75,4 @@
   (minibuffer-loop prompt initial table))
 
 (provide
-  completing-read minibuffer-finish read-from-minibuffer)
+  completing-read minibuffer-complete minibuffer-finish read-from-minibuffer)

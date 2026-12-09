@@ -55,6 +55,20 @@ pub fn create_engine(runtime: &Arc<Runtime>) -> Engine {
     engine
 }
 
+/// Create an engine, load the Scheme core and publish the visible globals.
+pub fn bootstrap(runtime: &Arc<Runtime>, core_dir: Option<&Path>) -> Result<Engine, String> {
+    let mut engine = create_engine(runtime);
+    load_core(&mut engine, core_dir)?;
+    runtime.set_globals(
+        engine
+            .globals()
+            .iter()
+            .map(|name| name.resolve().to_string())
+            .collect(),
+    );
+    Ok(engine)
+}
+
 pub fn scheme_path(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -93,7 +107,7 @@ mod tests {
             editor,
             mailbox,
             replies,
-            zako_protocol::reply_routes(),
+            zako_protocol::ReplyRoutes::new(),
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),

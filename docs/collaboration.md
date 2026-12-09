@@ -26,18 +26,18 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - `RemoteClient`、`--cli --connect`、`--eval --connect`、TUI `--connect`；
 - `--eval` / `--load` 的 remote 版本；
 - `--load` 可重复，按顺序拼成一个 `(begin ...)`；
-- `lisp/tests/collab/harness.scm`：Scheme 断言 + `handle-key` 输入；
-- `%queue-key!`：测试专用的 key queue，让 `M-x`/prompt 循环可以在一次 eval 内被驱动；
-- 已迁移的大部分编辑/按键/窗口/face 回归到 `lisp/tests/collab/`；
+- `lisp/tests/collab/harness.scm`：Scheme 断言，测试直接调用命令函数；
+- 全部编辑器回归迁移到 `lisp/tests/collab/`（80 个脚本 + harness）；
 - frame/face/cursor/mode-line/window/minibuffer 的 Scheme 断言；
-- `%queue-key!` / `%queue-paste!` 让 prompt 循环可在一次 eval 内驱动；
+- prompt 命令拆成业务函数 + `*-interactive` 包装，测试不经过按键；
+- keymap 绑定用 `lookup-key-exact` 断言；
+- `.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
 - `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本。
 
 未完成：
 
-- 剩余 30 个 `.zkeys`（quit 提示、文件 IO、mouse、snapshot、LSP/编码/init 的重复覆盖）；
-- snapshot 比较的 Scheme/Rust 统一入口；
-- TUI 端到端 daemon 测试（需要 tty）。
+- TUI 端到端 daemon 测试（需要 tty）；
+- named pipe 在非沙箱环境复测。
 
 已知环境问题：Windows named-pipe transport 测试在当前 DSH 沙箱下被
 `CreateFileW` 拒绝（access denied），`local_transport_round_trip` 标为 ignored；
@@ -54,7 +54,7 @@ daemon 的 accept 循环在沙箱下也会持续报 access denied。daemon 的�
 - AI 的裸 `insert` / `point` 不会误伤人的当前 buffer。
 - 人和 AI 各自有 scratch/工作区，互相不可见。
 - 操作串行，无并发写。
-- 自动化测试迁移到 CLI eval + frame 快照，删除 `.zkeys`。
+- 自动化测试用 CLI eval + frame 快照表达；`.zkeys` 已删除。
 
 ### 非目标
 
@@ -218,7 +218,8 @@ enum ServerMessage {
 - `SessionId` 保留，v1 恒为 `SessionId(0)`。
 - `Frame` 推送给 TUI；CLI 用 `Query::Frame` 拉取。
 - 错误用 `Reply { result: QueryResult::Error }`；协议错误可关闭连接。
-- `Query::State` 删除；状态通过 `(zako-state)` eval 获取。
+- `Query::State` 保留：状态文档的 JSON 序列化是 Rust 实现细节，Scheme 只提供
+  `(zako-state)` 的数据形状。
 - `Query::BufferText` 保留，用于大文本；按可见性检查。
 
 ## 7. Daemon 与传输
@@ -282,25 +283,23 @@ CLI 是 eval 客户端，不是编辑器前端：
 - 断言/runner 用 Scheme 写；失败退出码非 0。
 - 测试可以用 in-process client 加速，也可以跑真实 daemon。
 
-### 9.2 按键测试
+### 9.2 命令与按键
 
-CLI 不发 Input，按键测试单独处理：
-
-- Rust 单测覆盖 `zako-tui::input` 的终端解码；
-- Scheme `execute-kbd-macro` 在 eval 内走真实 dispatch；
-- keymap/binding 用 `lookup-key` 测；
-- 命令逻辑用 `call-command` 测。
+- 测试直接调用命令函数的业务形式，例如 `(find-file "x")`、`(write-file "p")`。
+- prompt 只在 `*-interactive` 包装里出现，测试不进入 prompt 循环。
+- keymap 绑定用 `lookup-key-exact` 断言；不模拟按键。
+- Rust 单测覆盖 `zako-tui::input` 的终端解码。
 
 ### 9.3 显示测试
 
-- frame 快照：固定 size，`Query::Frame` + `render_text`，比较文本/JSON。
+- frame 断言：固定 size，用 `%frame-row` / `%frame-face` / `%frame-snapshot` / `%frame-cursor`。
 - 不依赖真实终端；不做 PTY 捕获。
 - 私有 context buffer 不应出现在其他 client 的 frame/state 中。
 
 ### 9.4 删除 `.zkeys`
 
-- 先迁移覆盖，再删除 `session.rs` 解析器、`Source::Steps`、`--keys`。
-- 删除 `lisp/tests/**/*.zkeys` 和 `crates/zako/tests/headless.rs` 的遍历。
+已完成：覆盖迁移到 `lisp/tests/collab/` 后，`session` 解析器、`Source::Steps`、
+`--keys`、`--bless`、`SnapshotMode` 与全部 `.zkeys` 已删除。
 
 ## 10. 不做 Steel patch
 
@@ -351,7 +350,7 @@ CLI 不发 Input，按键测试单独处理：
 
 ### P6：清理
 
-- 删除 `Query::State`、旧 session/keys 路径。
+- 删除旧 session/keys 路径（`Query::State` 保留为 Rust 侧的 JSON 查询）。
 - 文档更新。
 - 性能与稳定性检查。
 
@@ -364,7 +363,7 @@ CLI 不发 Input，按键测试单独处理：
 | eval 切 buffer 后未恢复 | 人的当前 buffer 被改 | RAII guard；错误/C-g 路径测试 |
 | TUI/CLI 同时操作 | 人的输入打到 AI buffer | one TUI + CLI eval-only；Input 角色校验 |
 | daemon 传输复杂 | 平台差异、断连清理 | 先 socket/pipe；长度前缀 JSON；单 session |
-| zkeys 迁移覆盖下降 | 回归漏测 | 分批迁移；parser 最后删 |
+| 测试迁移覆盖下降 | 回归漏测 | 命令级测试 + keymap 断言；parser 最后删 |
 | 私有 buffer 污染 buffer-list | 用户困惑 | 只对 owner 可见；命名带前导空格；state 过滤 |
 
 ## 13. 决策记录
@@ -376,4 +375,4 @@ CLI 不发 Input，按键测试单独处理：
 - 无 Steel patch。
 - 传输先本地 socket + named pipe。
 - 按键测试与 CLI eval 分离。
-- 测试目标：CLI eval + frame 快照；删除 `.zkeys`。
+- 测试目标：CLI eval + frame 快照；`.zkeys` 已删除。

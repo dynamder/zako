@@ -66,9 +66,8 @@ target\release\zako.exe --panic
 # Headless runs
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
-target\release\zako.exe --keys lisp\tests\keys\typing.zkeys --dump-buffer
-target\release\zako.exe --keys lisp\tests\sessions\ui-faces.zkeys --dump-frame=ansi
-target\release\zako.exe --keys lisp\tests\sessions\ui-layout.zkeys --bless
+target\release\zako.exe --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
+target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
 # Full check: rustfmt, clippy, Rust/Scheme/key tests, LSP end-to-end
 cargo xtask ci
@@ -97,9 +96,8 @@ Add `--offline` to any xtask command when building without network access.
   screen, paste, focus, resize), tuned for Windows terminals.
 - **Observability** — `--query state --json` exposes buffers, windows, tasks, echo and LSP
   status from the same session the TUI renders; `--eval` runs one expression.
-- **Headless** — `--cli` REPL, `--batch`, `--keys`, colored frame dumps, cursor/window/face
-  assertions, and committed `.frame` snapshots with `--bless` for scripted UI tests
-  without a TTY.
+- **Headless** — `--cli` REPL, `--batch`, colored frame dumps, and command-level
+  Scheme tests that assert buffers, windows, faces and cursors; no key simulation,
 
 ## Configuration
 
@@ -170,10 +168,10 @@ archive holds the binary, `lisp/`, the README, and the license.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through
 `zako --batch`, and session scripts replayed through the real command loop. Scripts in
-`lisp/tests/sessions/*.zkeys` can inject keys, paste, resize, mouse and focus events,
+`lisp/tests/collab/*.scm` call commands directly and observe buffer/window/frame state.
 run Scheme at barriers, sleep for async work, and assert buffer/point/cursor/window/face
 state or a whole-frame snapshot; the rules live in [`docs/testing.md`](docs/testing.md).
-Regenerate baselines with `--bless` and inspect colors with `--dump-frame=ansi`. The fake
+Inspect colors with `--dump-frame=ansi`. The fake
 LSP server scenario runs separately via `cargo xtask lsp-smoke` so that ordinary tests do
 not depend on Python.
 

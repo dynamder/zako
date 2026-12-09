@@ -2,14 +2,14 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(paste "🙂")
+(insert "🙂")
 (check-buffer "emoji" "🙂")
 (check-point "emoji point" 1 2)
-(press "Backspace")
+(delete-backward-char)
 (check-buffer "emoji removed" "")
-(paste "👨‍👩‍👧‍👦")
+(insert "👨‍👩‍👧‍👦")
 (check-buffer "family" "👨‍👩‍👧‍👦")
-(press "Backspace")
+(delete-backward-char)
 (check-buffer "family removed" "")
 
 (message (number->string (%display-width "🙂")))

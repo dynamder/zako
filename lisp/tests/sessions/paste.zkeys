@@ -1,4 +1,0 @@
-# A paste event keeps its line breaks.
-paste: "line one\nline two"
-expect-buffer: "line one\nline two"
-expect-point: 2:9

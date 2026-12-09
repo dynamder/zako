@@ -32,7 +32,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 
 截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
 自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)；第 7 节列了已经
-被 `lisp/tests/sessions/*.zkeys` 覆盖的项——这些不用再人工重复验，改完跑
+被 `lisp/tests/collab/*.scm` 覆盖的项——这些不用再人工重复验，改完跑
 `cargo xtask test` 即可。
 
 ## 0. 环境
@@ -86,7 +86,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：`target\release\zako.exe --panic > out.txt`；再试
     `target\release\zako.exe --panic --batch lisp\tests\core-test.scm`。
-  - 期望：前者报 `not a terminal; use --batch or --keys`；
+  - 期望：前者报 `not a terminal; use --cli or --batch`；
     后者报 `--panic only applies to the TUI`。都不进入 raw mode。
   - 实测：![](assets/2026-12-08-19-04-16-image.png)
   - 结论：存疑，前者期望行为不一致

@@ -3,8 +3,8 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "abc")
+(insert "abc")
 (check-buffer "insert run" "abc")
 
-(press "C-x u")
+(undo)
 (check-buffer "undo run" "")

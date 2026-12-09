@@ -3,7 +3,7 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(press "C-e")
-(press "C-j")
-(type "(+ x 1))")
+(end-of-line)
+(newline-and-indent)
+(insert "(+ x 1))")
 (check-buffer "newline and type" "\n(+ x 1))")

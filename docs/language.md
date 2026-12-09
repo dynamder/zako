@@ -193,7 +193,7 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
 | 3 个共享变量 | `*key-prefix*` / `*running*` / `*kill-ring*` 装箱 |
 | 命令表 | 存闭包（见 4.7-2） |
 
-验证：`core-test`、`scm-test`、`keys/typing.zkeys`、`cargo xtask test` 全绿；
+验证：`core-test`、`scm-test`、`collab/typing.scm`、`cargo xtask test` 全绿；
 从仓库外的目录启动也能通过可执行文件相对路径找到 core。
 
 ### 4.7 迁移中踩到的规则
@@ -214,7 +214,7 @@ spike 结果：**对导入绑定 `set!` 只改导入方自己的副本，定义�
    里什么都没有，`eval` 和测试脚本会大面积 free identifier。
 6. **把裸变量换成函数时，`cond` 子句要补括号。** `(cond (running? body))` 和
    `(cond ((running?) body))` 语义相反：前者被 Steel 当成 3 参数调用且不报错，事件
-   循环因此不再递归，表现为 `--keys` 回放直接挂死。迁移后必须跑按键回放。
+   循环因此不再递归，重复求值会挂死。
 
 ### 4.8 剩余事项
 
@@ -317,9 +317,9 @@ pub enum InputEvent {
 - `zako-render`：overlay → `FaceRun`（含 tab 展开）。
 - `zako-lisp`：`runtime.post("test-topic", "42")` 后 `(%next-event)` 能取到；
   `core-test.scm` 覆盖 handler 分发与未注册 topic 的提示。
-- 全量 `cargo xtask test --offline` 与 `core-test` / `scm-test` / 按键回放全绿。
+- 全量 `cargo xtask test --offline` 与 `core-test` / `scm-test` / collab 测试全绿。
 
-`--dump-frame=ansi`、`expect-face` 和整屏 `snapshot` 都能从命令行确认 `FaceRun`；
+`--dump-frame=ansi` 和 `check-face` 都能从命令行确认 `FaceRun`；
 `--dump-frame` 纯文本仍只输出字符。`zako-render` 的单测继续覆盖 overlay → run 的
 底层映射。
 
@@ -487,7 +487,7 @@ C-M-n  forward-node      C-M-p  backward-node      C-M-u  up-node
   末尾继续下移）。
 - `scm-test.scm` 原有 7 条缩进断言全部沿用未改，说明新实现与旧扫描器行为一致；
   新增 5 条：节点前进/后退、`up-node`、`mark-node`、跨行字符串行不动。
-- 全量 `cargo xtask test` 与按键回放全绿。
+- 全量 `cargo xtask test` 与 collab 测试全绿。
 
 ### 7.4 已知限制
 

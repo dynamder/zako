@@ -427,5 +427,7 @@
 (add-hook 'scm-mode-hook scm-mode-setup)
 
 (provide
-  backward-sexp check-parens comment-dwim eval-defun eval-region
-  forward-sexp indent-region kill-sexp match-paren scm-indent-line)
+  backward-sexp beginning-of-defun check-parens comment-dwim end-of-defun
+  eval-buffer eval-defun eval-region mark-defun
+  forward-sexp indent-region kill-sexp load-current-file match-paren
+  scm-indent-line)

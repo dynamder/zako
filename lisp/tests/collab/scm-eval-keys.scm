@@ -5,15 +5,15 @@
 (insert "(+ 40 2)")
 (goto-char 0)
 
-(press "C-M-x")
+(eval-defun)
 (check-echo "eval defun" "=> 42")
 
 (delete-region 0 (point-max))
 (insert "(define scm-a 1)\n(define scm-b 2)")
 (goto-char 0)
-(press "C-@")
-(press "M->")
-(press "C-c C-r")
+(set-mark-command)
+(end-of-buffer)
+(eval-region)
 (check-echo "eval region" "Evaluated 2 form(s)")
 (if (and (= (eval 'scm-a) 1) (= (eval 'scm-b) 2))
     #t
@@ -21,6 +21,6 @@
 
 (delete-region 0 (point-max))
 (insert "(define scm-c 3)\n(define scm-d 4)")
-(press "C-c C-b")
+(eval-buffer)
 (check-echo "eval buffer" "Evaluated 2 form(s)")
 (check "buffer values" (list 3 4) (list (eval 'scm-c) (eval 'scm-d)))

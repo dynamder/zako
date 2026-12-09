@@ -1,4 +1,0 @@
-# B1: CJK input advances point one grapheme at a time.
-text: 你好世界
-expect-buffer: "你好世界"
-expect-point: 1:5

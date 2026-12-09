@@ -28,6 +28,9 @@
 (define (check-echo name text)
   (check name text (current-message)))
 
+(define (check-echo-prefix name prefix)
+  (check name #t (string-prefix? prefix (current-message))))
+
 (define (check-frame-row name row text)
   (check name text (%frame-row row)))
 
@@ -43,6 +46,7 @@
                #f))))
 
 (define (check-mode-line name text)
+  (refresh-modelines)
   (check name text (%window-modeline (selected-window))))
 
 (define (check-window name index x y width height buffer selected)
@@ -66,19 +70,22 @@
                (string-append (vector-ref state 0) (vector-ref state 1))
                ""))))
 
-(define (press spec)
-  (for-each handle-key (kbd spec)))
+(define (file-text path)
+  (let ((previous (current-buffer))
+        (buffer (get-buffer-create " *file-check*")))
+    (set-buffer buffer)
+    (delete-region 0 (point-max))
+    (insert-file-contents path)
+    (let ((text (buffer-text buffer)))
+      (kill-buffer-object buffer)
+      (set-buffer previous)
+      text)))
 
-(define (type text)
-  (let loop ((index 0))
-    (if (< index (string-length text))
-        (begin
-          (handle-key (string (string-ref text index)))
-          (loop (+ index 1))))))
-
-(define (paste text)
-  (%queue-paste! text)
-  (handle-event (next-event)))
+(define (check-snapshot name)
+  (let ((actual (%frame-snapshot)))
+    (check name
+           (file-text (string-append "lisp/tests/collab/snapshots/" name ".frame"))
+           actual)))
 
 (define (reset-buffer! text)
   (set-buffer (find-buffer "*scratch*"))
@@ -86,6 +93,6 @@
   (insert text)
   (goto-char 0))
 
-(provide check check-buffer check-line check-point check-echo check-frame-row
+(provide check check-buffer check-line check-point check-echo check-echo-prefix check-frame-row
          check-face check-cursor check-mode-line check-minibuffer check-window
-         press type paste reset-buffer!)
+         check-snapshot reset-buffer! file-text)

@@ -65,7 +65,7 @@
   (define-key global-map (kbd "C-x C-s") 'save-buffer)
   (define-key global-map (kbd "C-x C-w") 'write-file)
   (define-key global-map (kbd "C-x i") 'insert-file)
-  (define-key global-map (kbd "C-x C-c") 'save-buffers-kill-emacs)
+  (define-key global-map (kbd "C-x C-c") 'save-buffers-and-quit)
   (define-key global-map (kbd "C-x b") 'switch-to-buffer)
   (define-key global-map (kbd "C-x k") 'kill-buffer)
   (define-key global-map (kbd "C-x C-e") 'eval-last-sexp)

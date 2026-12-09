@@ -3,9 +3,9 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "x")
-(press "M-;")
+(insert "x")
+(comment-dwim)
 (check-line "commented" 1 "; x")
 
-(press "M-;")
+(comment-dwim)
 (check-line "uncommented" 1 "x")

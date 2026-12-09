@@ -1,9 +1,0 @@
-# J1: syntax highlighting is visible to the harness as named faces.
-size: 80x24
-eval: "(insert \"(define x 1) ; note\")"
-expect-line: 1 "(define x 1) ; note"
-expect-face: 1 1 delimiter
-expect-face: 1 2 keyword
-expect-face: 1 11 number
-expect-face: 1 14 comment
-snapshot: highlight

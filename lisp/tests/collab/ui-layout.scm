@@ -1,19 +1,19 @@
 ;;; C6/F1/F4: split rectangles and selected faces.
 
 (set-buffer (find-buffer "*scratch*"))
-(press "C-x 2")
+(split-window-below)
 (refresh-modelines)
 (check-window "upper" 1 1 1 80 11 "*scratch*" "unselected")
 (check-window "lower" 2 1 12 80 12 "*scratch*" "selected")
 (check-face "upper inactive" 11 1 "mode-line-inactive")
 (check-face "lower selected" 23 1 "mode-line")
 
-(press "C-x o")
+(other-window)
 (refresh-modelines)
 (check-window "upper selected" 1 1 1 80 11 "*scratch*" "selected")
 (check-window "lower unselected" 2 1 12 80 12 "*scratch*" "unselected")
 
-(press "C-x o")
+(other-window)
 (refresh-modelines)
 (check-window "upper again" 1 1 1 80 11 "*scratch*" "unselected")
 (check-window "lower again" 2 1 12 80 12 "*scratch*" "selected")

@@ -1,4 +1,0 @@
-paste: "é"
-expect-buffer: "é"
-Backspace
-expect-buffer: ""

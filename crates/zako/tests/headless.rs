@@ -57,255 +57,14 @@ fn scm_mode_tests_pass() {
 }
 
 #[test]
-fn new_scm_buffer_uses_scm_mode() {
+fn one_shot_eval_reports_errors() {
     let output = zako()
-        .args(["--keys", "lisp/tests/keys/new-buffer.zkeys", "--dump-frame"])
+        .args(["--eval", "(car 1)"])
         .output()
-        .expect("run new-buffer keys");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("new-file.scm"), "frame: {text}");
-    assert!(text.contains("Scheme"), "frame: {text}");
-}
-
-#[test]
-fn write_file_to_scm_sets_scm_mode() {
-    let path = root().join("target/headless-new-buffer.scm");
-    let _ = std::fs::remove_file(&path);
-
-    let output = zako()
-        .args(["--keys", "lisp/tests/keys/write-scm.zkeys", "--dump-frame"])
-        .output()
-        .expect("run write-scm keys");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("headless-new-buffer.scm"), "frame: {text}");
-    assert!(text.contains("Scheme"), "frame: {text}");
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn scm_indent_key_script() {
-    let output = zako()
-        .args([
-            "--keys",
-            "lisp/tests/keys/scm-indent.zkeys",
-            "--dump-buffer",
-            "lisp/tests/scm/indent-input.scm",
-        ])
-        .output()
-        .expect("run scm indent keys");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert_eq!(
-        text.trim_end_matches('\n'),
-        "(define (foo x)\n  (+ x 1))",
-        "scm indent output: {text:?}"
-    );
-}
-
-#[test]
-fn typing_and_undo_key_scripts() {
-    let typing = zako()
-        .args(["--keys", "lisp/tests/keys/typing.zkeys", "--dump-buffer"])
-        .output()
-        .expect("run typing keys");
-    assert!(
-        typing.status.success(),
-        "{}",
-        String::from_utf8_lossy(&typing.stderr)
-    );
-    let text = String::from_utf8_lossy(&typing.stdout);
-    assert_eq!(text.trim_end(), "ello 你好!", "typing output: {text:?}");
-
-    let undo = zako()
-        .args(["--keys", "lisp/tests/keys/undo.zkeys", "--dump-buffer"])
-        .output()
-        .expect("run undo keys");
-    assert!(
-        undo.status.success(),
-        "{}",
-        String::from_utf8_lossy(&undo.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&undo.stdout).trim_end(), "");
-}
-
-#[test]
-fn minibuffer_cancel_and_mx() {
-    let cancel = zako()
-        .args(["--keys", "lisp/tests/keys/cancel.zkeys", "--dump-buffer"])
-        .output()
-        .expect("run cancel keys");
-    assert!(cancel.status.success());
-    assert_eq!(String::from_utf8_lossy(&cancel.stdout).trim_end(), "after");
-
-    let mx = zako()
-        .args(["--keys", "lisp/tests/keys/mx.zkeys", "--dump-buffer"])
-        .output()
-        .expect("run mx keys");
-    assert!(mx.status.success());
-    assert_eq!(String::from_utf8_lossy(&mx.stdout).trim_end(), "Z");
-}
-
-#[test]
-fn kill_yank_and_prefix_cancel() {
-    let kill_yank = zako()
-        .args(["--keys", "lisp/tests/keys/kill-yank.zkeys", "--dump-buffer"])
-        .output()
-        .expect("run kill-yank keys");
-    assert!(kill_yank.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&kill_yank.stdout).trim_end(),
-        "hello"
-    );
-
-    let cancel = zako()
-        .args([
-            "--keys",
-            "lisp/tests/keys/prefix-cancel.zkeys",
-            "--dump-buffer",
-        ])
-        .output()
-        .expect("run prefix-cancel keys");
-    assert!(cancel.status.success());
-    assert_eq!(String::from_utf8_lossy(&cancel.stdout).trim_end(), "ok");
-}
-
-#[test]
-fn session_scripts_pass() {
-    let dir = root().join("lisp/tests/sessions");
-    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .expect("sessions dir")
-        .filter_map(|entry| {
-            let path = entry.ok()?.path();
-            (path.extension()? == "zkeys").then_some(path)
-        })
-        .collect();
-    scripts.sort();
-    assert!(
-        !scripts.is_empty(),
-        "no session scripts in {}",
-        dir.display()
-    );
-
-    for script in scripts {
-        let output = zako()
-            .arg("--keys")
-            .arg(&script)
-            .output()
-            .expect("run session script");
-        assert!(
-            output.status.success(),
-            "{} failed:\n{}{}",
-            script.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
-#[test]
-fn eval_failure_reports_the_script_line() {
-    let script = root().join("target/headless-eval-fail.zkeys");
-    std::fs::write(&script, "eval: \"(car 1)\"\n").expect("write script");
-    let output = zako()
-        .arg("--keys")
-        .arg(&script)
-        .output()
-        .expect("run eval failure");
+        .expect("run failing eval");
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(":1: eval:"), "stderr: {stderr}");
     assert!(stderr.contains("car expected"), "stderr: {stderr}");
-}
-
-#[test]
-fn check_failure_writes_an_artifact() {
-    let script = root().join("target/headless-check-fail.zkeys");
-    let artifacts = root().join("target/zako-sessions/headless-check-fail");
-    let _ = std::fs::remove_dir_all(&artifacts);
-    std::fs::write(&script, "expect-line: 1 \"nope\"\n").expect("write script");
-    let output = zako()
-        .arg("--keys")
-        .arg(&script)
-        .output()
-        .expect("run check failure");
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("line 1"), "stderr: {stderr}");
-    assert!(
-        artifacts.join("actual.txt").is_file(),
-        "missing artifact in {}",
-        artifacts.display()
-    );
-}
-
-#[test]
-fn snapshot_bless_then_compare() {
-    let id = std::process::id();
-    let dir = root()
-        .join("target")
-        .join(format!("headless-snapshot-{id}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create snapshot dir");
-    let script = dir.join(format!("snapshot-{id}.zkeys"));
-    std::fs::write(&script, "size: 40x10\nsnapshot: first\n").expect("write script");
-    let baselines = dir.join("baselines");
-    let file = baselines.join(format!("snapshot-{id}.first.frame"));
-
-    let bless = zako()
-        .arg("--keys")
-        .arg(&script)
-        .arg("--bless")
-        .arg("--snapshots")
-        .arg(&baselines)
-        .output()
-        .expect("bless");
-    assert!(
-        bless.status.success(),
-        "{}",
-        String::from_utf8_lossy(&bless.stderr)
-    );
-    assert!(file.is_file(), "missing baseline {}", file.display());
-
-    let pass = zako()
-        .arg("--keys")
-        .arg(&script)
-        .arg("--snapshots")
-        .arg(&baselines)
-        .output()
-        .expect("compare");
-    assert!(
-        pass.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pass.stderr)
-    );
-
-    std::fs::write(&file, "# changed\n").expect("corrupt baseline");
-    let fail = zako()
-        .arg("--keys")
-        .arg(&script)
-        .arg("--snapshots")
-        .arg(&baselines)
-        .output()
-        .expect("compare mismatch");
-    assert!(!fail.status.success());
-    let stderr = String::from_utf8_lossy(&fail.stderr);
-    assert!(stderr.contains("snapshot"), "stderr: {stderr}");
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn python_command() -> Option<&'static str> {
@@ -323,7 +82,12 @@ fn missing_lsp_server_is_reported() {
     let home = root().join(format!("target/lsp-home-missing-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let output = zako()
-        .args(["--keys", "lisp/tests/lsp/missing-server.zkeys"])
+        .args([
+            "--load",
+            "lisp/tests/collab/harness.scm",
+            "--load",
+            "lisp/tests/collab/lsp-missing-server.scm",
+        ])
         .env("ZAKO_LSP_HOME", &home)
         .env("ZAKO_LSP_COMMAND", "does-not-exist-zako-lsp")
         .env_remove("ZAKO_LSP_ARGS")
@@ -352,7 +116,12 @@ fn lsp_session_covers_diagnostics_definition_and_hover() {
     let _ = std::fs::remove_dir_all(&home);
 
     let output = zako()
-        .args(["--keys", "lisp/tests/lsp/lsp-session.zkeys"])
+        .args([
+            "--load",
+            "lisp/tests/collab/harness.scm",
+            "--load",
+            "lisp/tests/collab/lsp-session.scm",
+        ])
         .env("ZAKO_LSP_HOME", &home)
         .env("ZAKO_LSP_COMMAND", python)
         .env("ZAKO_LSP_ARGS", "lisp/tests/fake-lsp.py")
@@ -374,7 +143,12 @@ fn large_files_disable_highlighting() {
     let line = "(define (f) (+ x 1))\n";
     std::fs::write(&path, line.repeat(40_000)).expect("write big file");
     let output = zako()
-        .args(["--keys", "lisp/tests/big/big.zkeys"])
+        .args([
+            "--load",
+            "lisp/tests/collab/harness.scm",
+            "--load",
+            "lisp/tests/collab/big-highlight.scm",
+        ])
         .output()
         .expect("run big file script");
     assert!(
@@ -417,9 +191,13 @@ fn core_override_is_used() {
     let output = zako()
         .arg("--core")
         .arg(&copy)
-        .args(["--keys", "lisp/tests/core/custom-core.zkeys"])
+        .args(["--eval", "(current-message)"])
         .output()
         .expect("run custom core");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "custom core loaded"
+    );
     assert!(
         output.status.success(),
         "{}{}",
@@ -439,12 +217,10 @@ fn distributed_binary_finds_core_next_to_itself() {
     std::fs::copy(zako_binary(), &binary).expect("copy binary");
     copy_dir_all(&root().join("lisp/core"), &dir.join("lisp/core"));
 
-    let script = root().join("lisp/tests/sessions/a1-first-frame.zkeys");
     let output = Command::new(&binary)
         .current_dir(&dir)
         .env_remove("ZAKO_CORE_DIR")
-        .arg("--keys")
-        .arg(&script)
+        .args(["--eval", "(+ 1 2)"])
         .output()
         .expect("run distributed binary");
     assert!(
@@ -457,21 +233,16 @@ fn distributed_binary_finds_core_next_to_itself() {
 }
 
 #[test]
-fn quit_prompt_can_save_a_modified_file() {
-    let id = std::process::id();
-    let file = format!("target/quit-save-{id}.txt");
-    let script = root().join(format!("target/quit-save-{id}.zkeys"));
-    let _ = std::fs::remove_file(root().join(&file));
-    std::fs::write(
-        &script,
-        format!(
-            "size: 80x24\nopen: {file}\neval: \"(delete-region 0 (point-max))\"\ntext: saved\nC-x C-c\nexpect-minibuffer: \"Save modified buffers? (y/n) \"\ntext: y\nEnter\n"
-        ),
-    )
-    .expect("write quit script");
+fn quit_can_save_a_modified_buffer() {
+    let file = root().join("target/session-unnamed-save.txt");
+    let _ = std::fs::remove_file(&file);
     let output = zako()
-        .arg("--keys")
-        .arg(&script)
+        .args([
+            "--load",
+            "lisp/tests/collab/harness.scm",
+            "--load",
+            "lisp/tests/collab/a2d-quit-save-unnamed.scm",
+        ])
         .output()
         .expect("run quit-save session");
     assert!(
@@ -480,12 +251,8 @@ fn quit_prompt_can_save_a_modified_file() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        std::fs::read(root().join(&file)).expect("saved file"),
-        b"saved"
-    );
-    let _ = std::fs::remove_file(root().join(&file));
-    let _ = std::fs::remove_file(&script);
+    assert_eq!(std::fs::read(&file).expect("saved file"), b"scratch");
+    let _ = std::fs::remove_file(&file);
 }
 
 #[test]
@@ -494,7 +261,7 @@ fn init_file_is_loaded_in_headless_mode() {
     let init = root().join(format!("target/init-loaded-{id}.scm"));
     std::fs::write(&init, "(message \"init loaded\")\n").expect("write init");
     let output = zako()
-        .args(["--keys", "lisp/tests/init/init-loaded.zkeys", "--init"])
+        .args(["--eval", "(current-message)", "--init"])
         .arg(&init)
         .output()
         .expect("run init-loaded session");
@@ -503,6 +270,10 @@ fn init_file_is_loaded_in_headless_mode() {
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "init loaded"
     );
     let _ = std::fs::remove_file(&init);
 }
@@ -513,7 +284,7 @@ fn init_errors_are_visible_and_do_not_stop_startup() {
     let init = root().join(format!("target/init-error-{id}.scm"));
     std::fs::write(&init, "(error \"boom\")\n").expect("write init");
     let output = zako()
-        .args(["--keys", "lisp/tests/init/init-error.zkeys", "--init"])
+        .args(["--eval", "(%frame-row 24)", "--init"])
         .arg(&init)
         .output()
         .expect("run init-error session");
@@ -522,6 +293,13 @@ fn init_errors_are_visible_and_do_not_stop_startup() {
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("init error"), "stderr: {stderr}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("init error:"),
+        "stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
     let _ = std::fs::remove_file(&init);
 }
@@ -534,12 +312,10 @@ fn missing_core_is_a_clear_error() {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let binary = dir.join(format!("zako{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(zako_binary(), &binary).expect("copy binary");
-    let script = root().join("lisp/tests/sessions/typing.zkeys");
     let output = Command::new(&binary)
         .current_dir(&dir)
         .env("ZAKO_CORE_DIR", dir.join("no-such-core"))
-        .arg("--keys")
-        .arg(&script)
+        .args(["--eval", "(+ 1 2)"])
         .output()
         .expect("run copied binary");
     assert!(!output.status.success());
@@ -557,7 +333,7 @@ fn panic_requires_a_real_terminal() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("not a terminal; use --cli, --batch or --keys"),
+        stderr.contains("not a terminal; use --cli or --batch"),
         "stderr: {stderr}"
     );
 }
@@ -576,62 +352,76 @@ fn panic_is_rejected_in_headless_modes() {
     );
 }
 
-fn run_encoding_script(script: &str, file: &str, input: &[u8]) -> Vec<u8> {
-    let path = root().join(file);
-    std::fs::write(&path, input).expect("write fixture");
+fn write_encoding_fixtures() {
+    std::fs::write(root().join("target/encoding-crlf.txt"), b"one\r\ntwo\r\n")
+        .expect("write crlf fixture");
+    std::fs::write(
+        root().join("target/encoding-gbk.txt"),
+        [0xD6, 0xD0, 0xCE, 0xC4, b'\n'],
+    )
+    .expect("write gbk fixture");
+    std::fs::write(
+        root().join("target/encoding-utf16.txt"),
+        [0xFF, 0xFE, 0x2D, 0x4E, 0x87, 0x65, 0x0A, 0x00],
+    )
+    .expect("write utf16 fixture");
+}
+
+fn run_encoding_roundtrip() {
+    write_encoding_fixtures();
     let output = zako()
-        .arg("--keys")
-        .arg(root().join("lisp/tests/encoding").join(script))
+        .args([
+            "--load",
+            "lisp/tests/collab/harness.scm",
+            "--load",
+            "lisp/tests/collab/encoding-roundtrip.scm",
+        ])
         .output()
         .expect("run encoding script");
     assert!(
         output.status.success(),
-        "{script} failed:\n{}{}",
+        "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let bytes = std::fs::read(&path).expect("read saved file");
-    let _ = std::fs::remove_file(&path);
-    bytes
 }
 
 #[test]
-fn crlf_roundtrip_keeps_line_endings() {
-    let bytes = run_encoding_script("crlf.zkeys", "target/encoding-crlf.txt", b"one\r\ntwo\r\n");
-    assert_eq!(bytes, b"one!\r\ntwo\r\n");
-}
-
-#[test]
-fn gbk_roundtrip_keeps_encoding() {
-    let bytes = run_encoding_script(
-        "gbk.zkeys",
-        "target/encoding-gbk.txt",
-        &[0xD6, 0xD0, 0xCE, 0xC4, b'\n'],
-    );
-    assert_eq!(bytes, &[0xD6, 0xD0, 0xCE, 0xC4, b'!', b'\n']);
-}
-
-#[test]
-fn utf16le_bom_roundtrip_keeps_encoding() {
-    let bytes = run_encoding_script(
-        "utf16.zkeys",
-        "target/encoding-utf16.txt",
-        &[0xFF, 0xFE, 0x2D, 0x4E, 0x87, 0x65, 0x0A, 0x00],
+fn encoding_roundtrips_keep_bytes() {
+    run_encoding_roundtrip();
+    assert_eq!(
+        std::fs::read(root().join("target/encoding-crlf.txt")).expect("read saved file"),
+        b"one!\r\ntwo\r\n"
     );
     assert_eq!(
-        bytes,
-        &[0xFF, 0xFE, 0x2D, 0x4E, 0x87, 0x65, 0x21, 0x00, 0x0A, 0x00]
+        std::fs::read(root().join("target/encoding-gbk.txt")).expect("read saved file"),
+        [0xD6, 0xD0, 0xCE, 0xC4, b'!', b'\n']
     );
+    assert_eq!(
+        std::fs::read(root().join("target/encoding-utf16.txt")).expect("read saved file"),
+        [0xFF, 0xFE, 0x2D, 0x4E, 0x87, 0x65, 0x21, 0x00, 0x0A, 0x00]
+    );
+    for file in [
+        "target/encoding-crlf.txt",
+        "target/encoding-gbk.txt",
+        "target/encoding-utf16.txt",
+    ] {
+        let _ = std::fs::remove_file(root().join(file));
+    }
 }
 
 #[test]
 fn ansi_dump_emits_sgr() {
+    let script = root().join("target/ansi-faces.scm");
+    std::fs::write(
+        &script,
+        "(set-buffer (get-buffer-create \"*ansi*\"))\n(insert \"(define x 1) ; note\")\n(%redisplay)\n",
+    )
+    .expect("write ansi script");
     let output = zako()
-        .args([
-            "--keys",
-            "lisp/tests/sessions/ui-faces.zkeys",
-            "--dump-frame=ansi",
-        ])
+        .arg("--batch")
+        .arg(&script)
+        .arg("--dump-frame=ansi")
         .output()
         .expect("run ansi dump");
     assert!(
@@ -641,6 +431,7 @@ fn ansi_dump_emits_sgr() {
     );
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("\u{1b}["), "no SGR in output: {text:?}");
+    let _ = std::fs::remove_file(&script);
 }
 
 #[test]

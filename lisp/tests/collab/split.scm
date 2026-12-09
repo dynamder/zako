@@ -4,8 +4,8 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "hello")
-(press "C-x 2")
-(press "C-x o")
-(type "TWO")
+(insert "hello")
+(split-window-below)
+(other-window)
+(insert "TWO")
 (check-buffer "typed in other window" "helloTWO")

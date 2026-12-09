@@ -5,15 +5,15 @@
 (insert "(a b) c")
 (goto-char 0)
 
-(press "C-M-n")
+(forward-node)
 (check-point "forward node" 1 6)
-(press "C-M-p")
+(backward-node)
 (check-point "backward node" 1 1)
 
 (delete-region 0 (point-max))
 (insert "(define (f x)\n  (+ x 1))\n")
 (goto-char 19)
-(press "C-M-u")
+(up-node)
 (check-point "up node" 2 3)
 
 (goto-char 19)

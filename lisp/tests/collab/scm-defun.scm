@@ -5,16 +5,16 @@
 (insert "(define (f x)\n  (+ x 1))")
 (goto-char 20)
 
-(press "C-M-a")
+(beginning-of-defun)
 (check-point "defun start" 1 1)
 
-(press "C-M-e")
+(end-of-defun)
 (check-point "defun end" 2 11)
 
-(press "C-M-h")
+(mark-defun)
 (check-point "mark defun keeps point" 2 11)
 (check-echo "mark set" "Mark set")
 
-(press "C-w")
+(kill-region)
 (check-buffer "defun killed" "")
 (check-echo "killed region" "Killed region")

@@ -38,19 +38,22 @@
           (function))
         (message (string-append "Unknown command: " (value->string command))))))
 
+(define (self-insert character)
+  (cond
+    ((and (minor-mode-enabled? 'electric-pair-mode)
+          (electric-pair-close-skip? character))
+     (%buffer-move-graphemes! (current-buffer) 1))
+    ((minor-mode-enabled? 'electric-pair-mode)
+     (electric-pair-insert-char character))
+    (else
+     (insert character))))
+
 (define (self-insert-key key)
   (let ((character (%key-char key)))
     (if (string=? character "")
         #f
         (begin
-          (cond
-            ((and (minor-mode-enabled? 'electric-pair-mode)
-                  (electric-pair-close-skip? character))
-             (%buffer-move-graphemes! (current-buffer) 1))
-            ((minor-mode-enabled? 'electric-pair-mode)
-             (electric-pair-insert-char character))
-            (else
-             (insert character)))
+          (self-insert character)
           #t))))
 
 (define (handle-key key)
@@ -287,104 +290,139 @@
 
 ;; --- files / buffers ------------------------------------------------------
 
-(define (find-file-command)
+(define (find-file path)
+  (visit-file path)
+  (set-auto-mode)
+  (message (string-append "Opened " (buffer-name (current-buffer)))))
+
+(define (find-file-interactive)
   (let ((path (read-from-minibuffer "Find file: " "")))
     (if (string=? path "")
         (message "Cancelled")
-        (begin
-          (visit-file path)
-          (set-auto-mode)
-          (message (string-append "Opened " (buffer-name (current-buffer))))))))
+        (find-file path))))
 
-(define (write-file-command)
-  (let* ((buffer (current-buffer))
-         (file (buffer-file-name buffer))
-         (path (read-from-minibuffer "Write file: " "")))
+(define (write-file path)
+  (save-buffer-to-file path)
+  ;; Saving a new buffer as `foo.scm` should switch it to scm-mode,
+  ;; but never override a mode the user already chose.
+  (if (eq? (major-mode) 'fundamental-mode)
+      (set-auto-mode)
+      #f))
+
+(define (write-file-interactive)
+  (let ((path (read-from-minibuffer "Write file: " "")))
     (if (string=? path "")
         (message "Cancelled")
-        (begin
-          (save-buffer-to-file path)
-          ;; Saving a new buffer as `foo.scm` should switch it to scm-mode,
-          ;; but never override a mode the user already chose.
-          (if (eq? (major-mode) 'fundamental-mode)
-              (set-auto-mode)
-              #f)))))
+        (write-file path))))
 
-(define (save-buffer-command)
+(define (save-buffer-interactive)
   (if (save-current-buffer)
       #t
-      (write-file-command)))
+      (write-file-interactive)))
 
-(define (insert-file-command)
+(define (insert-file path)
+  (insert-file-contents path))
+
+(define (insert-file-interactive)
   (let ((path (read-from-minibuffer "Insert file: " "")))
     (if (string=? path "")
         (message "Cancelled")
-        (insert-file-contents path))))
+        (insert-file path))))
 
-(define (switch-to-buffer-command)
+(define (switch-to-buffer name)
+  (let* ((existing (find-buffer name))
+         (buffer (or existing (get-buffer-create name))))
+    (set-buffer buffer)
+    (if (not existing)
+        (maybe-set-auto-mode-for-name))
+    (message (string-append "Switched to " (buffer-name buffer)))))
+
+(define (switch-to-buffer-interactive)
   (let ((name (completing-read "Switch to buffer: " "" (buffer-names))))
     (if (string=? name "")
         (message "Cancelled")
-        (let* ((existing (find-buffer name))
-               (buffer (or existing (get-buffer-create name))))
-          (set-buffer buffer)
-          (if (not existing)
-              (maybe-set-auto-mode-for-name))
-          (message (string-append "Switched to " (buffer-name buffer)))))))
+        (switch-to-buffer name))))
 
-(define (kill-buffer-command)
+(define (kill-buffer name)
   (let* ((current (current-buffer))
-         (name (completing-read "Kill buffer: " "" (buffer-names)))
          (buffer (find-buffer name)))
     (cond
-      ((string=? name "") (message "Cancelled"))
-      ((or (not buffer) (equal? name (buffer-name current)))
-       (if (equal? name (buffer-name current))
-           (begin (kill-buffer-object current)
-                  (message (string-append "Killed " name)))
-           (message (string-append "No buffer: " name))))
+      ((not buffer) (message (string-append "No buffer: " name)))
+      ((equal? name (buffer-name current))
+       (kill-buffer-object current)
+       (message (string-append "Killed " name)))
       (else
         (kill-buffer-object buffer)
         (message (string-append "Killed " name))))))
 
+(define (kill-buffer-interactive)
+  (let ((name (completing-read "Kill buffer: " "" (buffer-names))))
+    (if (string=? name "")
+        (message "Cancelled")
+        (kill-buffer name))))
+
 (define (modified-buffers)
   (filter (lambda (buffer) (buffer-modified? buffer)) (buffer-list)))
 
-(define (save-buffer-object buffer)
+;; `path` is only used for buffers without a file. An empty path cancels the
+;; save; the caller decides what that means.
+(define (save-buffer-object buffer path)
   (if (buffer-file-name buffer)
       (begin
         (%buffer-save! buffer)
         (message (string-append "Wrote " (buffer-file-name buffer)))
         #t)
-      (let ((path (read-from-minibuffer
-                   (string-append "Save buffer " (buffer-name buffer) " to file: ")
-                   "")))
-        (if (string=? path "")
-            (begin
-              (message "No file name; quit canceled")
-              #f)
-            (begin
-              (%buffer-save-as! buffer (expand-file-name path))
-              (message (string-append "Wrote " path))
-              #t)))))
+      (if (string=? path "")
+          #f
+          (begin
+            (%buffer-save-as! buffer (expand-file-name path))
+            (message (string-append "Wrote " path))
+            #t))))
 
-(define (save-modified-buffers)
-  (let loop ((buffers (modified-buffers)))
+;; Returns 'saved, 'failed, or (needs-path BUFFER) for an unnamed buffer with
+;; no path left in `paths`.
+(define (save-modified-buffers paths)
+  (let loop ((buffers (modified-buffers)) (paths paths))
     (cond
-      ((null? buffers) #t)
-      ((save-buffer-object (car buffers)) (loop (cdr buffers)))
-      (else #f))))
+      ((null? buffers) 'saved)
+      ((buffer-file-name (car buffers))
+       (if (save-buffer-object (car buffers) "")
+           (loop (cdr buffers) paths)
+           'failed))
+      ((null? paths) (list 'needs-path (car buffers)))
+      ((save-buffer-object (car buffers) (car paths))
+       (loop (cdr buffers) (cdr paths)))
+      (else 'failed))))
 
-(define (save-buffers-kill-emacs)
-  (let ((dirty (modified-buffers)))
-    (if (null? dirty)
-        (zako-quit)
-        (let ((answer (read-from-minibuffer "Save modified buffers? (y/n) " "")))
-          (if (string-prefix? "y" answer)
-              (if (save-modified-buffers)
-                  (zako-quit)
-                  (message "Quit canceled"))
-              (zako-quit))))))
+;; Returns 'quit, 'canceled, or (needs-path BUFFER) for the caller to resolve.
+(define (save-buffers-and-quit answer paths)
+  (if (null? (modified-buffers))
+      (begin (zako-quit) 'quit)
+      (if (string-prefix? "y" answer)
+          (let ((result (save-modified-buffers paths)))
+            (cond
+              ((eq? result 'saved) (zako-quit) 'quit)
+              ((eq? result 'needs-path) result)
+              (else (message "Quit canceled") 'canceled)))
+          (begin (zako-quit) 'quit))))
+
+(define (save-buffers-and-quit-interactive)
+  (if (null? (modified-buffers))
+      (save-buffers-and-quit "n" '())
+      (let ((answer (read-from-minibuffer "Save modified buffers? (y/n) " "")))
+        (if (string-prefix? "y" answer)
+            (let loop ((paths '()))
+              (let ((result (save-buffers-and-quit answer paths)))
+                (if (and (pair? result) (eq? (car result) 'needs-path))
+                    (let* ((buffer (car (cdr result)))
+                           (path (read-from-minibuffer
+                                  (string-append "Save buffer "
+                                                 (buffer-name buffer)
+                                                 " to file: ")
+                                  "")))
+                      (loop (append paths (list path))))
+                    result)))
+            (save-buffers-and-quit answer '())))))
 
 ;; --- windows --------------------------------------------------------------
 
@@ -418,22 +456,27 @@
               (message (string-append "=> " (value->string value))))))
         (message "No sexp before point"))))
 
-(define (execute-extended-command)
-  (let ((name (completing-read "M-x " "" (command-names))))
-    (cond
-      ((string=? name "") (message "Quit"))
-      (else
-        (let ((symbol (string->symbol name)))
-          (if (command-lookup symbol)
-              (run-command symbol)
-              (message (string-append "No command: " name))))))))
+(define (execute-extended-command name)
+  (let ((symbol (string->symbol name)))
+    (if (command-lookup symbol)
+        (run-command symbol)
+        (message (string-append "No command: " name)))))
 
-(define (load-file-command)
+(define (execute-extended-command-interactive)
+  (let ((name (completing-read "M-x " "" (command-names))))
+    (if (string=? name "")
+        (message "Quit")
+        (execute-extended-command name))))
+
+(define (load-file path)
+  (load-scheme-file path))
+
+(define (load-file-interactive)
   (let* ((current (buffer-file-name (current-buffer)))
          (path (read-from-minibuffer "Load file: " (if current current ""))))
     (if (string=? path "")
         (message "Cancelled")
-        (load-scheme-file path))))
+        (load-file path))))
 
 (define (keyboard-quit)
   (set-key-prefix! '())
@@ -456,25 +499,7 @@
 (define move-end-of-line end-of-line)
 (define move-beginning-of-buffer beginning-of-buffer)
 (define move-end-of-buffer end-of-buffer)
-(define find-file find-file-command)
-(define save-buffer save-buffer-command)
-(define write-file write-file-command)
-(define switch-to-buffer switch-to-buffer-command)
-
-;; These names are both commands and path/buffer helpers in existing Scheme
-;; code, so accept an optional argument as well as the interactive form.
-(define (insert-file . args)
-  (if (null? args)
-      (insert-file-command)
-      (insert-file-contents (car args))))
-(define (kill-buffer . args)
-  (if (null? args)
-      (kill-buffer-command)
-      (kill-buffer-object (car args))))
-(define (load-file . args)
-  (if (null? args)
-      (load-file-command)
-      (load-scheme-file (car args))))
+(define save-buffer save-buffer-interactive)
 
 ;; The helper functions above already implement the commands; register them
 ;; under Emacs-ish names instead of redefining (which would recurse).
@@ -491,6 +516,7 @@
 (register-command! 'scroll-up "Scroll forward a screenful." scroll-up)
 (register-command! 'scroll-down "Scroll backward a screenful." scroll-down)
 (register-command! 'recenter "Centre point in the window." recenter-top-bottom)
+(register-command! 'self-insert "Insert a character, honoring electric-pair-mode." self-insert)
 (register-command! 'delete-char "Delete the grapheme at point." delete-char)
 (register-command! 'delete-backward-char "Delete the grapheme before point." delete-backward-char)
 (register-command! 'newline "Insert a newline." newline)
@@ -504,32 +530,35 @@
 (register-command! 'open-line "Insert a newline at point." open-line)
 (register-command! 'undo "Undo the last change." undo)
 (register-command! 'redo "Redo the last undone change." redo)
-(register-command! 'find-file "Visit a file." find-file-command)
-(register-command! 'save-buffer "Save the current buffer." save-buffer-command)
-(register-command! 'write-file "Write the current buffer to a new file." write-file-command)
-(register-command! 'insert-file "Insert a file at point." insert-file-command)
-(register-command! 'switch-to-buffer "Switch to another buffer." switch-to-buffer-command)
-(register-command! 'kill-buffer "Kill a buffer." kill-buffer-command)
-(register-command! 'save-buffers-kill-emacs "Save and exit zako." save-buffers-kill-emacs)
+(register-command! 'find-file "Visit a file." find-file-interactive)
+(register-command! 'save-buffer "Save the current buffer." save-buffer-interactive)
+(register-command! 'write-file "Write the current buffer to a new file." write-file-interactive)
+(register-command! 'insert-file "Insert a file at point." insert-file-interactive)
+(register-command! 'switch-to-buffer "Switch to another buffer." switch-to-buffer-interactive)
+(register-command! 'kill-buffer "Kill a buffer." kill-buffer-interactive)
+(register-command! 'save-buffers-and-quit "Save and exit zako." save-buffers-and-quit-interactive)
 (register-command! 'split-window-below "Split the selected window above/below." split-window-below)
 (register-command! 'split-window-right "Split the selected window side by side." split-window-right)
 (register-command! 'other-window "Select the next window." other-window)
 (register-command! 'delete-window "Delete the selected window." delete-window)
 (register-command! 'delete-other-windows "Delete all other windows." delete-other-windows)
 (register-command! 'eval-last-sexp "Evaluate the sexp before point." eval-last-sexp)
-(register-command! 'execute-extended-command "Read a command name and run it." execute-extended-command)
-(register-command! 'load-file "Load a Scheme file." load-file-command)
+(register-command! 'execute-extended-command "Read a command name and run it." execute-extended-command-interactive)
+(register-command! 'load-file "Load a Scheme file." load-file-interactive)
 (register-command! 'keyboard-quit "Cancel the current prefix or command." keyboard-quit)
 (register-command! 'view-messages "Show the *messages* log." view-messages)
 
 (provide
-  backward-char backward-word copy-region delete-backward-char delete-char
+  backward-char backward-word beginning-of-buffer beginning-of-line
+  copy-region delete-backward-char delete-char
   delete-other-windows eval-last-sexp execute-extended-command find-file
   backward-node describe-node forward-char forward-node forward-word
   handle-event handle-key indent-for-tab-command mark-node up-node
-  insert-file keyboard-quit kill-buffer kill-line kill-region
+  insert-file keyboard-quit kill-buffer kill-line kill-region load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
-  run-command running? save-buffer save-buffers-kill-emacs scroll-down
-  scroll-up set-kill-ring! set-mark-command set-running!
+  recenter-top-bottom view-messages
+  run-command running? save-buffer save-buffers-and-quit scroll-down
+  scroll-up self-insert set-kill-ring! set-mark-command set-running!
+  end-of-buffer end-of-line
   switch-to-buffer write-file yank)

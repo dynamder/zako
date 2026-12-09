@@ -93,13 +93,8 @@ pub(crate) fn exchange(
 ) -> Result<QueryResult, String> {
     client.send(message);
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut stopped_at = None;
     loop {
-        if client.is_stopped() {
-            return Err("session stopped".to_string());
-        }
-        if Instant::now() >= deadline {
-            return Err("timed out waiting for the session".to_string());
-        }
         if let Some(ServerMessage::Reply {
             id: reply_id,
             result,
@@ -107,6 +102,19 @@ pub(crate) fn exchange(
             && reply_id == id
         {
             return Ok(result);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err("timed out waiting for the session".to_string());
+        }
+        if client.is_stopped() {
+            // The final reply can race the stop flag; give it a moment.
+            let since = *stopped_at.get_or_insert(now);
+            if now.duration_since(since) > Duration::from_millis(500) {
+                return Err("session stopped".to_string());
+            }
+        } else {
+            stopped_at = None;
         }
     }
 }
@@ -120,6 +128,14 @@ fn print_result(result: QueryResult) {
     }
 }
 
+pub(crate) fn json_text(value: &serde_json::Value, compact: bool) -> String {
+    if compact {
+        value.to_string()
+    } else {
+        pretty(value)
+    }
+}
+
 pub(crate) fn pretty(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
@@ -130,6 +146,7 @@ pub(crate) fn state_at<'a>(
     path: &str,
 ) -> Option<&'a serde_json::Value> {
     let path = path.strip_prefix("state/").unwrap_or(path);
+    let path = if path == "state" { "" } else { path };
     path.split('/')
         .filter(|part| !part.is_empty())
         .try_fold(value, |current, part| match current {

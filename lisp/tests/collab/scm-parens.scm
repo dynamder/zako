@@ -5,18 +5,18 @@
 (insert "(a [b])")
 (goto-char 0)
 
-(press "C-c C-p")
+(match-paren)
 (check-point "jump forward" 1 7)
-(press "C-c C-p")
+(match-paren)
 (check-point "jump back" 1 1)
 
 (delete-region 0 (point-max))
 (insert "(a")
-(press "C-c C-k")
+(check-parens)
 (check-echo "unbalanced" "Unbalanced paren at line 1")
 (check-point "point at unmatched open" 1 1)
 
 (goto-char (point-max))
 (insert ")")
-(press "C-c C-k")
+(check-parens)
 (check-echo "balanced" "Parens balance")

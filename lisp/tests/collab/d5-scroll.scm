@@ -9,7 +9,7 @@
 (check-frame-row "line 21" 21 "line 21")
 (check-frame-row "line 22" 22 "line 22")
 
-(press "C-v")
+(scroll-up)
 (%redisplay)
 (check-frame-row "scrolled line 21" 1 "line 21")
 (check-frame-row "scrolled line 22" 2 "line 22")

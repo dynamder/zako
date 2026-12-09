@@ -2,6 +2,6 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(paste "line one\nline two")
+(insert "line one\nline two")
 (check-buffer "paste text" "line one\nline two")
 (check-point "paste point" 2 9)

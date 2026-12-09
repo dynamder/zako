@@ -42,14 +42,6 @@
           (loop (%next-event)))
         event)))
 
-;; Headless `eval:` steps arrive as async events so they run between two
-;; commands, where the Steel engine is not already executing.
-(on-async 'zako-session/eval
-  (lambda (source)
-    (with-handler
-      (lambda (error) (%session-eval-failed! (value->string error)))
-      (eval (read (open-input-string source))))))
-
 ;; CLI / AI eval requests. The eval runs in the client's private context
 ;; buffer; the request id stays in the runtime and the result is sent back
 ;; through the transport.

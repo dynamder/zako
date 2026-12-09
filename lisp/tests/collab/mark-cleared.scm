@@ -4,12 +4,12 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "abc")
-(press "C-a")
-(press "C-@")
-(press "C-e")
-(press "C-w")
+(insert "abc")
+(beginning-of-line)
+(set-mark-command)
+(end-of-line)
+(kill-region)
 (check-buffer "region killed" "")
 
-(press "C-w")
+(kill-region)
 (check-echo "no mark" "No mark set")

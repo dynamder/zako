@@ -2,7 +2,7 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(type "你好 world")
-(press "C-a")
-(press "C-f")
+(insert "你好 world")
+(beginning-of-line)
+(forward-char)
 (check-point "one grapheme" 1 2)

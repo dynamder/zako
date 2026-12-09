@@ -103,6 +103,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%frame-text", |rt| {
         move || -> String { rt.view().frame_text() }
     });
+    prim(engine, &rt, "%frame-snapshot", |rt| {
+        move || -> String {
+            let frame = rt.view();
+            let editor = rt.editor.lock();
+            crate::frame_text::snapshot(&frame, &editor)
+        }
+    });
     prim(engine, &rt, "%frame-row", |rt| {
         move |row: usize| -> String { rt.view().row_text(row.saturating_sub(1)) }
     });

@@ -1,9 +1,0 @@
-# G6: an eval error lands in the echo area with its line number and the command
-# loop keeps accepting input.
-size: 80x24
-eval: "(delete-region 0 (point-max))"
-eval: "(insert \"(car 1)\")"
-C-x C-e
-expect-echo: "Eval error at line 1: car expected a list or pair, found: 1"
-text: ok
-expect-line: 1 "(car 1)ok"

@@ -10,10 +10,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 pub use zako_core::ClientId;
 use zako_core::InputEvent;
@@ -29,10 +30,62 @@ pub use remote::RemoteClient;
 pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Per-client reply routes shared by the daemon transport and the owner.
-pub type ReplyRoutes = Arc<Mutex<HashMap<ClientId, Sender<ServerEnvelope>>>>;
+///
+/// The transport registers a sender when a connection is accepted; the owner
+/// supplies the role on `Attach`, so the role has exactly one source of truth
+/// and the owner also owns removal on detach.
+#[derive(Clone, Default)]
+pub struct ReplyRoutes {
+    clients: Arc<Mutex<HashMap<ClientId, Route>>>,
+}
 
-pub fn reply_routes() -> ReplyRoutes {
-    Arc::new(Mutex::new(HashMap::new()))
+#[derive(Clone)]
+struct Route {
+    sender: Sender<ServerEnvelope>,
+    role: Option<ClientRole>,
+}
+
+impl ReplyRoutes {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, client: ClientId, sender: Sender<ServerEnvelope>) {
+        self.clients
+            .lock()
+            .insert(client, Route { sender, role: None });
+    }
+
+    pub fn set_role(&self, client: ClientId, role: ClientRole) {
+        if let Some(route) = self.clients.lock().get_mut(&client) {
+            route.role = Some(role);
+        }
+    }
+
+    pub fn remove(&self, client: ClientId) {
+        self.clients.lock().remove(&client);
+    }
+
+    /// Returns `false` when the client has no route (in-process clients use
+    /// the shared reply channel instead).
+    pub fn send(&self, client: ClientId, message: ServerEnvelope) -> bool {
+        let sender = self
+            .clients
+            .lock()
+            .get(&client)
+            .map(|route| route.sender.clone());
+        sender.is_some_and(|sender| sender.send(message).is_ok())
+    }
+
+    pub fn send_to_tui(&self, message: ServerEnvelope) -> bool {
+        let sender = self
+            .clients
+            .lock()
+            .values()
+            .find(|route| route.role == Some(ClientRole::Tui))
+            .map(|route| route.sender.clone());
+        sender.is_some_and(|sender| sender.send(message).is_ok())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,5 +261,30 @@ mod tests {
         };
         let back = round_trip(&envelope);
         assert_eq!(back.body, ServerMessage::Frame(frame));
+    }
+
+    #[test]
+    fn reply_routes_target_only_the_tui() {
+        let routes = ReplyRoutes::new();
+        let (cli_tx, cli_rx) = crossbeam_channel::unbounded();
+        let (tui_tx, tui_rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), cli_tx);
+        routes.register(ClientId(2), tui_tx);
+        routes.set_role(ClientId(1), ClientRole::Cli);
+
+        let status = || ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Status("hello".to_string()),
+        };
+        assert!(!routes.send_to_tui(status()));
+        routes.set_role(ClientId(2), ClientRole::Tui);
+        assert!(routes.send_to_tui(status()));
+        assert!(tui_rx.try_recv().is_ok());
+        assert!(cli_rx.try_recv().is_err());
+        assert!(routes.send(ClientId(1), status()));
+        assert!(cli_rx.try_recv().is_ok());
+
+        routes.remove(ClientId(2));
+        assert!(!routes.send_to_tui(status()));
     }
 }

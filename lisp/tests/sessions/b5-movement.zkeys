@@ -1,5 +1,0 @@
-# B5: C-f crosses one grapheme.
-text: 你好 world
-C-a
-C-f
-expect-point: 1:2

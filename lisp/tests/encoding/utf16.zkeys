@@ -1,9 +1,0 @@
-# E5: a UTF-16LE+BOM file decodes correctly and is written back with the same
-# encoding and BOM.
-size: 80x24
-open: target/encoding-utf16.txt
-expect-line: 1 "中文"
-C-e
-text: "!"
-C-x C-s
-expect-line: 1 "中文!"

@@ -3,7 +3,7 @@
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 
-(type "(+ 1 2)")
-(press "C-x C-e")
+(insert "(+ 1 2)")
+(eval-last-sexp)
 (check-echo "eval value" "=> 3")
 (check-buffer "buffer unchanged" "(+ 1 2)")

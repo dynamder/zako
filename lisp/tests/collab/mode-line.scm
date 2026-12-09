@@ -2,6 +2,6 @@
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
-(type "x")
+(insert "x")
 (refresh-modelines)
 (check-mode-line "mode line" " *scratch*  Scheme  L1:2  *")
