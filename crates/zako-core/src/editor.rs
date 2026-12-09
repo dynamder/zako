@@ -172,7 +172,7 @@ impl Editor {
             .expect("selected frame must exist")
     }
 
-    pub fn selected_frame_mut(&mut self) -> &mut Frame {
+    pub(crate) fn selected_frame_mut(&mut self) -> &mut Frame {
         self.frames
             .get_mut(self.selected_frame)
             .expect("selected frame must exist")

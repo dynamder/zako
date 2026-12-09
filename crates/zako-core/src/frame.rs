@@ -159,8 +159,8 @@ fn remove_rec(node: &Layout, target: WindowId) -> Option<Layout> {
 
 #[derive(Debug)]
 pub struct Frame {
-    pub root: Layout,
-    pub selected: WindowId,
+    pub(crate) root: Layout,
+    pub(crate) selected: WindowId,
 }
 
 impl Frame {
