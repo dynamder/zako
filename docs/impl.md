@@ -146,6 +146,22 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
   finalize + publish 驱动；`%redisplay` 保留给长命令中途强制刷新。
 - 集成测试新增 `cli_queries_and_evals_the_local_session`。
 
+### 6.3 P2 边界收敛（2026-12-09）
+
+- mode-line 内容由 Scheme 生成：`window.scm` 的 `refresh-modelines` 写入
+  `%set-window-modeline!`，Rust 只裁剪和上色；`Editor::modeline_text` 已删除。
+  `command-loop` 在每条命令后刷新，`events.scm` 在 async 事件分发后刷新。
+- severity → face 改成 Scheme 填表（`faces.scm` 调 `(%set-diagnostic-face! ...)`），
+  Rust 只查 `DisplayOptions::diagnostic_faces`，不再出现 `"error"/"warning"/"info"`
+  字符串分支。
+- LSP 的 drain / 文档同步从 `finalize` 移到事件泵：`%next-event` 在 commit 前
+  `poll_lsp`，`%redisplay` 也显式 poll；`view` / `commit` 不再有 I/O。
+  新增 `(%lsp-poll)` 供脚本显式泵。
+- 新增 `(%check-interrupt)`：前端 interrupt 时 Runtime 置位，原生长循环可自查；
+  owner 捕获 `Interrupted by user` 后清除。
+- 异步 task 原语（`%task-spawn` / await）推迟到下一阶段：`next-event` 现在会吞掉
+  async 事件，正确的 await 需要 `unread-event` 队列和 wake 事件，单独设计。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。

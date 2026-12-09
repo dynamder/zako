@@ -188,7 +188,8 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 |---|---|---|
 | P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 完成 |
 | P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
-| P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt`；异步 task 原语 | 未开始 |
+| P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
+| P2.5 | 异步 task 原语 + `unread-event`/wake 驱动的 await；LSP hover/definition 异步化 | 未开始 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 走同一客户端 | 未开始 |
 | P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
@@ -206,5 +207,6 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 
 - 多 frame（每 client 一个 frame）与 per-window point。
 - `recursive-edit`、isearch 等需要真正状态机的交互。
+- 异步 task 与 await：需要事件回放（`unread-event`）和 wake 事件，避免 `next-event` 吞掉完成通知。
 - 确定性重放（消息日志 + 副作用录制）。
 - daemon 崩溃后的会话恢复 / autosave。
