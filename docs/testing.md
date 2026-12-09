@@ -9,14 +9,15 @@
 | 原语 | `cargo test`（各 crate 单测） | 编码、grapheme、undo、tree-sitter、终端解码、协议序列化 |
 | 命令 | `lisp/tests/collab/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
 | 集成 | `crates/zako/tests/headless.rs` | CLI 参数、daemon、文件编码往返、LSP、core 查找 |
-| TUI | `crates/zako/tests/tui.rs` | daemon + 真 PTY：挂载、CLI eval 推送、整屏快照、退出恢复 |
+| TUI | `crates/zako/tests/tui/` | daemon + 真 PTY：挂载、CLI eval 推送、键盘/提示符/分屏、整屏快照、退出恢复 |
 | 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
 
-**测试不模拟按键。** 命令就是函数，测试直接调用它并传参数。按键只是快捷方式，
+**命令级测试不模拟按键。** 命令就是函数，测试直接调用它并传参数。按键只是快捷方式，
 由 `keymap.scm` 用 `lookup-key-exact` 断言绑定。
 
-这条规则比“用按键跑一遍更真实”重要：按键测试会把输入解码、keymap、命令逻辑
-耦合成一个断言，坏了定位不到；而且 prompt 循环是同步的，测试无法在中间观察。
+TUI 端到端是唯一例外：它经 PTY 注入少量按键（字符、`C-q`、`C-x C-f`、`C-g`、
+`C-x 3`），专门验证终端解码、keymap、命令和 paint 串起来的结果；命令语义本身仍由
+collab 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
 
 ## 1. 命令 API
 
@@ -139,7 +140,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 ### 4.1 TUI 端到端（PTY）
 
-`crates/zako/tests/tui.rs` 是唯一依赖真终端的自动化测试：
+`crates/zako/tests/tui/` 是唯一依赖真终端的自动化测试，`main.rs` 只放用例，
+`harness.rs` 负责 daemon/PTY/屏幕：
 
 - 起 `zako --daemon`，端点用 `tcp://127.0.0.1:0`；daemon 通过
   `Listener::local_endpoint()` 打印实际端口，测试从 daemon 日志读回后再启动
@@ -147,12 +149,21 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 - `portable-pty` 以 80x24 起 `zako --connect`，`vt100` 把 ANSI 流还原成整屏；
 - 测试用 `zako --eval SRC --connect` 改动共享 buffer，轮询屏幕直到内容出现；
 - 快照用 `insta::assert_snapshot!`，基线在
-  `crates/zako/tests/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
+  `crates/zako/tests/tui/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
   空格和末尾空行），光标位置单独断言，不写进快照；
-- 只注入 `C-q` 退出，其余内容全部走 CLI eval，避免把输入解码、keymap、
-  编辑逻辑耦合进一个断言；
+- TUI 输入只注入固定按键：字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`；
 - 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
   `?25h`（恢复光标）。
+
+| 用例 | 固定的行为 |
+|---|---|
+| `tui_shows_the_session_startup` | 首帧 mode line、echo、光标在 1:1、alternate screen |
+| `cli_eval_opens_the_file_in_the_tui` | CLI eval 打开文件并推送到 TUI，私有 context 不泄漏 |
+| `cli_eval_edits_the_shared_buffer` | CLI 修改共享 buffer 后 TUI 文本、dirty `*`、point 同步 |
+| `tui_typing_updates_the_frame` | 字符输入、keymap、self-insert、dirty mode line |
+| `tui_find_file_prompt_cancels_with_c_g` | `C-x C-f` 提示符、光标位置、`C-g` 取消并回到 buffer |
+| `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
+| `tui_quit_restores_the_terminal` | `C-q` 退出码、离开 alternate screen、恢复光标 |
 
 重新生成基线：
 
@@ -195,8 +206,8 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`
 - headless 入口：`crates/zako-lisp/src/owner.rs`
-- 集成测试：`crates/zako/tests/headless.rs`、`crates/zako/tests/tui.rs`
-- TUI 快照：`crates/zako/tests/snapshots/tui__*.snap`
+- 集成测试：`crates/zako/tests/headless.rs`、`crates/zako/tests/tui/`
+- TUI 快照：`crates/zako/tests/tui/snapshots/tui__*.snap`
 
 `cargo xtask test` 会跑 collab 脚本并注入 `STEEL_HOME=target/steel-home`；
 直接 `cargo test` 没有这层保护。TUI 测试会用自己的 per-test `STEEL_HOME`。

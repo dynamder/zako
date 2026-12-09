@@ -1,5 +1,5 @@
 ---
-source: crates/zako/tests/tui.rs
+source: crates/zako/tests/tui/main.rs
 expression: tui.screen_text()
 ---
 

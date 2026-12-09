@@ -9,6 +9,10 @@ description = "zako editor binary"
 name = "zako"
 path = "src/main.rs"
 
+[[test]]
+name = "tui"
+path = "tests/tui/main.rs"
+
 [dependencies]
 zako-core = { workspace = true }
 zako-lisp = { workspace = true }

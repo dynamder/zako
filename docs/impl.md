@@ -212,7 +212,7 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
   全部编辑器回归改为 `lisp/tests/collab/*.scm`，直接调用命令并断言
   buffer/window/frame/face/cursor。诊断：`--eval "(zako-state)"`。
 - 已知边界：同一时刻只有一个 `pending_eval`；TUI 端到端已由
-  `crates/zako/tests/tui.rs` 用真 PTY 覆盖；Windows named pipe 在受限沙箱下被
+  `crates/zako/tests/tui/` 用真 PTY 覆盖；Windows named pipe 在受限沙箱下被
   拒绝，相关单测标 `#[ignore]`，daemon 与 TUI 测试用 `tcp://` 替代。
 
 ## 7. 实测
@@ -273,7 +273,9 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
     长命令执行期间 CLI 查询会等待；`busy/stale` 标注尚未实现。
 17. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
     AI 场景建议保持 init 安静；后续可加 `--quiet-init` 或把结果写到文件描述符。
-18. **测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用 `lookup-key-exact` 断言。
+18. **命令级测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用
+    `lookup-key-exact` 断言。TUI 端到端层保留少量真实按键，验证终端解码到 paint
+    的整条链路。
 19. **daemon 的客户端边界**：一个 session 最多一个 TUI、可以有多个 CLI；第二个 TUI 的
     `Attach` 只收到 `Status`。CLI 只能 eval/query，TUI 不能 eval。TUI ↔ daemon 的端到端
     测试需要真实 tty，目前没有自动化覆盖。

@@ -34,7 +34,7 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - `.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
 - `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本；
 - TUI 端到端 daemon 测试：真 PTY、`tcp://`、CLI eval 驱动、整屏快照
-  （`crates/zako/tests/tui.rs`，基线在 `crates/zako/tests/snapshots/`）。
+  （`crates/zako/tests/tui/`，基线在 `crates/zako/tests/tui/snapshots/`）。
 
 未完成：
 
@@ -291,14 +291,16 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 - 测试直接调用命令函数的业务形式，例如 `(find-file "x")`、`(write-file "p")`。
 - prompt 只在 `*-interactive` 包装里出现，测试不进入 prompt 循环。
-- keymap 绑定用 `lookup-key-exact` 断言；不模拟按键。
+- keymap 绑定用 `lookup-key-exact` 断言；命令级测试不模拟按键。
+- TUI 端到端是例外：经 PTY 注入少量真实按键（字符、`C-q`、`C-x C-f`、`C-g`、
+  `C-x 3`）验证终端解码 + keymap + paint 的整条链路。
 - Rust 单测覆盖 `zako-tui::input` 的终端解码。
 
 ### 9.3 显示测试
 
 - 命令级 frame 断言：固定 size，用 `%frame-row` / `%frame-face` /
   `%frame-snapshot` / `%frame-cursor`，不依赖真实终端。
-- TUI 端到端：`crates/zako/tests/tui.rs` 用 `portable-pty` + `vt100` 捕获真实
+- TUI 端到端：`crates/zako/tests/tui/` 用 `portable-pty` + `vt100` 捕获真实
   终端，cli eval 与 tui 快照在同一 daemon 上完成。
 - 私有 context buffer 不应出现在其他 client 的 frame/state 中。
 

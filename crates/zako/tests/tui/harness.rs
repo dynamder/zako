@@ -1,9 +1,8 @@
-//! End-to-end TUI tests: a real ConPTY/pty, the session daemon, and CLI eval.
+//! Shared harness for the TUI end-to-end tests.
 //!
-//! The TUI process paints a real terminal; `vt100` turns its ANSI stream back
-//! into a screen so the test can snapshot what a user would see.
-
-mod support;
+//! A daemon is a real child process; the TUI is a real child in a ConPTY/pty.
+//! `vt100` recreates the screen from the ANSI stream so tests can assert and
+//! snapshot what a user would see.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -16,7 +15,7 @@ use std::time::{Duration, Instant};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use vt100::Parser;
 
-use support::{root, zako_binary};
+use crate::support::{root, zako_binary};
 
 const WIDTH: u16 = 80;
 const HEIGHT: u16 = 24;
@@ -97,13 +96,13 @@ impl TestEnv {
 /// The owner thread serializes evals from different clients, but their arrival
 /// order is not a test contract: sharing a daemon between tests makes the TUI
 /// frame nondeterministic.
-struct Daemon {
+pub struct Daemon {
     env: TestEnv,
     child: Child,
 }
 
 impl Daemon {
-    fn start() -> Self {
+    pub fn start() -> Self {
         let mut env = TestEnv::new();
         let log = env.home.join("daemon.log");
         let stderr = fs::File::create(&log).expect("create daemon log");
@@ -119,7 +118,7 @@ impl Daemon {
     }
 
     /// Runs one CLI eval and waits for the CLI process to receive the reply.
-    fn eval(&mut self, source: &str) -> String {
+    pub fn eval(&mut self, source: &str) -> String {
         let output = self
             .env
             .command_with_args(["--eval", source, "--connect"])
@@ -144,7 +143,7 @@ impl Drop for Daemon {
     }
 }
 
-struct Tui {
+pub struct Tui {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     writer: Box<dyn Write + Send>,
     screen: Arc<Mutex<Parser>>,
@@ -153,7 +152,7 @@ struct Tui {
 }
 
 impl Tui {
-    fn start(daemon: &Daemon) -> Self {
+    pub fn start(daemon: &Daemon) -> Self {
         let pty = native_pty_system();
         let pair = pty
             .openpty(PtySize {
@@ -207,16 +206,35 @@ impl Tui {
         }
     }
 
-    fn wait_for(&self, needle: &str) {
+    pub fn wait_for(&self, needle: &str) {
+        self.wait_until(&format!("screen to contain {needle:?}"), |contents| {
+            contents.contains(needle)
+        });
+    }
+
+    pub fn wait_for_absent(&self, needle: &str) {
+        self.wait_until(&format!("screen to lose {needle:?}"), |contents| {
+            !contents.contains(needle)
+        });
+    }
+
+    pub fn wait_for_count(&self, needle: &str, count: usize) {
+        self.wait_until(
+            &format!("screen to contain {count} x {needle:?}"),
+            |contents| contents.matches(needle).count() >= count,
+        );
+    }
+
+    fn wait_until(&self, what: &str, predicate: impl Fn(&str) -> bool) {
         let deadline = Instant::now() + STARTUP_TIMEOUT;
         loop {
             let contents = self.contents();
-            if contents.contains(needle) {
+            if predicate(&contents) {
                 return;
             }
             if Instant::now() >= deadline {
                 panic!(
-                    "timed out waiting for {needle:?}\nscreen:\n{}\nraw tail:\n{}",
+                    "timed out waiting for {what}\nscreen:\n{}\nraw tail:\n{}",
                     normalize(&contents),
                     self.raw_tail()
                 );
@@ -225,12 +243,17 @@ impl Tui {
         }
     }
 
-    fn cursor(&self) -> (u16, u16) {
+    pub fn send(&mut self, bytes: &[u8]) {
+        self.writer.write_all(bytes).expect("write to pty");
+        self.writer.flush().expect("flush pty");
+    }
+
+    pub fn cursor(&self) -> (u16, u16) {
         let parser = self.screen.lock().expect("screen lock");
         parser.screen().cursor_position()
     }
 
-    fn alternate_screen(&self) -> bool {
+    pub fn alternate_screen(&self) -> bool {
         let parser = self.screen.lock().expect("screen lock");
         parser.screen().alternate_screen()
     }
@@ -239,13 +262,12 @@ impl Tui {
         self.screen.lock().expect("screen lock").screen().contents()
     }
 
-    fn screen_text(&self) -> String {
+    pub fn screen_text(&self) -> String {
         normalize(&self.contents())
     }
 
-    fn quit(&mut self) {
-        self.writer.write_all(b"\x11").expect("send C-q");
-        self.writer.flush().expect("flush C-q");
+    pub fn quit(&mut self) {
+        self.send(b"\x11");
 
         let deadline = Instant::now() + EXIT_TIMEOUT;
         loop {
@@ -358,60 +380,4 @@ fn normalize(contents: &str) -> String {
     let mut text = lines.join("\n");
     text.push('\n');
     text
-}
-
-#[test]
-fn tui_shows_the_session_startup() {
-    let daemon = Daemon::start();
-    let mut tui = Tui::start(&daemon);
-    tui.wait_for("*scratch*");
-    tui.wait_for("zako 0.1");
-    assert_eq!(tui.cursor(), (0, 0), "point starts at the first cell");
-    assert!(
-        tui.alternate_screen(),
-        "TUI did not enter the alternate screen"
-    );
-    insta::assert_snapshot!("startup", tui.screen_text());
-    tui.quit();
-}
-
-#[test]
-fn cli_eval_updates_the_tui_frame() {
-    let mut daemon = Daemon::start();
-    let mut tui = Tui::start(&daemon);
-    tui.wait_for("*scratch*");
-
-    let fixture = root().join("target").join("tui-cli-eval.txt");
-    fs::write(&fixture, "hello from cli\nsecond line\n").expect("write fixture");
-    daemon.eval(
-        "(begin (find-file \"target/tui-cli-eval.txt\") \
-         (%session-focus-buffer! (current-buffer)))",
-    );
-
-    tui.wait_for("hello from cli");
-    tui.wait_for("Opened tui-cli-eval.txt");
-    let screen = tui.screen_text();
-    assert!(
-        screen.contains("tui-cli-eval.txt  Text"),
-        "mode line missing:\n{screen}"
-    );
-    assert!(
-        !screen.contains("*client-"),
-        "CLI context buffer leaked into the TUI frame:\n{screen}"
-    );
-    insta::assert_snapshot!("cli_eval_opened", tui.screen_text());
-    tui.quit();
-    let _ = fs::remove_file(fixture);
-}
-
-#[test]
-fn tui_quit_restores_the_terminal() {
-    let daemon = Daemon::start();
-    let mut tui = Tui::start(&daemon);
-    tui.wait_for("*scratch*");
-    assert!(
-        tui.alternate_screen(),
-        "TUI did not enter the alternate screen"
-    );
-    tui.quit();
 }

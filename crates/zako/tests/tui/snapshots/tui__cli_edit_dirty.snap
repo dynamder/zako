@@ -1,0 +1,28 @@
+---
+source: crates/zako/tests/tui/main.rs
+expression: screen
+---
+AI hello
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ tui-cli-edit.txt  Text  L1:4  *
+Opened tui-cli-edit.txt
