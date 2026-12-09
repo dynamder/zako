@@ -8,10 +8,6 @@ pub enum CoreError {
     NoSuchBuffer(u64),
     #[error("no such window: {0}")]
     NoSuchWindow(u64),
-    #[error("no such frame: {0}")]
-    NoSuchFrame(u64),
-    #[error("buffer is read-only")]
-    ReadOnly,
     #[error("cannot kill the last buffer")]
     LastBuffer,
     #[error("position {pos} out of range (len {len})")]

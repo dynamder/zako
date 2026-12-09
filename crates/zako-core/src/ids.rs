@@ -24,7 +24,3 @@ pub fn buffer_from_u64(value: u64) -> BufferId {
 pub fn window_from_u64(value: u64) -> WindowId {
     slotmap::KeyData::from_ffi(value).into()
 }
-
-pub fn frame_from_u64(value: u64) -> FrameId {
-    slotmap::KeyData::from_ffi(value).into()
-}

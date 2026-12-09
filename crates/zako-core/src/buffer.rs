@@ -2,7 +2,6 @@
 //! metadata needed to round-trip bytes.
 
 use std::fs;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -50,7 +49,6 @@ pub struct Buffer {
     pub rope: Rope,
     pub point: usize,
     pub mark: Option<usize>,
-    pub narrow: Option<Range<usize>>,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
     pub undo: UndoLog,
@@ -61,7 +59,6 @@ pub struct Buffer {
     pub version: u64,
     pub eol: Eol,
     pub encoding: TextEncoding,
-    pub read_only: bool,
     pub mode_name: String,
     /// Grammar to highlight with; set by the major mode, `None` disables it.
     pub language: Option<String>,
@@ -82,7 +79,6 @@ impl Buffer {
             rope: Rope::new(),
             point: 0,
             mark: None,
-            narrow: None,
             markers: MarkerSet::default(),
             overlays: OverlaySet::default(),
             undo: UndoLog::default(),
@@ -91,7 +87,6 @@ impl Buffer {
             version: 0,
             eol: Eol::Lf,
             encoding: TextEncoding::utf8(),
-            read_only: false,
             mode_name: "fundamental-mode".to_string(),
             language: None,
             highlight: None,
@@ -178,16 +173,8 @@ impl Buffer {
         self.version = self.version.wrapping_add(1);
     }
 
-    fn check_writable(&self) -> Result<()> {
-        if self.read_only {
-            return Err(CoreError::ReadOnly);
-        }
-        Ok(())
-    }
-
     /// Insert `text` at char position `pos`, returning the new position.
     pub fn insert(&mut self, pos: usize, text: &str) -> Result<usize> {
-        self.check_writable()?;
         if pos > self.len() {
             return Err(CoreError::OutOfRange {
                 pos,
@@ -205,7 +192,6 @@ impl Buffer {
     }
 
     pub fn delete(&mut self, start: usize, end: usize) -> Result<String> {
-        self.check_writable()?;
         let len = self.len();
         if start > end || end > len {
             return Err(CoreError::BadRange { start, end, len });
