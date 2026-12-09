@@ -3,6 +3,8 @@
 本文是 Steel spike 和 TUI spike 之后的收敛版。两份实测记录见
 [`steel-spike.md`](steel-spike.md) 和 [`tui-spike.md`](tui-spike.md)。
 scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
+Rust/Scheme 的职责边界、Model/View 形状与客户端消息模型见
+[`architecture.md`](architecture.md)；本文描述行为与原型现状，架构文档描述目标。
 
 ## 0. 决策摘要
 
@@ -36,6 +38,9 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 
 当前已记录的偏离：
 
+架构级偏离（嵌套输入循环、渲染时机、副作用模型、daemon 可选）单独记录在
+[`architecture.md`](architecture.md) 第 8 节；本表只记用户可见的编辑行为。
+
 | 行为 | Emacs | zako | 理由 |
 |---|---|---|---|
 | auto-mode | 只看 visited file；新建 buffer 默认 fundamental | 新建 buffer 时按名字推断；`write-file` 把 fundamental 存成 `.scm` 后补推断 | 新开 `foo.scm` 的目的通常就是写 Scheme，不应先手动 `M-x scm-mode` |
@@ -61,6 +66,10 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 └─────────────────────────────────────────────┘
 ```
 
+重构目标：`Editor` 是唯一 Model，`build_frame` 是纯 View，TUI/CLI 只是消息源与
+视图（见 [`architecture.md`](architecture.md)）。当前原型仍是 TUI 与 owner 同进程、
+经 `RenderSlot` 通信的双线程结构；下面的分层描述现状。
+
 两条硬边界：
 
 1. **Rust 不持有 Scheme 值**。不存 closure、不存 `SteelVal`、不存 hook。命令表、
@@ -71,6 +80,10 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
    和 `recursive-edit` 就是普通 Scheme 循环，不需要 C 层递归编辑。
 
 ## 2. 线程与事件
+
+目标形态是“会话 runtime + 客户端”：TUI 与 CLI 都通过消息访问同一个会话，进程内
+消息与 daemon 消息同构。本节描述的是原型现状，迁移阶段见
+[`architecture.md`](architecture.md) 第 7 节。
 
 ```
 UI thread (main)                       Owner thread
