@@ -16,8 +16,8 @@ use zako_protocol::{
     ServerMessage, SessionId,
 };
 
+use crate::extension::{Extension, Extensions};
 use crate::lang::LangState;
-use crate::lsp::Session;
 use crate::task::{Task, TaskResult, TaskStatus, WaitOutcome};
 use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
@@ -85,11 +85,10 @@ pub struct Runtime {
     next_task: AtomicU64,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
-    /// The language server, once started.
-    pub(crate) lsp: Mutex<Option<Arc<Session>>>,
-    pub(crate) lsp_status: Mutex<String>,
-    /// Globals defined in the running engine, exported to the language server
-    /// so host-provided natives are not reported as free identifiers.
+    /// Host services (language server today, anything process-shaped later).
+    extensions: Extensions,
+    /// Globals defined in the running engine, exported to extensions that need
+    /// the host's native names.
     pub(crate) globals: Mutex<Vec<String>>,
     pub started: Instant,
 }
@@ -105,6 +104,7 @@ impl Runtime {
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
         cwd: PathBuf,
+        extensions: Extensions,
     ) -> Arc<Self> {
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
         Arc::new(Self {
@@ -128,8 +128,7 @@ impl Runtime {
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
-            lsp: Mutex::new(None),
-            lsp_status: Mutex::new("off".to_string()),
+            extensions,
             globals: Mutex::new(Vec::new()),
             started: Instant::now(),
         })
@@ -507,67 +506,23 @@ impl Runtime {
         self.globals.lock().clone()
     }
 
-    pub fn lsp_session(&self) -> Option<Arc<Session>> {
-        self.lsp.lock().clone()
+    pub fn extensions(&self) -> &[Arc<dyn Extension>] {
+        &self.extensions
     }
 
-    pub fn set_lsp(&self, session: Option<Arc<Session>>, status: impl Into<String>) {
-        *self.lsp.lock() = session;
-        *self.lsp_status.lock() = status.into();
+    pub fn extension_status(&self, name: &str) -> Option<String> {
+        self.extensions
+            .iter()
+            .find(|extension| extension.name() == name)
+            .and_then(|extension| extension.status())
     }
 
-    pub fn lsp_status(&self) -> String {
-        self.lsp_status.lock().clone()
-    }
-
-    /// Feed server notifications into buffer state.
-    pub fn pump_lsp(&self, editor: &mut Editor) {
-        let Some(session) = self.lsp_session() else {
-            return;
-        };
-        let (notifications, _logs, exited) = session.drain();
-        for (method, params) in notifications {
-            if std::env::var_os("ZAKO_LSP_DEBUG").is_some() {
-                eprintln!("lsp: event {method}");
-            }
-            if method == "textDocument/publishDiagnostics" {
-                crate::lsp::apply_diagnostics(editor, &params);
-            }
-        }
-        if let Some(reason) = exited {
-            self.set_lsp(None, format!("exited: {reason}"));
-            for (_, buffer) in editor.buffers.iter_mut() {
-                buffer.diagnostics.clear();
-            }
-        }
-        // stderr is drained but deliberately not surfaced: servers log timings
-        // and progress on every change and would drown the echo area.
-    }
-
-    /// Queue full-text sync for every buffer visible in the selected frame.
-    pub fn sync_lsp(&self, editor: &Editor) {
-        let Some(session) = self.lsp_session() else {
-            return;
-        };
-        for window_id in editor.selected_frame().leaves() {
-            let Some(window) = editor.windows.get(window_id) else {
-                continue;
-            };
-            let Some(buffer) = editor.buffers.get(window.buffer) else {
-                continue;
-            };
-            let Some(path) = buffer.file.as_ref() else {
-                continue;
-            };
-            // Fall back to the extension: buffers can be opened programmatically
-            // without a major mode running.
-            let Some(language) = crate::lang::buffer_language(buffer) else {
-                continue;
-            };
-            let uri = crate::lsp::path_to_uri(path);
-            session.queue_update(&uri, language.id, buffer.version, || {
-                buffer.rope.to_string()
-            });
+    /// Drain extension I/O and let each service update the model. This is an
+    /// event-pump concern: `view` and `commit` stay I/O-free.
+    pub fn poll_extensions(&self) {
+        let mut editor = self.editor.lock();
+        for extension in self.extensions.iter() {
+            extension.poll(&mut editor);
         }
     }
 
@@ -584,12 +539,11 @@ impl Runtime {
         editor.ensure_point_visible(selected);
     }
 
-    /// Drain LSP notifications and queue document syncs. This is an event-pump
-    /// concern, not a render concern: `view` and `commit` stay I/O-free.
-    pub fn poll_lsp(&self) {
-        let mut editor = self.editor.lock();
-        self.pump_lsp(&mut editor);
-        self.sync_lsp(&editor);
+    /// Drain extension I/O and publish a frame. This is an event-pump concern,
+    /// not a render concern: `view` and `commit` stay I/O-free.
+    pub fn redisplay(&self) {
+        self.poll_extensions();
+        self.commit();
     }
 
     /// Pure view: builds a frame from the committed model, never mutates it.
@@ -606,11 +560,6 @@ impl Runtime {
         drop(editor);
         self.committed_version.fetch_add(1, Ordering::SeqCst);
         self.render.publish(Arc::new(frame));
-    }
-
-    pub fn redisplay(&self) {
-        self.poll_lsp();
-        self.commit();
     }
 }
 
@@ -635,6 +584,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             PathBuf::from("."),
+            Default::default(),
         )
     }
 

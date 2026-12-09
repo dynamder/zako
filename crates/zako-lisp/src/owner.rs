@@ -13,17 +13,20 @@ use zako_protocol::{ClientEnvelope, ReplyRoutes, ServerEnvelope};
 use zako_render::{FrameDisplay, RenderSlot};
 
 use crate::engine;
+use crate::extension::Extensions;
 use crate::runtime::Runtime;
 
 pub use zako_protocol::InterruptFn;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct OwnerOptions {
     pub core_dir: Option<PathBuf>,
     pub init_file: Option<PathBuf>,
     pub load_init: bool,
     /// Session working directory; defaults to the process cwd.
     pub cwd: Option<PathBuf>,
+    /// Host services installed before the Scheme core loads.
+    pub extensions: Extensions,
 }
 
 pub struct HeadlessOptions {
@@ -31,6 +34,7 @@ pub struct HeadlessOptions {
     pub init: Option<PathBuf>,
     pub script: PathBuf,
     pub open_file: Option<PathBuf>,
+    pub extensions: Extensions,
 }
 
 /// Ensure the UI leaves the alternate screen even if the owner panics.
@@ -162,6 +166,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             .cwd
             .clone()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
+        options.extensions.clone(),
     );
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::bootstrap(&runtime, options.core_dir.as_deref())?;
@@ -230,6 +235,7 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         init,
         script,
         open_file,
+        extensions,
     } = options;
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
@@ -258,6 +264,7 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         waiting,
         quit.clone(),
         std::env::current_dir().unwrap_or_default(),
+        extensions,
     );
     let mut engine = engine::bootstrap(&runtime, core_dir.as_deref())?;
 

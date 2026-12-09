@@ -9,10 +9,10 @@
       (check-echo "running" "LSP: running")
 
       (let loop ((n 0))
-        (if (and (< n 40) (= (%lsp-diagnostics-count (current-buffer)) 0))
+        (if (and (< n 40) (= (%buffer-diagnostics-count (current-buffer)) 0))
             (begin (%sleep-ms 50) (%redisplay) (loop (+ n 1)))
             #t))
-      (message (number->string (%lsp-diagnostics-count (current-buffer))))
+      (message (number->string (%buffer-diagnostics-count (current-buffer))))
       (check-echo "diagnostics" "3")
       (check-face "error face" 1 1 "error")
       (check-face "warning face" 2 2 "warning")
@@ -36,4 +36,4 @@
       (check-echo "stopped" "LSP: off")
       (check "diagnostics cleared"
              "0"
-             (number->string (%lsp-diagnostics-count (current-buffer))))))
+             (number->string (%buffer-diagnostics-count (current-buffer))))))

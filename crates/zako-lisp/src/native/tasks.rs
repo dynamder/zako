@@ -9,7 +9,6 @@ use zako_core::ids::key_to_u64;
 
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
-use crate::lsp::{char_at, uri_to_path};
 use crate::runtime::Runtime;
 use crate::task::{TaskResult, WaitOutcome};
 
@@ -71,22 +70,14 @@ pub(crate) fn task_value(
         TaskResult::Text(text) => Ok(vector(vec![s(kind), s("ok"), s(text)])),
         TaskResult::Definition(None) => Ok(vector(vec![s(kind), s("none")])),
         TaskResult::Definition(Some(target)) => {
-            let path = uri_to_path(&target.uri)
-                .ok_or_else(|| err(format!("unsupported URI: {}", target.uri)))?;
             let mut editor = rt.editor.lock();
-            let buffer_id = editor.open_file(&path).map_err(core_err)?;
-            let buffer = editor
-                .buffers
-                .get(buffer_id)
-                .ok_or_else(|| err("opened buffer vanished"))?;
-            let start = char_at(buffer, target.start.0, target.start.1);
-            let end = char_at(buffer, target.end.0, target.end.1);
+            let buffer_id = editor.open_file(&target.path).map_err(core_err)?;
             Ok(vector(vec![
                 s(kind),
                 s("ok"),
                 n(key_to_u64(buffer_id) as usize),
-                n(start),
-                n(end),
+                n(target.start),
+                n(target.end),
             ]))
         }
         TaskResult::Error(message) => Ok(vector(vec![s(kind), s("error"), s(message)])),

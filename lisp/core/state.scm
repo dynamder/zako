@@ -24,7 +24,7 @@
       (list 'col (+ 1 (%buffer-char-col buffer (%buffer-point buffer))))
       (list 'mode (%buffer-mode-name buffer))
       (list 'size (%buffer-length buffer))
-      (list 'diagnostics (%lsp-diagnostics-count buffer)))))
+      (list 'diagnostics (%buffer-diagnostics-count buffer)))))
 
 (define (window-state window)
   (json-object
@@ -62,6 +62,6 @@
       (list 'tasks (map task-state (vector->list (%task-list))))
       (list 'echo (current-message))
       (list 'minibuffer (minibuffer-state))
-      (list 'lsp (json-object (list (list 'status (%lsp-status))))))))
+      (list 'lsp (json-object (list (list 'status (or (%extension-status "lsp") "off"))))))))
 
 (provide zako-state)

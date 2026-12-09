@@ -137,7 +137,7 @@ fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> Range<usize> {
 }
 
 /// Explicit buffer language wins; otherwise infer from the file extension.
-pub(crate) fn buffer_language(buffer: &Buffer) -> Option<&'static Language> {
+pub fn buffer_language(buffer: &Buffer) -> Option<&'static Language> {
     if let Some(id) = buffer.language.as_deref() {
         if let Some(language) = language_for_id(id) {
             return Some(language);

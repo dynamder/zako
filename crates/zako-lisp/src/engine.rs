@@ -14,13 +14,21 @@ use crate::runtime::Runtime;
 /// There is no file list here on purpose: `init.scm` is the entry module and
 /// every other file declares its own `require`/`provide` edges. Adding a core
 /// file means adding a `require` line in Scheme, not editing Rust.
-pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), String> {
-    let dir = match core_dir {
-        Some(dir) => dir.to_path_buf(),
+pub fn resolve_core_dir(core_dir: Option<&Path>) -> Result<PathBuf, String> {
+    match core_dir {
+        Some(dir) => Ok(dir.to_path_buf()),
         None => zako_platform::core_dir().ok_or_else(|| {
             "cannot find lisp/core; set ZAKO_CORE_DIR to the directory holding init.scm".to_string()
-        })?,
-    };
+        }),
+    }
+}
+
+pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), String> {
+    let dir = resolve_core_dir(core_dir)?;
+    load_core_from(engine, &dir)
+}
+
+fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     let entry = dir.join("init.scm");
     if !entry.is_file() {
         return Err(format!("missing core entry point: {}", entry.display()));
@@ -52,13 +60,24 @@ pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
 pub fn create_engine(runtime: &Arc<Runtime>) -> Engine {
     let mut engine = Engine::new();
     native::register(&mut engine, runtime.clone());
+    for extension in runtime.extensions() {
+        extension.register(&mut engine, runtime.clone());
+    }
     engine
 }
 
 /// Create an engine, load the Scheme core and publish the visible globals.
 pub fn bootstrap(runtime: &Arc<Runtime>, core_dir: Option<&Path>) -> Result<Engine, String> {
     let mut engine = create_engine(runtime);
-    load_core(&mut engine, core_dir)?;
+    let dir = resolve_core_dir(core_dir)?;
+    load_core_from(&mut engine, &dir)?;
+    for extension in runtime.extensions() {
+        if let Err(error) = extension.load(&mut engine, &dir) {
+            let message = format!("extension {}: {error}", extension.name());
+            runtime.set_echo(Some(message.clone()), true);
+            eprintln!("zako: {message}");
+        }
+    }
     runtime.set_globals(
         engine
             .globals()
@@ -112,6 +131,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             std::env::current_dir().unwrap_or_default(),
+            Default::default(),
         );
         (runtime, request_tx, reply_rx)
     }

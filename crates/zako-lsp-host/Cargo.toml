@@ -1,0 +1,16 @@
+[package]
+name = "zako-lsp-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Language server extension for the zako runtime"
+
+[dependencies]
+zako-core = { workspace = true }
+zako-lisp = { workspace = true }
+zako-lsp = { workspace = true }
+zako-platform = { workspace = true }
+serde_json = { workspace = true }
+steel-core = { workspace = true }
+parking_lot = { workspace = true }
+crossbeam-channel = { workspace = true }

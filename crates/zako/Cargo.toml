@@ -16,6 +16,7 @@ path = "tests/tui/main.rs"
 [dependencies]
 zako-core = { workspace = true }
 zako-lisp = { workspace = true }
+zako-lsp-host = { workspace = true }
 zako-platform = { workspace = true }
 zako-protocol = { workspace = true }
 zako-render = { workspace = true }

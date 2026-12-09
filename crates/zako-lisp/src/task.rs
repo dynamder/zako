@@ -5,6 +5,7 @@
 //! it (Emacs `accept-process-output` style: input stays queued) or reacts to a
 //! `zako-task/done` event.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -12,9 +13,9 @@ use parking_lot::{Condvar, Mutex};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DefinitionTarget {
-    pub uri: String,
-    pub start: (u64, u64),
-    pub end: (u64, u64),
+    pub path: PathBuf,
+    pub start: usize,
+    pub end: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -11,7 +11,7 @@ use crate::runtime::Runtime;
 ///
 /// `make` receives this primitive's own `Arc<Runtime>` clone: Steel requires
 /// `'static` closures, so every registration needs independent ownership.
-pub(crate) fn prim<F, A, R>(
+pub fn prim<F, A, R>(
     engine: &mut Engine,
     rt: &Arc<Runtime>,
     name: &'static str,

@@ -8,10 +8,18 @@ use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
 
 use super::register::prim;
-use super::{s, vector};
+use super::{b, s, vector};
 use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
+    prim(engine, &rt, "%extension-status", |rt| {
+        move |name: String| -> SteelVal {
+            match rt.extension_status(&name) {
+                Some(status) => s(status),
+                None => b(false),
+            }
+        }
+    });
     prim(engine, &rt, "%now-ms", |rt| {
         move || -> usize { rt.started.elapsed().as_millis() as usize }
     });

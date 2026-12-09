@@ -54,7 +54,7 @@
 
 (define (lsp-show-diagnostics)
   (message (string-append "Diagnostics: "
-                          (number->string (%lsp-diagnostics-count (current-buffer))))))
+                          (number->string (%buffer-diagnostics-count (current-buffer))))))
 
 (register-command! 'lsp-start "Start the language server for this project." lsp-start)
 (register-command! 'lsp-stop "Stop the language server." lsp-stop)

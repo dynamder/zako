@@ -183,4 +183,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(())
         }
     });
+    prim(engine, &rt, "%buffer-diagnostics-count", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            let editor = rt.editor.lock();
+            let buffer = editor
+                .buffers
+                .get(buffer_from_u64(id as u64))
+                .ok_or_else(|| err("no such buffer"))?;
+            Ok(buffer.diagnostics.len())
+        }
+    });
 }

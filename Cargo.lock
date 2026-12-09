@@ -2324,6 +2324,7 @@ dependencies = [
  "vt100",
  "zako-core",
  "zako-lisp",
+ "zako-lsp-host",
  "zako-platform",
  "zako-protocol",
  "zako-render",
@@ -2359,12 +2360,10 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
- "serde_json",
  "steel-core",
  "unicode-width 0.2.3",
  "zako-core",
  "zako-lang",
- "zako-lsp",
  "zako-platform",
  "zako-protocol",
  "zako-render",
@@ -2376,6 +2375,20 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "serde_json",
+]
+
+[[package]]
+name = "zako-lsp-host"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "parking_lot",
+ "serde_json",
+ "steel-core",
+ "zako-core",
+ "zako-lisp",
+ "zako-lsp",
+ "zako-platform",
 ]
 
 [[package]]

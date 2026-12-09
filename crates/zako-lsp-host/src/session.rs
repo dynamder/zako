@@ -27,8 +27,6 @@ enum SyncMessage {
 
 pub struct Session {
     pub client: Client,
-    pub root: PathBuf,
-    pub server: String,
     sync_tx: Sender<SyncMessage>,
     /// Document versions already queued, so redisplay does not resend them.
     queued: Mutex<HashMap<String, u64>>,
@@ -89,8 +87,6 @@ impl Session {
 
         Ok(Session {
             client,
-            root: root.to_path_buf(),
-            server: command.to_string(),
             sync_tx,
             queued: Mutex::new(HashMap::new()),
         })

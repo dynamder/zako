@@ -8,8 +8,6 @@ description = "Steel facade, native primitives, owner-thread runtime"
 [dependencies]
 zako-core = { workspace = true }
 zako-lang = { workspace = true }
-zako-lsp = { workspace = true }
-serde_json = { workspace = true }
 zako-render = { workspace = true }
 zako-platform = { workspace = true }
 zako-protocol = { workspace = true }

@@ -29,6 +29,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
             init_file: Some(zako_platform::init_file()),
             load_init: true,
             cwd: None,
+            extensions: crate::extensions(),
         },
     )?;
     let OwnerSession {

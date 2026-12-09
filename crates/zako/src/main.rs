@@ -18,6 +18,10 @@ use zako_protocol::{
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub(crate) fn extensions() -> zako_lisp::Extensions {
+    Arc::from([Arc::new(zako_lsp_host::LspExtension::new()) as Arc<dyn zako_lisp::Extension>])
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -60,6 +64,7 @@ fn run_batch(core_dir: Option<PathBuf>, options: BatchOptions) -> Result<(), Str
         init: options.init,
         script: options.script,
         open_file: None,
+        extensions: extensions(),
     })?;
     print_outcome(&outcome, &options.output);
     Ok(())
@@ -99,6 +104,7 @@ fn start_session(
             init_file: Some(init.unwrap_or_else(zako_platform::init_file)),
             load_init: true,
             cwd: None,
+            extensions: extensions(),
         },
     )?;
 

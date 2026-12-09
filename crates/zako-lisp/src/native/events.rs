@@ -19,8 +19,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%next-event", |rt| {
         move || -> Result<SteelVal, SteelErr> {
             // Publish the state produced by the last update before yielding.
-            // LSP polling happens here, at the event boundary, never in a view.
-            rt.poll_lsp();
+            // Extension polling happens here, at the event boundary, never in
+            // a view.
+            rt.poll_extensions();
             rt.commit();
             // Async events are dispatched before the next input event, so
             // background work that already arrived is observed first.

@@ -32,11 +32,11 @@
       (begin
         (%sleep-ms 50)
         (%redisplay)
-        (if (> (%lsp-diagnostics-count (current-buffer)) 0)
+        (if (> (%buffer-diagnostics-count (current-buffer)) 0)
             #f
             (loop (+ round 1))))))
 
-(displayln (list 'status (%lsp-status) 'diagnostics (%lsp-diagnostics-count (current-buffer))))
+(displayln (list 'status (%lsp-status) 'diagnostics (%buffer-diagnostics-count (current-buffer))))
 
 ;; `(display x)`: point on the `x` reference.
 (goto-char 22)

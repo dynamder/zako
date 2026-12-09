@@ -14,7 +14,6 @@
 (require "modes.scm")
 (require "minibuffer.scm")
 (require "commands.scm")
-(require "lsp.scm")
 (require "tasks.scm")
 (require "state.scm")
 (require "scm.scm")

@@ -1,7 +1,6 @@
-//! Language-server primitives.
-//!
-//! Scheme owns the commands; these natives own the session, document sync and
-//! the JSON conversion. Nothing here blocks for longer than one request.
+//! Language-server primitives. Scheme owns the commands; these natives own the
+//! session, document sync and the JSON conversion. Nothing here blocks for
+//! longer than one request.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,15 +8,16 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
+use zako_core::BufferId;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
+use zako_lisp::Runtime;
+use zako_lisp::native::{core_err, err, n, prim, vector};
+use zako_lisp::task::{DefinitionTarget, TaskResult};
 
-use super::register::prim;
-use super::{core_err, err, n, vector};
-use crate::lsp::{Session, char_at, path_to_uri, position_of, uri_to_path};
-use crate::runtime::Runtime;
-use crate::task::{DefinitionTarget, TaskResult};
+use crate::extension::LspState;
+use crate::session::{Session, char_at, path_to_uri, position_of, uri_to_path};
 
-fn id_of(value: usize) -> zako_core::BufferId {
+fn id_of(value: usize) -> BufferId {
     buffer_from_u64(value as u64)
 }
 
@@ -49,16 +49,13 @@ fn project_root(file: &Path) -> Option<PathBuf> {
     }
 }
 
-pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
-    prim(engine, &rt, "%lsp-poll", |rt| {
-        move || {
-            rt.poll_lsp();
-        }
-    });
-    prim(engine, &rt, "%lsp-start", |rt| {
+pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspState>) {
+    let start_state = state.clone();
+    prim(engine, &rt, "%lsp-start", move |rt| {
+        let state = start_state.clone();
         move || -> Result<String, SteelErr> {
-            if rt.lsp_session().is_some() {
-                return Ok(rt.lsp_status());
+            if state.session().is_some() {
+                return Ok(state.status_text());
             }
 
             let (root, globals) = {
@@ -86,19 +83,21 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
 
             match Session::start(&root, &globals, &command, &args) {
                 Ok(session) => {
-                    rt.set_lsp(Some(Arc::new(session)), "running");
-                    Ok(rt.lsp_status())
+                    state.set(Some(Arc::new(session)), "running");
+                    Ok(state.status_text())
                 }
                 Err(error) => {
-                    rt.set_lsp(None, format!("error: {error}"));
+                    state.set(None, format!("error: {error}"));
                     Err(err(error))
                 }
             }
         }
     });
-    prim(engine, &rt, "%lsp-stop", |rt| {
+    let stop_state = state.clone();
+    prim(engine, &rt, "%lsp-stop", move |rt| {
+        let state = stop_state.clone();
         move || -> String {
-            rt.set_lsp(None, "off");
+            state.set(None, "off");
             let mut editor = rt.editor.lock();
             for (_, buffer) in editor.buffers.iter_mut() {
                 buffer.diagnostics.clear();
@@ -106,30 +105,26 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             "off".to_string()
         }
     });
-    prim(engine, &rt, "%lsp-status", |rt| {
-        move || -> String { rt.lsp_status() }
+    let status_state = state.clone();
+    prim(engine, &rt, "%lsp-status", move |_rt| {
+        let state = status_state.clone();
+        move || -> String { state.status_text() }
     });
-    prim(engine, &rt, "%lsp-diagnostics-count", |rt| {
-        move |buffer: usize| -> Result<usize, SteelErr> {
-            let editor = rt.editor.lock();
-            let buffer = editor
-                .buffers
-                .get(id_of(buffer))
-                .ok_or_else(|| err("no such buffer"))?;
-            Ok(buffer.diagnostics.len())
-        }
-    });
-    prim(engine, &rt, "%lsp-hover", |rt| {
+    let hover_state = state.clone();
+    prim(engine, &rt, "%lsp-hover", move |rt| {
+        let state = hover_state.clone();
         move |buffer: usize, position: usize| -> Result<String, SteelErr> {
-            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let session = state.session().ok_or_else(|| err("no language server"))?;
             let params = document_params(&rt, buffer, position)?;
             let result = session.request("textDocument/hover", params).map_err(err)?;
             Ok(hover_text(&result).unwrap_or_default())
         }
     });
-    prim(engine, &rt, "%lsp-definition", |rt| {
+    let definition_state = state.clone();
+    prim(engine, &rt, "%lsp-definition", move |rt| {
+        let state = definition_state.clone();
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let session = state.session().ok_or_else(|| err("no language server"))?;
             let params = document_params(&rt, buffer, position)?;
             let result = session
                 .request("textDocument/definition", params)
@@ -158,9 +153,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             ]))
         }
     });
-    prim(engine, &rt, "%task-spawn-lsp", |rt| {
+    let task_state = state.clone();
+    prim(engine, &rt, "%task-spawn-lsp", move |rt| {
+        let state = task_state.clone();
         move |kind: String, buffer: usize, position: usize| -> Result<usize, SteelErr> {
-            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let session = state.session().ok_or_else(|| err("no language server"))?;
             let method = match kind.as_str() {
                 "hover" => "textDocument/hover",
                 "definition" => "textDocument/definition",
@@ -177,10 +174,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                             TaskResult::Text(hover_text(&value).unwrap_or_default())
                         }
                         Ok(value) => TaskResult::Definition(
-                            first_location(&value).map(|(uri, start, end)| DefinitionTarget {
-                                uri,
-                                start,
-                                end,
+                            first_location(&value).and_then(|(uri, start, end)| {
+                                resolve_target(&runtime, &uri, start, end)
                             }),
                         ),
                         Err(error) => TaskResult::Error(error),
@@ -194,6 +189,38 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(id as usize)
         }
     });
+}
+
+/// Turn an LSP location into a buffer path and char offsets. Open buffers win
+/// over the file on disk so unsaved edits are not mispositioned.
+fn resolve_target(rt: &Runtime, uri: &str, start: Position, end: Position) -> Option<DefinitionTarget> {
+    let path = uri_to_path(uri)?;
+    let (start, end) = match positions_in_editor(rt, &path, start, end) {
+        Some(positions) => positions,
+        None => {
+            let text = zako_core::encoding::read_file(&path).ok()?.text;
+            let buffer = zako_core::Buffer::from_text("definition-target", &text);
+            (
+                char_at(&buffer, start.0, start.1),
+                char_at(&buffer, end.0, end.1),
+            )
+        }
+    };
+    Some(DefinitionTarget { path, start, end })
+}
+
+fn positions_in_editor(
+    rt: &Runtime,
+    path: &Path,
+    start: Position,
+    end: Position,
+) -> Option<(usize, usize)> {
+    let editor = rt.editor.lock();
+    let buffer = editor
+        .buffers
+        .values()
+        .find(|buffer| buffer.file.as_deref() == Some(path))?;
+    Some((char_at(buffer, start.0, start.1), char_at(buffer, end.0, end.1)))
 }
 
 fn hover_text(result: &Value) -> Option<String> {

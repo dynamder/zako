@@ -5,6 +5,7 @@ members = [
     "crates/zako-core",
     "crates/zako-lang",
     "crates/zako-lsp",
+    "crates/zako-lsp-host",
     "crates/zako-lisp",
     "crates/zako-platform",
     "crates/zako-protocol",
@@ -23,6 +24,7 @@ rust-version = "1.85"
 zako-core = { path = "crates/zako-core" }
 zako-lang = { path = "crates/zako-lang" }
 zako-lsp = { path = "crates/zako-lsp" }
+zako-lsp-host = { path = "crates/zako-lsp-host" }
 zako-lisp = { path = "crates/zako-lisp" }
 zako-platform = { path = "crates/zako-platform" }
 zako-protocol = { path = "crates/zako-protocol" }
