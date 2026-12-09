@@ -14,4 +14,5 @@ zako-protocol = { workspace = true }
 steel-core = { workspace = true }
 parking_lot = { workspace = true }
 crossbeam-channel = { workspace = true }
+regex = { workspace = true }
 unicode-width = { workspace = true }

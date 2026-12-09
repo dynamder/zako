@@ -57,6 +57,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(())
         }
     });
+    prim(engine, &rt, "%overlay-remove", |rt| {
+        move |buffer: usize, id: usize| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
+            Ok(buffer.overlays.remove(id as u32))
+        }
+    });
     prim(engine, &rt, "%current-buffer", |rt| {
         move || -> usize { key_to_u64(rt.current_buffer_id()) as usize }
     });

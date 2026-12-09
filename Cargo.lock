@@ -2360,6 +2360,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
+ "regex",
  "steel-core",
  "unicode-width 0.2.3",
  "zako-core",

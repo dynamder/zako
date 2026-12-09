@@ -7,6 +7,7 @@ pub mod lang;
 pub mod native;
 pub mod owner;
 pub mod runtime;
+pub mod search;
 pub mod task;
 
 pub use extension::{Extension, Extensions};
