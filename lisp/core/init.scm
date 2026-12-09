@@ -81,6 +81,8 @@
   ;; Search
   (define-key global-map (kbd "C-s") 'isearch-forward)
   (define-key global-map (kbd "C-r") 'isearch-backward)
+  (define-key global-map (kbd "C-M-s") 'isearch-forward-regexp)
+  (define-key global-map (kbd "C-M-r") 'isearch-backward-regexp)
 
   ;; Misc
   (define-key global-map (kbd "M-x") 'execute-extended-command)

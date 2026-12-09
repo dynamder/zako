@@ -34,7 +34,7 @@
 (insert "abc abc")
 (goto-char 0)
 
-(let* ((s0 (isearch-initial-state 'forward 0))
+(let* ((s0 (isearch-initial-state 'literal 'forward 0))
        (s1 (isearch-transition s0 "a"))
        (s2 (isearch-transition s1 "b"))
        (s3 (isearch-transition s2 "c"))
@@ -62,3 +62,56 @@
   (check "enter accepts" 'accepted (isearch-state-status accepted))
   (check "c-g cancels" 'cancelled (isearch-state-status cancelled))
   (check "esc cancels" 'cancelled (isearch-state-status escaped)))
+
+;; --- regexp helpers and state ----------------------------------------------
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha 123 beta 456")
+(goto-char 0)
+
+(check "regexp forward" (vector 6 9) (search-forward-regexp "[0-9]+"))
+(check-point "regexp forward point" 1 10)
+(check "regexp backward" (vector 6 9) (search-backward-regexp "[0-9]+"))
+(check-point "regexp backward point" 1 7)
+(check "invalid regexp surfaces"
+       'caught
+       (with-handler
+         (lambda (error) 'caught)
+         (search-forward-regexp "(")))
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "123 abc")
+(goto-char 0)
+
+(let* ((s0 (isearch-initial-state 'regexp 'forward 0))
+       (s1 (isearch-transition s0 "["))
+       (s2 (isearch-transition s1 "0"))
+       (s3 (isearch-transition s2 "-"))
+       (s4 (isearch-transition s3 "9"))
+       (s5 (isearch-transition s4 "]"))
+       (s6 (isearch-transition s5 "+")))
+  (check "regexp mode is preserved" 'regexp (isearch-state-mode s1))
+  (check "invalid regexp is reported" #t (if (isearch-state-error s1) #t #f))
+  (check "invalid regexp fails the search" #t (isearch-state-failing s1))
+  (check "regexp recovers" #f (isearch-state-error s6))
+  (check "regexp match" (vector 0 3) (isearch-state-match s6)))
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "ab\ncd")
+(goto-char 0)
+
+(let* ((s0 (isearch-initial-state 'regexp 'forward 0))
+       (s1 (isearch-transition s0 "("))
+       (s2 (isearch-transition s1 "?"))
+       (s3 (isearch-transition s2 "m"))
+       (s4 (isearch-transition s3 ")"))
+       (s5 (isearch-transition s4 "^"))
+       (s6 (isearch-transition s5 "C-s")))
+  (check "zero-width match" (vector 0 0) (isearch-state-match s5))
+  (check "zero-width repeat advances" (vector 3 3) (isearch-state-match s6)))
+
+(check "C-M-s binding" 'isearch-forward-regexp (lookup-key-exact "C-M-s"))
+(check "C-M-r binding" 'isearch-backward-regexp (lookup-key-exact "C-M-r"))

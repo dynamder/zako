@@ -283,6 +283,58 @@ fn tui_isearch_reports_failure_and_wrap() {
 }
 
 #[test]
+fn tui_isearch_regexp_recovers_from_an_invalid_pattern() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-regexp.txt");
+    fs::write(&fixture, "alpha 123 gamma 456\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-regexp.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("alpha 123 gamma 456");
+
+    tui.send(b"\x1bxisearch-forward-regexp\r");
+    tui.wait_for("Regexp I-search:");
+    tui.send(b"[0-9]+");
+    tui.wait_for("Regexp I-search: [0-9]+");
+    tui.wait_for_cursor(0, 6);
+
+    tui.send(b"(");
+    tui.wait_for("Invalid regexp:");
+    tui.wait_for_cursor(0, 6);
+
+    tui.send(b"\x7f");
+    tui.wait_for("Regexp I-search: [0-9]+");
+    tui.wait_for_cursor(0, 6);
+
+    tui.send(b"\x13");
+    tui.wait_for_cursor(0, 16);
+    tui.send(b"\r");
+    tui.wait_for_absent("Regexp I-search:");
+    assert_eq!(tui.cursor(), (0, 16));
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_isearch_regexp_binding_starts_regexp_mode() {
+    let daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    tui.send(b"\x1b\x13");
+    tui.wait_for("Regexp I-search:");
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+
+    tui.quit();
+}
+
+#[test]
 fn tui_quit_restores_the_terminal() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);
