@@ -139,6 +139,7 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
             core_dir,
             init_file: Some(zako_platform::init_file()),
             load_init: true,
+            cwd: None,
         },
     );
 

@@ -4,6 +4,7 @@
 //! data: text, ids, paths, ranges. Scheme values never cross this boundary.
 
 pub mod buffer;
+pub mod chrome;
 pub mod diagnostics;
 pub mod editor;
 pub mod encoding;
@@ -26,6 +27,7 @@ pub mod window;
 mod test_support;
 
 pub use buffer::Buffer;
+pub use chrome::Chrome;
 pub use diagnostics::Diagnostic;
 pub use editor::Editor;
 pub use error::{CoreError, Result};

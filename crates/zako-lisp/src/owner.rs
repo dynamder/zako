@@ -20,6 +20,8 @@ pub struct OwnerOptions {
     pub core_dir: Option<PathBuf>,
     pub init_file: Option<PathBuf>,
     pub load_init: bool,
+    /// Session working directory; defaults to the process cwd.
+    pub cwd: Option<PathBuf>,
 }
 
 /// Where a headless run takes its input from.
@@ -103,7 +105,17 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
         quit,
         ready,
     } = channels;
-    let runtime = Runtime::new(editor, input, render.clone(), waiting, quit);
+    let runtime = Runtime::new(
+        editor,
+        input,
+        render.clone(),
+        waiting,
+        quit,
+        options
+            .cwd
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
+    );
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
@@ -192,7 +204,14 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
     let _keep_input_alive = input_tx;
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let runtime = Runtime::new(editor.clone(), rx, render.clone(), waiting, quit.clone());
+    let runtime = Runtime::new(
+        editor.clone(),
+        rx,
+        render.clone(),
+        waiting,
+        quit.clone(),
+        std::env::current_dir().unwrap_or_default(),
+    );
     let mut engine = engine::create_engine(&runtime);
     let controller = engine.get_thread_state_controller();
 
@@ -280,6 +299,7 @@ pub fn eval_once(source: &str) -> Result<String, String> {
         render,
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
+        std::env::current_dir().unwrap_or_default(),
     );
     let mut engine = engine::create_engine(&runtime);
     engine::load_core(&mut engine, None)?;

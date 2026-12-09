@@ -91,6 +91,7 @@ mod tests {
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
+            std::env::current_dir().unwrap_or_default(),
         );
         (runtime, tx)
     }
@@ -198,6 +199,46 @@ mod tests {
             .pop()
             .expect("one value");
         assert!(matches!(second, steel::SteelVal::StringV(ref text) if text.as_str() == "C-f"));
+    }
+
+    #[test]
+    fn view_is_pure_and_does_not_move_the_model() {
+        let (runtime, _tx) = test_runtime();
+        {
+            let mut editor = runtime.editor.lock();
+            editor
+                .current_buffer_mut()
+                .insert(0, "hello\nworld\n")
+                .expect("insert");
+            editor.current_buffer_mut().point = 8;
+            let selected = editor.selected_window_id();
+            editor.ensure_point_visible(selected);
+        }
+        runtime.finalize();
+
+        let before = {
+            let editor = runtime.editor.lock();
+            (
+                editor.size,
+                editor.current_buffer().point,
+                editor.windows[editor.selected_window_id()].start,
+            )
+        };
+        let version = runtime.committed_version();
+        let first = runtime.view();
+        let second = runtime.view();
+
+        assert_eq!(first, second);
+        assert_eq!(runtime.committed_version(), version);
+        let after = {
+            let editor = runtime.editor.lock();
+            (
+                editor.size,
+                editor.current_buffer().point,
+                editor.windows[editor.selected_window_id()].start,
+            )
+        };
+        assert_eq!(before, after);
     }
 
     #[test]

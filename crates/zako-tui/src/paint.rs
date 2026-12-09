@@ -198,7 +198,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use zako_core::Buffer;
     use zako_core::Editor;
-    use zako_render::Chrome;
 
     fn frame_display(text: &str, size: (u16, u16)) -> FrameDisplay {
         let mut editor = Editor::new(size);
@@ -206,7 +205,7 @@ mod tests {
         let id = editor.buffers.insert(buffer);
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
-        zako_render::build_frame(&editor, &Chrome::default())
+        zako_render::build_frame(&editor)
     }
 
     #[test]

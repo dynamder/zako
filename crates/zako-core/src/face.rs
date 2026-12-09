@@ -96,7 +96,7 @@ const BUILTIN_NAMES: [&str; FaceId::BUILTIN_COUNT as usize] = [
 ];
 
 /// Name → id registry plus the resolved faces themselves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FaceTable {
     faces: Vec<Face>,
     names: HashMap<String, u16>,

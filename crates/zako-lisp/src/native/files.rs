@@ -12,32 +12,28 @@ use super::register::prim;
 use super::{core_err, io_err, s, vector};
 use crate::runtime::Runtime;
 
-fn absolute(path: &str) -> PathBuf {
+fn absolute(path: &str, cwd: &Path) -> PathBuf {
     let path = PathBuf::from(path);
     if path.is_absolute() {
         path
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(&path))
-            .unwrap_or(path)
+        cwd.join(path)
     }
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%find-file", |rt| {
         move |path: String| -> Result<usize, SteelErr> {
-            let path = absolute(&path);
+            let path = absolute(&path, &rt.cwd);
             let id = rt.editor.lock().open_file(&path).map_err(core_err)?;
             Ok(key_to_u64(id) as usize)
         }
     });
-    engine.register_fn("%expand-file-name", move |path: String| -> String {
-        absolute(&path).to_string_lossy().into_owned()
+    prim(engine, &rt, "%expand-file-name", |rt| {
+        move |path: String| -> String { absolute(&path, &rt.cwd).to_string_lossy().into_owned() }
     });
-    engine.register_fn("%getcwd", || -> String {
-        std::env::current_dir()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default()
+    prim(engine, &rt, "%getcwd", |rt| {
+        move || -> String { rt.cwd.to_string_lossy().into_owned() }
     });
     engine.register_fn("%file-exists?", |path: String| -> bool {
         Path::new(&path).exists()
@@ -52,13 +48,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(true)
         },
     );
-    engine.register_fn(
-        "%read-directory",
+    prim(engine, &rt, "%read-directory", |rt| {
         move |path: String| -> Result<SteelVal, SteelErr> {
             let dir = if path.is_empty() {
-                std::env::current_dir().map_err(io_err)?
+                rt.cwd.clone()
             } else {
-                PathBuf::from(path)
+                absolute(&path, &rt.cwd)
             };
             let mut names: Vec<String> = Vec::new();
             let entries = std::fs::read_dir(&dir).map_err(io_err)?;
@@ -72,8 +67,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             }
             names.sort();
             Ok(vector(names.into_iter().map(s).collect()))
-        },
-    );
+        }
+    });
     engine.register_fn("%basename", |path: String| -> String {
         Path::new(&path)
             .file_name()

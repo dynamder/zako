@@ -60,7 +60,7 @@ impl RenderSlot {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
@@ -85,7 +85,7 @@ impl FrameDisplay {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WindowDisplay {
     pub rect: Rect,
     pub buffer: u64,
@@ -98,7 +98,7 @@ pub struct WindowDisplay {
 /// One visible line, already tab-expanded and clipped to the window width.
 /// `faces` index `text` by bytes and display cells; any cell without a run
 /// keeps the base face.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LineDisplay {
     pub row: u16,
     pub text: String,

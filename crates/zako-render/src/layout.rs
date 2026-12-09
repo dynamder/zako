@@ -7,23 +7,12 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use zako_core::highlight::HighlightRun;
 use zako_core::overlay::Overlay;
-use zako_core::{Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
+use zako_core::{Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
 use zako_core::face::FaceId;
 
-/// State that lives in Scheme (minibuffer, echo area) and is passed in at
-/// redisplay time. Rust does not store Scheme values.
-#[derive(Clone, Debug, Default)]
-pub struct Chrome {
-    /// (prompt, current input)
-    pub minibuffer: Option<(String, String)>,
-    pub echo: Option<String>,
-    pub echo_error: bool,
-    pub title: Option<String>,
-}
-
-pub fn build_frame(editor: &Editor, chrome: &Chrome) -> FrameDisplay {
+pub fn build_frame(editor: &Editor) -> FrameDisplay {
     let size = editor.size;
     let faces = Arc::new(editor.faces.clone());
     let mut windows = Vec::new();
@@ -60,7 +49,7 @@ pub fn build_frame(editor: &Editor, chrome: &Chrome) -> FrameDisplay {
         });
     }
 
-    let (minibuffer, echo, cursor) = chrome_lines(editor, chrome, size);
+    let (minibuffer, echo, cursor) = chrome_lines(editor, size);
 
     FrameDisplay {
         size,
@@ -68,7 +57,11 @@ pub fn build_frame(editor: &Editor, chrome: &Chrome) -> FrameDisplay {
         minibuffer,
         echo,
         faces,
-        title: chrome.title.clone().unwrap_or_else(|| "zako".to_string()),
+        title: editor
+            .chrome
+            .title
+            .clone()
+            .unwrap_or_else(|| "zako".to_string()),
         cursor,
     }
 }
@@ -308,9 +301,9 @@ fn clip_text(text: &str, width: usize) -> String {
 
 fn chrome_lines(
     editor: &Editor,
-    chrome: &Chrome,
     size: (u16, u16),
 ) -> (Option<TextLine>, Option<TextLine>, Option<(u16, u16)>) {
+    let chrome: &Chrome = &editor.chrome;
     let width = size.0 as usize;
     let bottom = size.1.saturating_sub(1);
     let mut cursor = None;
@@ -403,7 +396,7 @@ mod tests {
     #[test]
     fn builds_one_window_and_lines() {
         let editor = editor_with("one\ntwo\nthree\n", (40, 10));
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         assert_eq!(frame.windows.len(), 1);
         let window = &frame.windows[0];
         assert_eq!(window.rect.h, 9);
@@ -416,7 +409,7 @@ mod tests {
     #[test]
     fn expands_tabs_and_keeps_wide_text_intact() {
         let editor = editor_with("a\tb\n你好世界\n", (12, 6));
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         let lines = &frame.windows[0].lines;
         assert_eq!(lines[0].text, "a       b");
         assert!(UnicodeWidthStr::width(lines[1].text.as_str()) <= 12);
@@ -432,7 +425,7 @@ mod tests {
         let id = editor.current_buffer_id();
         editor.buffers[id].overlays.add(2, 4, accent.0);
 
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         let line = &frame.windows[0].lines[0];
         assert_eq!(line.text, "a       bc");
         assert_eq!(
@@ -454,7 +447,7 @@ mod tests {
         let id = editor.current_buffer_id();
         editor.buffers[id].overlays.add(1, 2, accent.0);
 
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         let line = &frame.windows[0].lines[0];
         assert_eq!(line.text, "你好");
         assert_eq!(
@@ -473,27 +466,27 @@ mod tests {
         let id = editor.current_buffer_id();
         editor.buffers[id].point = 2;
         editor.ensure_point_visible(editor.selected_window_id());
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         assert_eq!(frame.cursor, Some((2, 0)));
     }
 
     #[test]
     fn minibuffer_cursor_and_echo() {
-        let editor = editor_with("", (20, 6));
-        let chrome = Chrome {
+        let mut editor = editor_with("", (20, 6));
+        editor.chrome = Chrome {
             minibuffer: Some(("M-x ".to_string(), "save".to_string())),
             ..Chrome::default()
         };
-        let frame = build_frame(&editor, &chrome);
+        let frame = build_frame(&editor);
         assert_eq!(frame.cursor, Some((8, 5)));
         assert_eq!(frame.echo, None);
         assert_eq!(frame.minibuffer.as_ref().unwrap().text, "M-x save");
 
-        let chrome = Chrome {
+        editor.chrome = Chrome {
             echo: Some("Wrote file".to_string()),
             ..Chrome::default()
         };
-        let frame = build_frame(&editor, &chrome);
+        let frame = build_frame(&editor);
         assert_eq!(frame.echo.as_ref().unwrap().text, "Wrote file");
     }
 
@@ -503,10 +496,22 @@ mod tests {
         let id = editor.current_buffer_id();
         editor.buffers[id].point = 16;
         editor.ensure_point_visible(editor.selected_window_id());
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         let window = &frame.windows[0];
         assert!(window.lines[0].text.starts_with("def") || window.lines[0].text.len() <= 6);
         assert!(frame.cursor.is_some());
+    }
+
+    #[test]
+    fn frame_is_a_pure_function_of_model_and_size() {
+        let mut editor = editor_with("one\ntwo\n", (40, 8));
+        let first = build_frame(&editor);
+        assert_eq!(build_frame(&editor), first);
+
+        editor.resize(80, 16);
+        let _ = build_frame(&editor);
+        editor.resize(40, 8);
+        assert_eq!(build_frame(&editor), first);
     }
 }
 
@@ -521,7 +526,7 @@ mod split_tests {
         let first = editor.selected_window_id();
         let second = editor.split_window(first, false).unwrap();
         editor.ensure_point_visible(second);
-        let frame = build_frame(&editor, &Chrome::default());
+        let frame = build_frame(&editor);
         assert_eq!(frame.windows.len(), 2);
         assert!(frame.windows.iter().any(|window| window.selected));
         assert_eq!(frame.windows[0].rect.y, 0);

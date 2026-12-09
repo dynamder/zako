@@ -2,17 +2,12 @@
 
 use zako_core::Editor;
 use zako_core::ids::buffer_from_u64;
-use zako_render::{Chrome, FrameDisplay};
+use zako_render::FrameDisplay;
 
 use super::CheckKind;
 use super::frame::{face_at, screen_rows};
 
-pub fn evaluate(
-    check: &CheckKind,
-    editor: &Editor,
-    chrome: &Chrome,
-    frame: &FrameDisplay,
-) -> Result<(), String> {
+pub fn evaluate(check: &CheckKind, editor: &Editor, frame: &FrameDisplay) -> Result<(), String> {
     match check {
         CheckKind::Buffer(expected) => {
             let actual = editor.current_buffer().text();
@@ -63,11 +58,11 @@ pub fn evaluate(
             same("mode-line", expected, &actual)
         }
         CheckKind::Echo(expected) => {
-            let actual = chrome.echo.clone().unwrap_or_default();
+            let actual = editor.chrome.echo.clone().unwrap_or_default();
             same("echo", expected, &actual)
         }
         CheckKind::EchoPrefix(expected) => {
-            let actual = chrome.echo.clone().unwrap_or_default();
+            let actual = editor.chrome.echo.clone().unwrap_or_default();
             if actual.starts_with(expected) {
                 Ok(())
             } else {
@@ -75,7 +70,8 @@ pub fn evaluate(
             }
         }
         CheckKind::Minibuffer(expected) => {
-            let actual = chrome
+            let actual = editor
+                .chrome
                 .minibuffer
                 .as_ref()
                 .map(|(prompt, input)| format!("{prompt}{input}"))

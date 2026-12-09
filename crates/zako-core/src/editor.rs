@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use slotmap::SlotMap;
 
 use crate::buffer::Buffer;
+use crate::chrome::Chrome;
 use crate::error::{CoreError, Result};
 use crate::face::FaceTable;
 use crate::frame::Frame;
@@ -24,6 +25,8 @@ pub struct Editor {
     /// Named faces; ids are what overlays and the renderer carry.
     pub faces: FaceTable,
     pub size: (u16, u16),
+    /// Minibuffer/echo projection written by Scheme, read by the renderer.
+    pub chrome: Chrome,
 }
 
 impl Editor {
@@ -46,6 +49,7 @@ impl Editor {
             options: DisplayOptions::new(),
             faces: FaceTable::default(),
             size,
+            chrome: Chrome::default(),
         };
         editor.relayout();
         editor

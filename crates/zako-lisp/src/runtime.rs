@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -13,7 +13,7 @@ use zako_core::{Editor, InputEvent};
 use crate::lang::LangState;
 use crate::lsp::Session;
 use crate::session::{self, Check, CheckKind, Session as ScriptSession, Step as ScriptStepKind};
-use zako_render::{Chrome, FrameDisplay, RenderSlot, build_frame};
+use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
     pub editor: Arc<Mutex<Editor>>,
@@ -27,7 +27,12 @@ pub struct Runtime {
     /// True while the owner is blocked in `%next-event`.
     pub waiting: Arc<AtomicBool>,
     pub quit: Arc<AtomicBool>,
-    chrome: Mutex<ChromeState>,
+    /// Monotonic version of the last committed snapshot. Bumped on publish,
+    /// never by a pure view.
+    committed_version: AtomicU64,
+    /// Session working directory. Natives resolve relative paths against this
+    /// instead of the process cwd, so sessions can be isolated later.
+    pub cwd: PathBuf,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
     /// The language server, once started.
@@ -59,13 +64,6 @@ pub enum ScriptStep {
     Done,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ChromeState {
-    pub minibuffer: Option<(String, String)>,
-    pub echo: Option<String>,
-    pub echo_error: bool,
-}
-
 impl Runtime {
     pub fn new(
         editor: Arc<Mutex<Editor>>,
@@ -73,6 +71,7 @@ impl Runtime {
         render: Arc<RenderSlot>,
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
+        cwd: PathBuf,
     ) -> Arc<Self> {
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
         Arc::new(Self {
@@ -83,7 +82,8 @@ impl Runtime {
             render,
             waiting,
             quit,
-            chrome: Mutex::new(ChromeState::default()),
+            committed_version: AtomicU64::new(0),
+            cwd,
             lang: Mutex::new(LangState::default()),
             lsp: Mutex::new(None),
             lsp_status: Mutex::new("off".to_string()),
@@ -175,16 +175,17 @@ impl Runtime {
         match &check.kind {
             CheckKind::Snapshot { name } => self.evaluate_snapshot(name),
             kind => {
-                let frame = self.build_display();
-                let chrome = self.chrome();
+                self.finalize();
+                let frame = self.view();
                 let editor = self.editor.lock();
-                session::evaluate(kind, &editor, &chrome, &frame)
+                session::evaluate(kind, &editor, &frame)
             }
         }
     }
 
     fn evaluate_snapshot(&self, name: &str) -> Result<(), String> {
-        let frame = self.build_display();
+        self.finalize();
+        let frame = self.view();
         let (path, bless) = {
             let session = self.session.lock();
             let session = session
@@ -226,7 +227,8 @@ impl Runtime {
     fn record_check_failure(&self, check: &Check, message: &str) {
         let source = self.session_source();
         let message = format!("{source}:{}: {message}", check.line);
-        let frame = self.build_display();
+        self.finalize();
+        let frame = self.view();
         let editor = self.editor.lock();
         let actual = session::snapshot(&frame, &editor);
         let text = session::frame_text(&frame);
@@ -259,23 +261,17 @@ impl Runtime {
     }
 
     pub fn set_minibuffer(&self, state: Option<(String, String)>) {
-        self.chrome.lock().minibuffer = state;
+        self.editor.lock().chrome.minibuffer = state;
     }
 
     pub fn set_echo(&self, message: Option<String>, error: bool) {
-        let mut chrome = self.chrome.lock();
-        chrome.echo = message.filter(|text| !text.is_empty());
-        chrome.echo_error = error;
+        let mut editor = self.editor.lock();
+        editor.chrome.echo = message.filter(|text| !text.is_empty());
+        editor.chrome.echo_error = error;
     }
 
-    pub fn chrome(&self) -> Chrome {
-        let chrome = self.chrome.lock().clone();
-        Chrome {
-            minibuffer: chrome.minibuffer,
-            echo: chrome.echo,
-            echo_error: chrome.echo_error,
-            title: None,
-        }
+    pub fn committed_version(&self) -> u64 {
+        self.committed_version.load(Ordering::SeqCst)
     }
 
     pub fn request_quit(&self) {
@@ -358,20 +354,39 @@ impl Runtime {
         }
     }
 
-    pub fn build_display(&self) -> FrameDisplay {
-        let chrome = self.chrome();
+    /// Normalize the model before a frame is built. This is the only phase
+    /// allowed to mutate the editor after update returned.
+    pub fn finalize(&self) {
         let mut editor = self.editor.lock();
-        self.pump_lsp(&mut editor);
-        self.sync_lsp(&editor);
-        self.lang.lock().refresh(&mut editor);
+        self.finalize_locked(&mut editor);
+    }
+
+    fn finalize_locked(&self, editor: &mut Editor) {
+        self.pump_lsp(editor);
+        self.sync_lsp(editor);
+        self.lang.lock().refresh(editor);
         let selected = editor.selected_window_id();
         editor.ensure_point_visible(selected);
-        build_frame(&editor, &chrome)
+    }
+
+    /// Pure view: builds a frame from the committed model, never mutates it.
+    pub fn view(&self) -> FrameDisplay {
+        let editor = self.editor.lock();
+        build_frame(&editor)
+    }
+
+    /// Finalize, publish and bump the committed version.
+    pub fn commit(&self) {
+        let mut editor = self.editor.lock();
+        self.finalize_locked(&mut editor);
+        let frame = build_frame(&editor);
+        drop(editor);
+        self.committed_version.fetch_add(1, Ordering::SeqCst);
+        self.render.publish(Arc::new(frame));
     }
 
     pub fn redisplay(&self) {
-        let frame = self.build_display();
-        self.render.publish(Arc::new(frame));
+        self.commit();
     }
 }
 
@@ -385,5 +400,5 @@ fn artifact_dir(source: &str) -> PathBuf {
 
 /// Draw an empty frame once the owner is ready.
 pub fn empty_frame(editor: &Editor) -> FrameDisplay {
-    zako_render::build_frame(editor, &Chrome::default())
+    build_frame(editor)
 }

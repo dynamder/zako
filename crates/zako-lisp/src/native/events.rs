@@ -17,6 +17,9 @@ use crate::runtime::{Runtime, ScriptStep};
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%next-event", |rt| {
         move || -> Result<SteelVal, SteelErr> {
+            // Publish the state produced by the last update before yielding.
+            // This is the render beat: every blocking point gets a fresh frame.
+            rt.commit();
             // Async events are dispatched before the next scripted step, so a
             // check always observes background work that has already arrived.
             loop {

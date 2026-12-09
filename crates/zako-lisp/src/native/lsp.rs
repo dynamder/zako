@@ -50,7 +50,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     .and_then(|path| {
                         project_root(path).or_else(|| path.parent().map(Path::to_path_buf))
                     })
-                    .or_else(|| std::env::current_dir().ok())
+                    .or_else(|| Some(rt.cwd.clone()))
                     .ok_or_else(|| err("cannot determine workspace root"))?;
                 (root, rt.globals())
             };
