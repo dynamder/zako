@@ -135,4 +135,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(())
         }
     });
+    prim(engine, &rt, "%set-diagnostic-face!", |rt| {
+        move |severity: usize, face: usize| -> Result<(), SteelErr> {
+            if !(1..=3).contains(&severity) {
+                return Err(err(format!("unknown severity: {severity}")));
+            }
+            rt.editor.lock().options.diagnostic_faces[severity] =
+                Some(zako_core::FaceId(face as u16));
+            Ok(())
+        }
+    });
 }

@@ -27,9 +27,8 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
         let selected = editor.selected_window_id() == window_id;
         let lines = build_lines(editor, window, selected);
         let modeline = if window.modeline {
-            let text = editor.modeline_text(window_id);
             Some(TextLine::new(
-                clip_text(&text, window.rect.w as usize),
+                clip_text(&window.modeline_text, window.rect.w as usize),
                 if selected {
                     FaceId::MODE_LINE
                 } else {
@@ -91,12 +90,12 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                 .iter()
                 .filter(|diagnostic| diagnostic.start < end && diagnostic.end > start)
                 .filter_map(|diagnostic| {
-                    let name = match diagnostic.severity {
-                        1 => "error",
-                        2 => "warning",
-                        _ => "info",
-                    };
-                    let face = editor.faces.id(name)?;
+                    let face = editor
+                        .options
+                        .diagnostic_faces
+                        .get(diagnostic.severity as usize)
+                        .copied()
+                        .flatten()?;
                     Some(HighlightRun {
                         start: diagnostic.start,
                         end: diagnostic.end,

@@ -88,6 +88,7 @@
   (if (buffer-file-name (current-buffer))
       (set-auto-mode)
       (scm-mode))
+  (refresh-modelines)
   (message "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
 
 (zako-init)

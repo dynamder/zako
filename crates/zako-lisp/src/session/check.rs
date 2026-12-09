@@ -54,8 +54,13 @@ pub fn evaluate(check: &CheckKind, editor: &Editor, frame: &FrameDisplay) -> Res
             }
         }
         CheckKind::ModeLine(expected) => {
-            let actual = editor.modeline_text(editor.selected_window_id());
-            same("mode-line", expected, &actual)
+            let window = editor.selected_window_id();
+            let actual = editor
+                .windows
+                .get(window)
+                .map(|window| window.modeline_text.as_str())
+                .unwrap_or("");
+            same("mode-line", expected, actual)
         }
         CheckKind::Echo(expected) => {
             let actual = editor.chrome.echo.clone().unwrap_or_default();

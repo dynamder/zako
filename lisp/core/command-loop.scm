@@ -5,6 +5,7 @@
 (require "keymap.scm")
 (require "commands.scm")
 (require "events.scm")
+(require "window.scm")
 
 (define (command-loop)
   ;; A restarted loop (after `C-g` aborted a command) must not inherit a
@@ -17,6 +18,7 @@
       (cond
         ((running?)
          (run-hooks 'post-command-hook)
+         (refresh-modelines)
          (loop))
         (else #f)))))
 

@@ -205,6 +205,8 @@ mod tests {
         let id = editor.buffers.insert(buffer);
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
+        let window = editor.selected_window_id();
+        editor.windows[window].modeline_text = format!(" {}  Text  L1:1  -", "test.txt");
         zako_render::build_frame(&editor)
     }
 

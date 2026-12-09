@@ -421,23 +421,6 @@ impl Editor {
         true
     }
 
-    pub fn modeline_text(&self, window: WindowId) -> String {
-        let Some(w) = self.windows.get(window) else {
-            return String::new();
-        };
-        let Some(buffer) = self.buffers.get(w.buffer) else {
-            return String::new();
-        };
-        let line = buffer.char_line(buffer.point) + 1;
-        let col = buffer.char_col(buffer.point) + 1;
-        let modified = if buffer.modified { "*" } else { "-" };
-        let read_only = if buffer.read_only { "%%" } else { "" };
-        format!(
-            " {}  {}  L{}:{}  {}{}",
-            buffer.name, buffer.mode_name, line, col, modified, read_only
-        )
-    }
-
     pub fn buffer_names(&self) -> Vec<(BufferId, String)> {
         self.buffers
             .iter()

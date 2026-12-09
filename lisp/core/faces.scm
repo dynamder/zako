@@ -18,3 +18,9 @@
 (%define-face "error" "light-red" "" #f #f #t #f)
 (%define-face "warning" "light-yellow" "" #f #f #t #f)
 (%define-face "info" "light-blue" "" #f #f #t #f)
+
+;; Severity → face policy. Rust renders diagnostics through this table instead
+;; of hard-coding names, so a theme only has to change this file.
+(%set-diagnostic-face! 1 (%face-id "error"))
+(%set-diagnostic-face! 2 (%face-id "warning"))
+(%set-diagnostic-face! 3 (%face-id "info"))

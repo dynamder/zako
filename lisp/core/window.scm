@@ -16,6 +16,27 @@
 (define (other-window) (%other-window))
 (define (recenter) (%window-recenter! (selected-window)))
 
+
+;; Mode-line content is UI policy, so it lives here. Rust only clips and
+;; colours the string that Scheme writes into the window.
+(define (window-modeline-text window)
+  (let* ((buffer (window-buffer window))
+         (point (%buffer-point buffer))
+         (line (+ 1 (%buffer-char-line buffer point)))
+         (col (+ 1 (%buffer-char-col buffer point)))
+         (modified (if (%buffer-modified? buffer) "*" "-")))
+    (string-append
+      " " (%buffer-name buffer)
+      "  " (%buffer-mode-name buffer)
+      "  L" (number->string line) ":" (number->string col)
+      "  " modified)))
+
+(define (refresh-modelines)
+  (for-each
+    (lambda (window)
+      (%set-window-modeline! window (window-modeline-text window)))
+    (window-list)))
+
 (provide
-  delete-window other-window recenter selected-window split-window-below
-  split-window-right window-body-height window-list)
+  delete-window other-window recenter refresh-modelines selected-window
+  split-window-below split-window-right window-body-height window-list)

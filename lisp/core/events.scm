@@ -4,6 +4,7 @@
 
 (require "util.scm")
 (require "messages.scm")
+(require "window.scm")
 
 ;; topic symbol -> (lambda (payload) ...)
 (define *async-handlers* '())
@@ -34,6 +35,9 @@
     (if (string=? (vector-ref event 0) "async")
         (begin
           (dispatch-async! (vector-ref event 1) (vector-ref event 2))
+          ;; Async work can change the buffer; refresh before the next check
+          ;; or commit sees the cached mode-line text.
+          (refresh-modelines)
           (loop (%next-event)))
         event)))
 

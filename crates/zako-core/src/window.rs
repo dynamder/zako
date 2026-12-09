@@ -5,7 +5,7 @@
 use crate::ids::BufferId;
 use crate::rect::Rect;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub buffer: BufferId,
     /// Char index of the first visible line.
@@ -14,6 +14,9 @@ pub struct Window {
     pub hscroll: usize,
     pub rect: Rect,
     pub modeline: bool,
+    /// Content of the mode line, owned and formatted by Scheme. The renderer
+    /// only clips and colours it.
+    pub modeline_text: String,
 }
 
 impl Window {
@@ -24,6 +27,7 @@ impl Window {
             hscroll: 0,
             rect,
             modeline: true,
+            modeline_text: String::new(),
         }
     }
 

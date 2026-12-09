@@ -234,6 +234,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .modified)
         }
     });
+    prim(engine, &rt, "%buffer-mode-name", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .mode_name
+                .clone())
+        }
+    });
     prim(engine, &rt, "%set-buffer-modified!", |rt| {
         move |id: usize, modified: bool| -> Result<(), SteelErr> {
             rt.editor
