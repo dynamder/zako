@@ -173,11 +173,9 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                         Ok(value) if kind == "hover" => {
                             TaskResult::Text(hover_text(&value).unwrap_or_default())
                         }
-                        Ok(value) => TaskResult::Definition(
-                            first_location(&value).and_then(|(uri, start, end)| {
-                                resolve_target(&runtime, &uri, start, end)
-                            }),
-                        ),
+                        Ok(value) => TaskResult::Definition(first_location(&value).and_then(
+                            |(uri, start, end)| resolve_target(&runtime, &uri, start, end),
+                        )),
                         Err(error) => TaskResult::Error(error),
                     };
                     runtime.finish_task(id, result);
@@ -193,7 +191,12 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
 
 /// Turn an LSP location into a buffer path and char offsets. Open buffers win
 /// over the file on disk so unsaved edits are not mispositioned.
-fn resolve_target(rt: &Runtime, uri: &str, start: Position, end: Position) -> Option<DefinitionTarget> {
+fn resolve_target(
+    rt: &Runtime,
+    uri: &str,
+    start: Position,
+    end: Position,
+) -> Option<DefinitionTarget> {
     let path = uri_to_path(uri)?;
     let (start, end) = match positions_in_editor(rt, &path, start, end) {
         Some(positions) => positions,
@@ -220,7 +223,10 @@ fn positions_in_editor(
         .buffers
         .values()
         .find(|buffer| buffer.file.as_deref() == Some(path))?;
-    Some((char_at(buffer, start.0, start.1), char_at(buffer, end.0, end.1)))
+    Some((
+        char_at(buffer, start.0, start.1),
+        char_at(buffer, end.0, end.1),
+    ))
 }
 
 fn hover_text(result: &Value) -> Option<String> {

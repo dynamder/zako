@@ -105,7 +105,9 @@ impl Extension for LspExtension {
                 continue;
             };
             let uri = path_to_uri(path);
-            session.queue_update(&uri, language.id, buffer.version, || buffer.rope.to_string());
+            session.queue_update(&uri, language.id, buffer.version, || {
+                buffer.rope.to_string()
+            });
         }
     }
 
