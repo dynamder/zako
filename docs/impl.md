@@ -174,6 +174,21 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
   但 server 慢时 C-g 能生效，任务也出现在 `%task-list` 里。
 - 新增 task 单元测试（完成、取消、中断）和 core-test 的 sleep/await 断言。
 
+### 6.5 P3 状态投影与一次性 CLI（2026-12-09）
+
+- `state.scm` 提供 `(zako-state)`：cwd、frame、buffers、windows、tasks、echo、
+  minibuffer、lsp。对象用 `#(object key value ...)` 显式编码，空列表不会被误判成对象。
+- `state_json.rs` 把 `SteelVal` 白名单转换成 JSON；超过深度/节点预算、遇到闭包等
+  一律报错或输出 `#<opaque>`。Rust 不保存转换后的 Scheme 值。
+- 协议新增 `Query::State` 与 `Query::BufferText`、`QueryResult::Json`；state 查询转成
+  `zako-client/state` async 事件，由 Scheme 生成，Rust 注入 `version` 后回复。
+- `--query PATH [--json] [--size WxH]`、`--eval SRC`；路径支持 `state` 子树
+  （`buffers`、`windows`、`tasks`、`buffers/0/name`）、`frame`、`version`、
+  `buffer/<id>/text`。
+- CLI REPL 增加 `:state [path]` 与 `:tasks`。
+- `.zkeys` 执行器仍保留原实现（它与 ClientMessage 语义一致，但 checks 是测试专用）；
+  统一到客户端消息留到 daemon 阶段，避免为测试改写 28 个会话脚本。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。
@@ -229,7 +244,13 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 15. **同一时刻只有一个 client eval 在途**：`Runtime` 只存一个 `pending_eval` id。
     CLI 串行发送没有问题；daemon 的多客户端 eval 需要队列或每请求一个 id（P4）。
 16. **查询在 owner 忙碌时被推迟**：`Query` 只在 `%next-event` 的让出点被读取，
-    长命令执行期间 CLI 查询会等待；这是 P1 的既定语义，`busy/stale` 字段留给 P3/P4。
+    长命令执行期间 CLI 查询会等待；这是 P1 的既定语义，`busy/stale` 字段留给 P4。
+17. **state 查询只有一个 pending 槽**：并发 `Query::State` 会覆盖前一个 id；CLI 是串行的，
+    没问题，多客户端阶段要改成队列。客户端侧等待 10 s 超时，避免 handler 出错时挂死。
+18. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
+    AI 场景建议保持 init 安静；后续可加 `--quiet-init` 或把结果写到文件描述符。
+19. **`.zkeys` 执行器尚未切到 ClientMessage**：消息语义已经覆盖它，但 checks 是测试专用；
+    统一放到 daemon 阶段，避免为一个已工作的测试框架重写 28 个脚本。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 

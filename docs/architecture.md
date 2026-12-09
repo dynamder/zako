@@ -38,6 +38,23 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 `%redisplay` 不是原语，是**边界操作**（发布已提交视图）；`%next-event` 是唯一的
 阻塞点。两者不计入编辑器原语。
 
+### 1.3 边界审计（P2.5 后）
+
+| 区域 | Rust | Scheme |
+|---|---|---|
+| buffer / window / frame | 存储、原子修改、几何 | 命令、默认值、错误文案 |
+| 显示 | 几何、裁剪、face 解析 | mode-line 文本、severity→face 表 |
+| 任务 | 线程、Condvar、结果枚举、中断标志 | 何时 spawn、await、完成后的动作 |
+| LSP | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
+| 状态观测 | `SteelVal → JSON` 序列化、查询路径遍历 | `(zako-state)` 的文档形状 |
+| 消息 | transport、队列、租约校验 | 消息语义的使用者 |
+
+两条补充规则：
+
+- `%task-await` 是机制：只等目标任务、不消费输入、检查中断。命令该不该等、等完做什么，在 Scheme。
+- **Rust 不落库 `SteelVal`**。`%client-state-result!` 的入参在调用栈上临时序列化，
+  序列化完即丢弃；任务结果用封闭枚举存，不存 Scheme 值。
+
 ### 1.3 禁止
 
 - Rust 存 `SteelVal`、闭包、hook。
@@ -114,6 +131,8 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 - `frame`：Rust 从已提交状态纯构建，可按 client 请求的尺寸构建，不改 model。
 - `state`：作为 async 事件交给 Scheme 的 `(zako-state)` 生成，保持单一来源；
   在下一个让出点回答。长命令期间返回 `busy/stale`，不阻塞写者。
+- `buffer/<id>/text`：按 opaque buffer id 取文本切片。
+- 文档形状由 Scheme 决定，Rust 只做受限 `SteelVal → JSON` 与路径遍历。
 - 查询永不触发 IO，也不推进版本。
 
 ### 3.3 任务
@@ -199,7 +218,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
 | P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
-| P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 走同一客户端 | 未开始 |
+| P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 统一延后 | 完成 |
 | P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
 
@@ -217,5 +236,6 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 - 多 frame（每 client 一个 frame）与 per-window point。
 - `recursive-edit`、isearch 等需要真正状态机的交互。
 - `unread-command-events` 式的输入回放：isearch / 复杂 modal 交互需要；task await 不需要，因为它不消费输入。
+- `.zkeys` 执行器迁移到客户端消息：checks 是测试专用，等 daemon 阶段一起收口。
 - 确定性重放（消息日志 + 副作用录制）。
 - daemon 崩溃后的会话恢复 / autosave。

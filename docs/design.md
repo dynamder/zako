@@ -440,8 +440,8 @@ xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm buffer.scm
                  window.scm minibuffer.scm modes.scm hooks.scm faces.scm
-                 messages.scm files.scm undo.scm lsp.scm tasks.scm scm.scm
-                 events.scm util.scm vars.scm
+                 messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
+                 scm.scm events.scm util.scm vars.scm
 ```
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
