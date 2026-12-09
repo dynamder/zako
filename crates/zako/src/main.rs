@@ -265,6 +265,23 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
 }
 
 fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    if options.connect {
+        let endpoint =
+            zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
+        let client = RemoteClient::connect(
+            &endpoint,
+            ClientRole::Cli,
+            std::env::current_dir().unwrap_or_default(),
+            "one-shot".to_string(),
+            Arc::new(|| {}),
+        )
+        .map_err(|error| format!("connect {endpoint}: {error}"))?;
+        let client: Arc<dyn Client> = client;
+        let result = one_shot_result(&client, &options)?;
+        client.detach();
+        return print_one_shot(result, &options);
+    }
+
     let session = start_session(
         options.file.clone(),
         core_dir,
@@ -272,24 +289,31 @@ fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<()
         ClientRole::Cli,
     )?;
     let client = session.client.clone();
-    let result = match &options.action {
-        OneShotAction::Query(path) => query_result(&client, path),
+    let result = one_shot_result(&client, &options)?;
+    session.client.quit();
+    let owner_result = session
+        .handle
+        .join()
+        .map_err(|_| "owner thread panicked".to_string())?;
+    print_one_shot(result, &options)?;
+    owner_result
+}
+
+fn one_shot_result(
+    client: &Arc<dyn Client>,
+    options: &OneShotOptions,
+) -> Result<QueryResult, String> {
+    match &options.action {
+        OneShotAction::Query(path) => query_result(client, path),
         OneShotAction::Eval(source) => cli::exchange(
-            &client,
+            client,
             1,
             ClientMessage::Eval {
                 id: 1,
                 source: source.clone(),
             },
         ),
-    };
-    session.client.quit();
-    let owner_result = session
-        .handle
-        .join()
-        .map_err(|_| "owner thread panicked".to_string())?;
-    print_one_shot(result?, &options)?;
-    owner_result
+    }
 }
 
 fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, String> {
@@ -417,6 +441,7 @@ struct OneShotOptions {
     file: Option<PathBuf>,
     size: (u16, u16),
     json: bool,
+    connect: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -555,7 +580,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         if raw.query.is_some() && raw.eval.is_some() {
             return Err(CliError::QueryAndEval);
         }
-        if raw.connect || raw.cli || raw.batch.is_some() || raw.keys.is_some() {
+        if raw.cli || raw.batch.is_some() || raw.keys.is_some() {
             return Err(CliError::ConflictingModes);
         }
         if raw.panic_after_start {
@@ -585,6 +610,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
                 file: raw.file,
                 size: raw.size.unwrap_or((80, 24)),
                 json: raw.json,
+                connect: raw.connect,
             }),
         }));
     }

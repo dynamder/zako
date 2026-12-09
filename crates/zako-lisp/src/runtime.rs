@@ -75,6 +75,7 @@ pub struct Runtime {
     /// Client waiting for the Scheme state document.
     pending_state: Mutex<Option<u64>>,
     pending_state_client: Mutex<Option<ClientId>>,
+    pending_state_previous: Mutex<Option<Option<ClientId>>>,
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
@@ -146,6 +147,7 @@ impl Runtime {
             eval_context: Mutex::new(None),
             pending_state: Mutex::new(None),
             pending_state_client: Mutex::new(None),
+            pending_state_previous: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
@@ -460,6 +462,7 @@ impl Runtime {
                 Query::State => {
                     *self.pending_state.lock() = Some(id);
                     *self.pending_state_client.lock() = client;
+                    *self.pending_state_previous.lock() = Some(previous);
                     Some(InputEvent::Async {
                         topic: "zako-client/state".to_string(),
                         payload: String::new(),
@@ -698,6 +701,9 @@ impl Runtime {
             );
         }
         self.reply(client, id, QueryResult::Json(json));
+        if let Some(previous) = self.pending_state_previous.lock().take() {
+            *self.current_client.lock() = previous;
+        }
         Ok(())
     }
 

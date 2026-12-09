@@ -64,6 +64,9 @@ pub fn init_file() -> PathBuf {
 /// directory. The session id is not part of the name yet because v1 has one
 /// session.
 pub fn endpoint() -> String {
+    if let Some(value) = env::var_os("ZAKO_ENDPOINT").filter(|value| !value.is_empty()) {
+        return value.to_string_lossy().into_owned();
+    }
     #[cfg(windows)]
     {
         let user = env::var("USERNAME")
