@@ -9,6 +9,7 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
+use zako_core::pos::CharPos;
 use zako_lang::Tree;
 use zako_lang::{indent, nav};
 
@@ -42,7 +43,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-indent-context", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let context = with_tree(&rt, buffer, |tree, text, tab_width| {
-                indent::context(tree, text, position, tab_width)
+                indent::context(tree, text, CharPos::new(position), tab_width)
             })?;
             let Some(context) = context else {
                 return Ok(vector(vec![]));
@@ -66,10 +67,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-node-range", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let range = with_tree(&rt, buffer, |tree, text, _| {
-                nav::node_at(tree, text, position)
+                nav::node_at(tree, text, CharPos::new(position))
             })?;
             Ok(match range.flatten() {
-                Some(range) => vector(vec![n(range.start), n(range.end)]),
+                Some(range) => vector(vec![n(range.start.get()), n(range.end.get())]),
                 None => vector(vec![]),
             })
         }
@@ -77,10 +78,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-node-parent", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let range = with_tree(&rt, buffer, |tree, text, _| {
-                nav::parent(tree, text, position)
+                nav::parent(tree, text, CharPos::new(position))
             })?;
             Ok(match range.flatten() {
-                Some(range) => vector(vec![n(range.start), n(range.end)]),
+                Some(range) => vector(vec![n(range.start.get()), n(range.end.get())]),
                 None => vector(vec![]),
             })
         }
@@ -88,7 +89,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-node-kind", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let kind = with_tree(&rt, buffer, |tree, text, _| {
-                nav::kind_at(tree, text, position)
+                nav::kind_at(tree, text, CharPos::new(position))
             })?;
             Ok(s(kind.flatten().unwrap_or_default()))
         }
@@ -96,17 +97,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-forward-node", |rt| {
         move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
             let moved = with_tree(&rt, buffer, |tree, text, _| {
-                nav::forward(tree, text, position)
+                nav::forward(tree, text, CharPos::new(position))
             })?;
-            Ok(moved.flatten().unwrap_or(position))
+            Ok(moved.flatten().map(CharPos::get).unwrap_or(position))
         }
     });
     prim(engine, &rt, "%tree-backward-node", |rt| {
         move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
             let moved = with_tree(&rt, buffer, |tree, text, _| {
-                nav::backward(tree, text, position)
+                nav::backward(tree, text, CharPos::new(position))
             })?;
-            Ok(moved.flatten().unwrap_or(position))
+            Ok(moved.flatten().map(CharPos::get).unwrap_or(position))
         }
     });
 }

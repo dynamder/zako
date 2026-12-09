@@ -1,18 +1,21 @@
 //! Small helpers shared by the tree-sitter consumers.
 
 use tree_sitter::{Node, Tree};
+use zako_core::pos::{BytePos, CharPos};
 
 /// Char index → UTF-8 byte offset, clamped to the end of `text`.
-pub(crate) fn byte_of(text: &str, char_pos: usize) -> usize {
-    text.char_indices()
-        .nth(char_pos)
-        .map(|(byte, _)| byte)
-        .unwrap_or(text.len())
+pub(crate) fn byte_of(text: &str, char_pos: CharPos) -> BytePos {
+    BytePos::new(
+        text.char_indices()
+            .nth(char_pos.get())
+            .map(|(byte, _)| byte)
+            .unwrap_or(text.len()),
+    )
 }
 
 /// UTF-8 byte offset → char index, clamped to the end of `text`.
-pub(crate) fn char_of(text: &str, byte: usize) -> usize {
-    text[..byte.min(text.len())].chars().count()
+pub(crate) fn char_of(text: &str, byte: BytePos) -> CharPos {
+    CharPos::new(text[..byte.get().min(text.len())].chars().count())
 }
 
 pub(crate) fn is_comment(node: Node) -> bool {
@@ -35,8 +38,8 @@ pub(crate) fn forms(node: Node<'_>) -> Vec<Node<'_>> {
 }
 
 /// Smallest named node containing `byte`, inclusive of both ends.
-pub(crate) fn deepest_named<'tree>(node: Node<'tree>, byte: usize) -> Option<Node<'tree>> {
-    if byte < node.start_byte() || byte > node.end_byte() {
+pub(crate) fn deepest_named<'tree>(node: Node<'tree>, byte: BytePos) -> Option<Node<'tree>> {
+    if byte.get() < node.start_byte() || byte.get() > node.end_byte() {
         return None;
     }
     let mut current = node;
@@ -44,7 +47,7 @@ pub(crate) fn deepest_named<'tree>(node: Node<'tree>, byte: usize) -> Option<Nod
         let mut next = None;
         let mut cursor = current.walk();
         for child in current.named_children(&mut cursor) {
-            if child.start_byte() <= byte && byte <= child.end_byte() {
+            if child.start_byte() <= byte.get() && byte.get() <= child.end_byte() {
                 next = Some(child);
             }
         }

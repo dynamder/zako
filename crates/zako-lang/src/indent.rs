@@ -7,6 +7,7 @@
 
 use tree_sitter::{Node, Tree};
 use zako_core::grapheme::display_width_with_tabs;
+use zako_core::pos::{BytePos, CharPos};
 
 use crate::tree::{byte_of, deepest_named};
 
@@ -30,10 +31,10 @@ pub struct IndentContext {
 }
 
 /// Compute the indent context for the line starting at `char_pos`.
-pub fn context(tree: &Tree, text: &str, char_pos: usize, tab_width: usize) -> IndentContext {
+pub fn context(tree: &Tree, text: &str, char_pos: CharPos, tab_width: usize) -> IndentContext {
     let byte = byte_of(text, char_pos);
     let root = tree.root_node();
-    if byte > root.end_byte() {
+    if byte.get() > root.end_byte() {
         return IndentContext::default();
     }
 
@@ -42,15 +43,15 @@ pub fn context(tree: &Tree, text: &str, char_pos: usize, tab_width: usize) -> In
         return IndentContext::default();
     };
 
-    let in_multiline_token = node.start_byte() < byte
-        && byte < node.end_byte()
+    let in_multiline_token = node.start_byte() < byte.get()
+        && byte.get() < node.end_byte()
         && node.named_child_count() == 0
         && text[node.byte_range()].contains('\n');
 
     // A point exactly at the start of a branch node is *before* that node's
     // content, so the enclosing branch is its parent. This is what makes the
     // first line of a form indent relative to the form above it, not to itself.
-    let anchor = if node.start_byte() == byte && node.named_child_count() > 0 {
+    let anchor = if node.start_byte() == byte.get() && node.named_child_count() > 0 {
         node.parent()
     } else {
         Some(node)
@@ -70,13 +71,17 @@ pub fn context(tree: &Tree, text: &str, char_pos: usize, tab_width: usize) -> In
         };
     }
 
-    let open_column = Some(column_of(text, branch.start_byte(), tab_width));
+    let open_column = Some(column_of(
+        text,
+        BytePos::new(branch.start_byte()),
+        tab_width,
+    ));
 
     let mut first_arg_column = None;
     if let Some(first) = named_child(branch, 1) {
-        let branch_line_end = line_end_byte(text, branch.start_byte());
-        if first.start_byte() <= branch_line_end {
-            first_arg_column = Some(column_of(text, first.start_byte(), tab_width));
+        let branch_line_end = line_end_byte(text, BytePos::new(branch.start_byte()));
+        if first.start_byte() <= branch_line_end.get() {
+            first_arg_column = Some(column_of(text, BytePos::new(first.start_byte()), tab_width));
         }
     }
 
@@ -93,7 +98,7 @@ pub fn context(tree: &Tree, text: &str, char_pos: usize, tab_width: usize) -> In
     let mut completed_children: usize = 0;
     let mut cursor = branch.walk();
     for child in branch.named_children(&mut cursor) {
-        if child.end_byte() <= byte {
+        if child.end_byte() <= byte.get() {
             completed_children += 1;
         }
     }
@@ -128,16 +133,20 @@ fn named_child(node: Node, index: usize) -> Option<Node> {
 }
 
 /// Display column of `byte` on its line.
-fn column_of(text: &str, byte: usize, tab_width: usize) -> usize {
+fn column_of(text: &str, byte: BytePos, tab_width: usize) -> usize {
+    let byte = byte.get();
     let start = text[..byte].rfind('\n').map(|index| index + 1).unwrap_or(0);
     display_width_with_tabs(&text[start..byte], tab_width)
 }
 
-fn line_end_byte(text: &str, byte: usize) -> usize {
-    text[byte..]
-        .find('\n')
-        .map(|offset| byte + offset)
-        .unwrap_or(text.len())
+fn line_end_byte(text: &str, byte: BytePos) -> BytePos {
+    let byte = byte.get();
+    BytePos::new(
+        text[byte..]
+            .find('\n')
+            .map(|offset| byte + offset)
+            .unwrap_or(text.len()),
+    )
 }
 
 #[cfg(test)]
@@ -146,23 +155,23 @@ mod tests {
     use crate::parse::Document;
     use crate::scheme::LANGUAGE;
 
-    fn context_of(text: &str, needle_char: usize) -> IndentContext {
+    fn context_of(text: &str, needle_char: CharPos) -> IndentContext {
         let mut document = Document::new((LANGUAGE.grammar)());
         let tree = document.reparse(text, 1).expect("tree");
         context(tree, text, needle_char, 8)
     }
 
     /// Char index of the start of the line containing `needle`.
-    fn line_start_of(text: &str, needle: &str) -> usize {
+    fn line_start_of(text: &str, needle: &str) -> CharPos {
         let byte = text.find(needle).expect("needle");
         let line_start = text[..byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
-        text[..line_start].chars().count()
+        CharPos::new(text[..line_start].chars().count())
     }
 
     #[test]
     fn top_level_has_no_container() {
         let text = "(define x 1)\n";
-        let context = context_of(text, 0);
+        let context = context_of(text, CharPos::ZERO);
         assert_eq!(context.open_column, None);
     }
 
