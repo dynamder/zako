@@ -187,7 +187,10 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
   `buffer/<id>/text`。
 - CLI REPL 增加 `:state [path]` 与 `:tasks`。
 - `.zkeys` 执行器仍保留原实现（它与 ClientMessage 语义一致，但 checks 是测试专用）；
-  统一到客户端消息留到 daemon 阶段，避免为测试改写 28 个会话脚本。
+  统一到客户端消息留到 daemon 阶段，避免为测试改写会话脚本。
+- 重构回归用例：`p3-tasks`、`p3-cursor`、`p3-mark`、`p3-highlight`、
+  `p3-minibuffer`、`p3-mode-line`；LSP 会话脚本增加 severity 1/2/3 的 face
+  和“await 后 task 表为空”的断言。
 
 ## 7. 实测
 

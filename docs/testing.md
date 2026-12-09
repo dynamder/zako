@@ -310,12 +310,12 @@ smoke` 只跑 `zako` 的 headless 集成测试。
 | F2 切窗口 | `ui-layout.zkeys`、`ui-side-by-side.zkeys` |
 | F3 关窗口 | `f1-split.zkeys`、`window-delete.zkeys` |
 | F4 窄终端 | `ui-layout.zkeys` |
-| F5 mode-line 内容 | `mode-line.zkeys`、`mode-line-cjk.zkeys` |
+| F5 mode-line 内容 / 选中态 face | `mode-line.zkeys`、`mode-line-cjk.zkeys`、`p3-mode-line.zkeys` |
 | G1 补全 | `g1-mx-completion.zkeys`、`completion-errors.zkeys` |
 | G2 `M-x view-messages` | `messages.zkeys` |
 | G3 未知命令 | `minibuffer-echo.zkeys` |
 | G4 取消 | `c7-cg-cancel.zkeys`、`minibuffer-cancel.zkeys` |
-| G5 minibuffer 编辑 | `ui-chrome.zkeys`、`minibuffer-edit.zkeys` |
+| G5 minibuffer 编辑 / 可观测状态 | `ui-chrome.zkeys`、`minibuffer-edit.zkeys`、`p3-minibuffer.zkeys` |
 | G6 求值错误 | `eval-error.zkeys` |
 | H1 `C-x C-e` | `h1-eval-last-sexp.zkeys` |
 | H2 `define-command` | `messages.zkeys` |
@@ -333,17 +333,20 @@ smoke` 只跑 `zako` 的 headless 集成测试。
 | I9 match-paren | `scm-parens.zkeys` |
 | I10 indent-region | `scm-indent-region.zkeys` |
 | I11 求值命令 | `scm-eval-keys.zkeys` |
-| J1 配色 | `ui-faces.zkeys` |
+| J1 配色 | `ui-faces.zkeys`、`p3-highlight.zkeys` |
 | J3 滚动稳定 | `scroll-stable.zkeys` |
 | J4 大文件阈值 | `lisp/tests/big/big.zkeys` + Rust `large_files_disable_highlighting` |
 | J5 语法边界 | `highlight-edges.zkeys` |
-| K1/K2/K3/K4/K7 LSP | `lisp/tests/lsp/lsp-session.zkeys` + Rust `lsp_session_covers_diagnostics_definition_and_hover` |
+| K1/K2/K3/K4/K7 LSP（含 severity 1/2/3 与 task 表） | `lisp/tests/lsp/lsp-session.zkeys` + Rust `lsp_session_covers_diagnostics_definition_and_hover` |
 | K5 未安装 server | `lisp/tests/lsp/missing-server.zkeys` + Rust `missing_lsp_server_is_reported` |
 | L1 exe + `lisp/` 分发 | Rust `distributed_binary_finds_core_next_to_itself` |
 | L2 缺 core | Rust `missing_core_is_a_clear_error` |
 | L3 `ZAKO_CORE_DIR` / `--core` 覆盖 | Rust `core_override_is_used` |
 | 帧 / mode-line / minibuffer / echo | `frame.zkeys`、`mode-line.zkeys`、`minibuffer-echo.zkeys`、`ui-chrome.zkeys` |
 | 异步 / eval / in-band open | `session-eval.zkeys` |
+| 同步/异步任务、取消、完成状态 | `p3-tasks.zkeys` |
+| 光标移动 + 宽字符显示列 | `p3-cursor.zkeys` |
+| mark / region / yank | `p3-mark.zkeys` |
 
 ### Rust 集成测试
 
