@@ -48,7 +48,23 @@ def publish(uri):
                         },
                         "severity": 1,
                         "message": "fake error",
-                    }
+                    },
+                    {
+                        "range": {
+                            "start": {"line": 1, "character": 1},
+                            "end": {"line": 1, "character": 2},
+                        },
+                        "severity": 2,
+                        "message": "fake warning",
+                    },
+                    {
+                        "range": {
+                            "start": {"line": 1, "character": 9},
+                            "end": {"line": 1, "character": 10},
+                        },
+                        "severity": 3,
+                        "message": "fake info",
+                    },
                 ],
             },
         }

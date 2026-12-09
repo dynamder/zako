@@ -53,7 +53,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
         ));
     }
 
-    for expected in ["diagnostics 1", "definition-point 15", "fake hover"] {
+    for expected in ["diagnostics 3", "definition-point 15", "fake hover"] {
         if !stdout.contains(expected) {
             return Err(format!(
                 "LSP smoke 输出缺少 {expected:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"

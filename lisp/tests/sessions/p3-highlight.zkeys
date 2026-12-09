@@ -1,0 +1,9 @@
+# P3: syntax faces stay attached to the right cells after an edit, including
+# strings, which the older face fixture did not cover.
+size: 80x24
+eval: "(insert \"(define s \\\"hi\\\") ; c\")"
+expect-line: 1 "(define s \"hi\") ; c"
+expect-face: 1 1 delimiter
+expect-face: 1 2 keyword
+expect-face: 1 11 string
+expect-face: 1 17 comment

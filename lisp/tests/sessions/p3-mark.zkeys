@@ -1,0 +1,15 @@
+# P3: a mark over wide characters copies whole graphemes and yanks at point.
+size: 40x12
+eval: "(delete-region 0 (point-max))"
+eval: "(insert \"你好ab 你好\")"
+C-a
+C-@
+expect-echo: "Mark set"
+C-f
+C-f
+expect-point: 1:3
+M-w
+expect-echo: "Saved region"
+M->
+C-y
+expect-buffer: "你好ab 你好你好"
