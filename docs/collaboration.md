@@ -23,12 +23,12 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - per-client reply 路由（`ReplyRoutes`）；
 - daemon 骨架：`--daemon`、listener、reader/writer、frame publisher；
 - 本地传输：Unix socket / Windows named pipe，u32 长度前缀 JSON；
-- `RemoteClient` 与 `--cli --connect`。
+- `RemoteClient`、`--cli --connect`、`--eval --connect`、TUI `--connect`；
+- `--eval` 的 remote 版本已接；`--load` 仍未实现。
 
 未完成：
 
-- TUI 连接 daemon（目前 TUI 仍是进程内 session）；
-- `--eval` / `--load` 的 remote 版本；
+- `--load`；
 - zkeys 迁移与删除。
 
 已知环境问题：Windows named-pipe transport 测试在当前 DSH 沙箱下被
