@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, unbounded};
@@ -37,12 +37,15 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         replies,
         reply_routes: routes,
         render,
-        waiting: _,
+        waiting,
         quit: _,
-        interrupt: _,
+        interrupt,
         handle,
     } = owner;
-    let _keep_replies_alive = replies;
+    // The daemon has no in-process client: replies go through per-client
+    // routes, so dropping the fallback receiver prevents dead-client replies
+    // from accumulating.
+    drop(replies);
     let _keep_owner_alive = handle;
 
     let listener =
@@ -65,7 +68,15 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         let id = ClientId(next_client.fetch_add(1, Ordering::SeqCst));
         let (outbound, inbound) = unbounded();
         routes.register(id, outbound);
-        install_client(id, connection, inbound, requests.clone(), routes.clone());
+        install_client(
+            id,
+            connection,
+            inbound,
+            requests.clone(),
+            routes.clone(),
+            waiting.clone(),
+            interrupt.clone(),
+        );
     }
 }
 
@@ -75,6 +86,8 @@ fn install_client(
     inbound: Receiver<ServerEnvelope>,
     requests: crossbeam_channel::Sender<ClientEnvelope>,
     routes: ReplyRoutes,
+    waiting: Arc<AtomicBool>,
+    interrupt: zako_lisp::InterruptFn,
 ) {
     let writer = match connection.try_clone() {
         Ok(connection) => connection,
@@ -101,6 +114,14 @@ fn install_client(
         .spawn(move || {
             let mut reader = connection;
             while let Ok(envelope) = read_frame::<_, ClientEnvelope>(&mut reader) {
+                if matches!(&envelope.body, ClientMessage::Interrupt) {
+                    // Mirror the in-process client: only interrupt while the
+                    // owner is busy. An idle owner handles C-g as a key.
+                    if !waiting.load(Ordering::SeqCst) {
+                        interrupt();
+                    }
+                    continue;
+                }
                 let envelope = ClientEnvelope {
                     session: SessionId(0),
                     client: Some(id),
