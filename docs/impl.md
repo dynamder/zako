@@ -17,7 +17,7 @@ Scheme core 已在同一日期落地；2026-12-09 的架构重构（P0–P4）�
 | M1 Buffer / 编辑 | 完成 | ropey、grapheme 编辑、undo、marker/overlay、UTF-8/16/GBK、CRLF/BOM |
 | M2 Scheme 核心 | 完成 | command-loop、keymap alias、`*scratch*`、eval-last-sexp、load-file、`*messages*` |
 | M3 窗口与模式 | 完成 | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
-| M4 搜索/编辑体验 | 未做 | isearch、完整 kill ring、register 等留到下一轮 |
+| M4 搜索/编辑体验 | 部分 | isearch 已落地（字面量、smart-case、回绕、失败高亮，见 [`isearch.md`](isearch.md)）；完整 kill ring、register 等未做 |
 | M5 TUI polish | 部分 | paste/focus/resize 事件已接通；鼠标捕获暂不开启（保留终端选择）；颜色按终端默认；无 emoji 宽度策略 |
 | M6 高亮 / LSP | L0–L3 完成 | tree-sitter grammar/解析/高亮、通用缩进与结构导航、LSP 诊断/定义/hover；细节见 [`language.md`](language.md) |
 
@@ -231,13 +231,34 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
   `crates/zako/tests/tui/` 用真 PTY 覆盖；Windows named pipe 在受限沙箱下被
   拒绝，相关单测标 `#[ignore]`，daemon 与 TUI 测试用 `tcp://` 替代。
 
+### 6.7 isearch（2026-12-10）
+
+- `crates/zako-lisp/src/search.rs` 是纯字面量匹配：`regex::escape` 后按需
+  `case_insensitive`，对外只暴露 char 位置；`native/search.rs` 注册
+  `%buffer-search-forward` / `%buffer-search-backward`，返回 `#(start end)` 或
+  `#()`。新增 `%overlay-remove` 用于精确清理搜索高亮。
+- `lisp/core/isearch.scm` 用 7 字段状态向量
+  `#(direction query origin match failing wrapped status)`；嵌套循环消费
+  `next-event`，策略（方向、回绕、smart-case、提示、失败保留）都在 Scheme。
+  `isearch-apply!` 每步调 `refresh-modelines`，mode-line 的 `Lx:y` 随搜索实时更新。
+- smart-case 用 `(not (string=? query (string-downcase query)))` 判定；大小写折叠
+  由 `regex = 1.13.2` 负责。`C-s` / `C-r` 绑定在 `init.scm`，face 在
+  `faces.scm`（`isearch` / `isearch-fail`）。
+- 业务函数 `search-forward` / `search-backward` 不回绕、不建 overlay；向前停在
+  匹配 end、向后停在匹配 start，便于连续调用。它们与交互循环的 point 落点不同。
+- 已记录的取舍：非重叠推进、其他键忽略、Esc 取消、只高亮当前匹配（见
+  [`design.md`](design.md) 偏离表）；`[Wrapped]` 是瞬时提示，下一键清除。
+- 覆盖：搜索模块 7 个 Rust 单测、`core-test.scm` 原语断言、
+  `lisp/tests/collab/isearch.scm` 状态机断言、3 个 TUI PTY 用例
+  （接受/前进、C-g 取消、失败与回绕提示）。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + collab 命令级测试。
 - release（磁盘 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
-- collab 测试覆盖：CJK 输入、grapheme 删除、undo、命令分发、文件保存、分屏、
-  CRLF/GBK/UTF-16LE 往返。
+- collab 测试覆盖：CJK 输入、grapheme 删除、undo、isearch 状态机、命令分发、
+  文件保存、分屏、CRLF/GBK/UTF-16LE 往返。
 - CRLF 往返：`one\r\ntwo\r\n` + 追加 → 仍全 CRLF；GBK/UTF-16LE+BOM 保持原编码。
 
 ## 8. 已知问题 / 下一轮
@@ -251,7 +272,7 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
 3. **emoji ZWJ 宽度**：仍按 `unicode-width`（2 列）；WezTerm 实际约 8 列，和设计一致
    接受视觉偏差。
 4. **删除操作的 undo 不合并**：连续 Backspace 是一组一个 boundary；M4 再优化。
-5. **没有 isearch / 真正的 kill ring / register / 矩形操作**（M4）。
+5. **完整 kill ring / register / 矩形操作**仍未做；isearch 已落地（M4 其余项）。
 6. **`C-x C-c` 对未命名 buffer 会询问保存路径**；用户取消路径则中止退出，
    不再静默放弃。
 7. **owner panic 时**：`QuitOnDrop` 会通知 UI 退终端；但如果 panic 发生在 native 持锁

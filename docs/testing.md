@@ -47,6 +47,11 @@ collab 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
 force 保存并重试。`kill-buffer` 对已修改 buffer 返回 `#f` 并保留 buffer，
 `kill-buffer-force` 才真正删除。
 
+isearch 是按这个约定拆的：`isearch-forward` / `isearch-backward` 是读按键的交互
+循环；`search-forward` / `search-backward` 是不回绕、不建 overlay 的业务函数；
+`isearch-transition` 只读 buffer、返回新状态，供 collab 脚本直接断言。真实按键
+路径由 TUI PTY 覆盖。
+
 ## 2. 测试脚本
 
 一个脚本是普通 Scheme 文件，测试前先加载 `harness.scm`：
@@ -153,7 +158,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 - 快照用 `insta::assert_snapshot!`，基线在
   `crates/zako/tests/tui/snapshots/tui__*.snap`；快照体是归一化纯文本（去掉行尾
   空格和末尾空行），光标位置单独断言，不写进快照；
-- TUI 输入只注入固定按键：字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`；
+- TUI 输入只注入固定按键：字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`、`C-s` / `C-r`、
+  `Enter`、`Backspace`；
 - 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
   `?25h`（恢复光标）。
 
@@ -165,6 +171,9 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `tui_typing_updates_the_frame` | 字符输入、keymap、self-insert、dirty mode line |
 | `tui_typing_does_not_reach_the_cli_context` | TUI 输入进入 session buffer，CLI 私有 context 仍为空 |
 | `tui_find_file_prompt_cancels_with_c_g` | `C-x C-f` 提示符、光标位置、`C-g` 取消并回到 buffer |
+| `tui_isearch_finds_and_accepts` | `C-s` 增量输入、Enter 接受、重复搜索前进 |
+| `tui_isearch_cancels_with_c_g` | 搜索中 point 跟随匹配，`C-g` 回到起点 |
+| `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
 | `tui_quit_restores_the_terminal` | `C-q` 退出码、离开 alternate screen、恢复光标 |
 
@@ -205,6 +214,8 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 ## 6. 实现位置
 
 - 断言与 harness：`lisp/tests/collab/harness.scm`
+- 搜索匹配：`crates/zako-lisp/src/search.rs`、`crates/zako-lisp/src/native/search.rs`
+- 搜索交互：`lisp/core/isearch.scm`
 - 帧快照：`crates/zako-lisp/src/frame_text.rs`
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`

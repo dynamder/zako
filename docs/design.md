@@ -47,6 +47,10 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 |---|---|---|---|
 | auto-mode | 只看 visited file；新建 buffer 默认 fundamental | 新建 buffer 时按名字推断；`write-file` 把 fundamental 存成 `.scm` 后补推断 | 新开 `foo.scm` 的目的通常就是写 Scheme，不应先手动 `M-x scm-mode` |
 | 模式命名 | `scheme-mode` | `scm-mode`，保留 `scheme-mode` / `scm` 别名 | 与 `.scm` 后缀一致，少一层“scheme 还是 scm”的换算 |
+| isearch 匹配推进 | 可命中重叠匹配 | 非重叠；重复 `C-s`/`C-r` 从上次匹配边界继续 | 状态机简单、可预测；需要重叠时只改 `isearch-run-query` 的推进参数 |
+| isearch 其他键 | 执行对应命令 | 忽略并提示 `Key ignored` | v1 没有 `unread-command-events`，避免吞键或半执行 |
+| isearch Esc | Meta 前缀 | 取消搜索 | 终端没有统一的 Meta 报键；Esc 作取消更直观 |
+| isearch 高亮 | lazy highlight 所有可见匹配 | 只高亮当前匹配 | v1 不做视口扫描；后续可加，状态机接口不变 |
 
 ## 1. 分层
 
@@ -299,6 +303,7 @@ crossterm 在 raw 模式下对字节的改写：
 | `C-d` / `Backspace` / `C-k` | 删字符 / 退格 / kill 行 | 同 |
 | `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank | 同 |
 | `C-x u` | undo | 同 |
+| `C-s` / `C-r` | isearch-forward / isearch-backward | 同 |
 | `C-x C-f/s/w` `C-x i` `C-x C-c` | 文件 | 同 |
 | `C-x b/k` | buffer | 同 |
 | `C-x 2/3/o/0/1` | window | 同 |
@@ -478,7 +483,9 @@ lisp/
 
 ### M4：搜索与编辑体验（约 1 周）
 
-- isearch、undo boundary、kill ring、mark/register。
+- isearch 已落地：字面量增量搜索、smart-case、回绕、失败高亮，见
+  [`isearch.md`](isearch.md)。
+- undo boundary、完整 kill ring、mark/register 仍未做。
 - 验收：日常文本编辑不依赖 GUI。
 
 ### M5：TUI polish

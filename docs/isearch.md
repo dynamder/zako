@@ -1,0 +1,296 @@
+# isearch 设计：buffer 内增量搜索
+
+状态：已实现（2026-12-10）。
+
+本文只覆盖 **当前 buffer 内的字面量增量搜索**（`C-s` / `C-r`）。正则搜索、项目级
+全局搜索、`query-replace`、多 buffer 搜索不在本轮范围；它们后续各自单独设计。
+行为规范以本文为准；[`design.md`](design.md) 的 M4 与偏离表已同步，实现取舍见
+[`impl.md`](impl.md) §6.7。
+
+## 1. 目标与不变量
+
+- 按键可取消、可接受；搜索本身**从不修改 buffer**，也不产生 undo 记录。
+- 只在 Scheme 里决定策略（方向、回绕、提示、smart-case、失败后的行为）；Rust 只
+  提供“在 rope 里找下一个/上一个字面量匹配”的纯函数。
+- 任何退出路径（Enter、C-g、Esc、异常）都必须移除搜索 overlay，并让 point 处于
+  明确位置。
+- 位置一律是 char index（`CharPos`），与现有 buffer API 一致；CJK、emoji 不按字节
+  切坏。
+
+## 2. 交互规范
+
+### 2.1 进入与退出
+
+| 键 | 行为 |
+|---|---|
+| `C-s` | `isearch-forward`：从 point 开始向前搜索 |
+| `C-r` | `isearch-backward`：从 point 开始向后搜索 |
+| `Enter` | 接受：保留当前匹配与 point，移除 overlay |
+| `C-g` | 取消：point 回到进入时的位置，移除 overlay，按现有 `Quit` 路径显示 |
+| `Esc` | 与 `C-g` 相同（v1 不把 Esc 当 meta 前缀） |
+| `quit` / `interrupt` 事件 | 视为取消 |
+
+- 进入时记录 `origin = (point)`；`C-g` 用 `goto-char origin` 恢复。
+- 空查询时按 `C-s`/`C-r`：若 `*isearch-string*` 非空，立即用它搜一次（Emacs 的
+  “重复上次搜索”行为）；否则只显示空提示。
+- 接受时把查询写入 `*isearch-string*`；取消不覆盖。
+
+### 2.2 编辑查询
+
+| 键 | 行为 |
+|---|---|
+| 可打印字符 | 追加到查询，重新搜索 |
+| `Backspace` | 按 grapheme 删除查询最后一个字符，重新搜索 |
+| `paste` | 把粘贴文本整段追加到查询 |
+
+- 查询被删空时：point 回到 `origin`，清除 overlay，显示空提示。
+- 其他键（`C-f`、`M-x` 等）：v1 **忽略并提示 “Key ignored”**，不退出搜索；避免
+  误按一个键就丢掉当前查询。Emacs 会执行对应命令，这是有意的简化，记录在偏离表。
+
+### 2.3 重复与方向
+
+- 搜索中按 `C-s`：保持/切到向前，从当前匹配之后继续找下一个。
+- 搜索中按 `C-r`：保持/切到向后，从当前匹配之前继续找上一个。
+- 没有当前匹配（首次、失败、查询被删空）时，从 `origin` 开始。
+- 匹配采用**非重叠**语义：重复 `C-s` 从当前匹配的 end 之后找，不会在同一段文本
+  上反复命中同一个字符区间。Emacs 在部分重叠模式上会找到重叠匹配，这是记录在案的
+  偏离；若后续需要重叠，只改原语调用点，不改状态机。
+
+### 2.4 回绕
+
+- 向前找不到时，从 buffer 头再找一次；向后找不到时，从 buffer 尾再找一次。
+- 回绕成功时在提示后加 ` [Wrapped]`；只在回绕时出现一次，下次按键清除。
+- 回绕后仍找不到 → 进入失败态。
+
+### 2.5 失败
+
+- 失败时 point **停在最后一次成功的位置**（切换方向后失败也不移动；没有成功匹配则
+  留在 `origin`）。
+- 提示改为 `Failing I-search: QUERY`（向后为 `Failing I-search backward: QUERY`）。
+- 失败态下继续输入字符：从 `origin` 重试，这样补全查询后能重新命中。
+- 失败态下按 `C-s`/`C-r`：触发回绕重试。
+- 最后一次成功的匹配保留高亮，但换成 `isearch-fail` face（红底）。
+
+### 2.6 point 落点
+
+- 向前成功：point 在匹配 **start**（匹配在光标右侧）。
+- 向后成功：point 在匹配 **end**（匹配在光标左侧）。
+- 接受后保持该位置；这样下一次 `C-s` 从 point 继续即可前进。
+
+### 2.7 大小写（smart-case）
+
+- 查询含任意大写字符 → 精确匹配。
+- 查询全小写、无大小写字符（CJK、数字、标点）→ 忽略大小写。
+- 判定留在 Scheme：`(not (string=? query (string-downcase query)))`。
+- Unicode 大小写折叠由 Rust 匹配原语负责；不做 Turkish/ß 之类的特例承诺。
+
+### 2.8 提示与日志
+
+- 提示写 `Chrome.echo`（`%set-echo!`），不写 `*messages*`，否则每敲一个字符都会
+  往日志里塞一条。
+- `isearch-apply!` 同时调 `refresh-modelines`，搜索期间 mode-line 的 `Lx:y` 跟随
+  point；否则嵌套循环要等命令结束才刷新。
+- 提示格式：
+  - `I-search: QUERY`
+  - `I-search backward: QUERY`
+  - `Failing I-search: QUERY`
+  - `Failing I-search backward: QUERY`
+  - 回绕时追加 ` [Wrapped]`
+- 接受后清除 echo；取消走 `run-command` 现有的 `Quit` 显示。
+
+## 3. 分层与落点
+
+```
+┌──────────────────────────────────────────────┐
+│ Scheme: isearch.scm                          │
+│  状态机 / 键处理 / 提示 / smart-case / 回绕   │
+├──────────────────────────────────────────────┤
+│ Rust 原语                                     │
+│  %buffer-search-forward / -backward          │
+│  %overlay-remove                             │
+└──────────────────────────────────────────────┘
+```
+
+- **为什么需要嵌套循环**：isearch 要在一次命令调用里连续消费按键，属于
+  [`architecture.md`](architecture.md) §2.2 允许的受控例外；和 `minibuffer-loop`
+  一样调 `next-event`，不需要 VM 重入或 `unread-command-events`。
+- **为什么匹配不放在 Scheme**：每次按键都要扫一遍 buffer，属于热路径；并且要处理
+  UTF-8 byte offset 与 char index 的换算。纯函数原语符合 §1.2 的“纯函数”形态。
+- **为什么回绕/提示不放在 Rust**：这些是策略，按主规则留在 Scheme。
+
+## 4. Rust 原语契约
+
+### 4.1 搜索
+
+```scheme
+(%buffer-search-forward  BUFFER START QUERY CASE-SENSITIVE?)  ; => #(START END) | #()
+(%buffer-search-backward BUFFER START QUERY CASE-SENSITIVE?)  ; => #(START END) | #()
+```
+
+- `BUFFER`：opaque buffer id。
+- `START`：char index；forward 是包含的下界，backward 是排除的上界（只返回
+  `end <= START` 的匹配）。
+- `QUERY`：非空；空串直接返回 `#()`，不构造正则。
+- `CASE-SENSITIVE?`：`#t` 精确匹配，`#f` 忽略大小写。
+- 返回 `#(start end)`（char index，半开区间）或 `#()`。用 vector 长度区分“没找到”
+  与“在 0 处找到”。
+- 位置越界时 clamp 到 buffer 边界；buffer id 无效返回可读错误。
+- 匹配实现用 `regex` crate：字面量查询先 `regex::escape`，大小写敏感用
+  `RegexBuilder::case_insensitive`。这样 Unicode 简单大小写折叠和 byte→char
+  换算都由成熟实现负责，也为后续 regexp isearch 留同一入口。
+- `regex` 已在 `Cargo.lock`（tree-sitter 的传递依赖，1.13.2）；已提升为 workspace
+  直接依赖并 pin `=1.13.2`。
+
+### 4.2 overlay
+
+```scheme
+(%overlay-remove BUFFER ID)  ; => bool
+```
+
+- 只删除指定 id，不清空整个 overlay 集合；搜索退出时用它做精确清理。
+- 现有 `%overlay-add` 不变；id 由 buffer 的 `OverlaySet` 分配。
+
+## 5. Scheme 状态机
+
+新文件 `lisp/core/isearch.scm`，由 `init.scm` 加载。
+
+状态（用 vector 或 alist，字段少、保持可测试）：
+
+| 字段 | 含义 |
+|---|---|
+| `direction` | `forward` / `backward` |
+| `query` | 当前查询串 |
+| `origin` | 进入 isearch 时的 point |
+| `match` | `#f` 或 `#(start end)` |
+| `failing` | 本次搜索是否失败 |
+| `wrapped` | 上一次搜索是否回绕 |
+| `status` | `active` / `accepted` / `cancelled` |
+
+只读状态转移与副作用分开：
+
+- `(isearch-transition state key)` → 新状态；只读 buffer 计算匹配，不改变 point /
+  overlay / echo，供测试直接调用。
+- `(isearch-apply! buffer overlay state note)` → 设置 point、overlay、echo，返回
+  新的 overlay id；`note` 用于 `Key ignored` 这类一次性提示。
+- `(isearch-run-query direction query origin advance? previous-match failing?)` →
+  `#(match wrapped)`；封装原语、非重叠推进和回绕。失败时由调用方保留
+  `previous-match`，让红底留在最后一次成功匹配上。
+- `(isearch-forward)` / `(isearch-backward)` → 交互命令，跑循环。
+- `(search-forward query)` / `(search-backward query)` → 可直接调用的业务函数：
+  从 point 找下一个/上一个匹配、移动 point、返回范围或 `#f`，不读键盘、不建
+  overlay、不回绕。向前停在匹配 end，向后停在匹配 start，便于连续调用；与
+  isearch 接受后的 point 落点（start/end）不同。供 collab 脚本和以后的
+  `query-replace` 复用。
+
+实现是 `lisp/core/isearch.scm` 的 `isearch-loop`：进入时先 apply 初始状态，之后
+每轮 `next-event`；Enter/C-g 先经 `isearch-apply!` 清理再以 status 退出。
+overlay id 放在一个 box 里，供 `isearch-run` 的异常清理读取。
+
+- 每次循环都经 `next-event`，`%next-event` 在阻塞前 commit，所以 point 移动、
+  overlay 和 echo 会被自然发布；不额外调 `%redisplay`。
+- 清理：接受/取消由 `isearch-apply!` 移除 overlay；`isearch-run` 的 `with-handler`
+  调 `isearch-safe-cleanup!`，恢复 origin、清 echo 后重新抛出。
+
+实现落点：
+
+| 文件 | 内容 |
+|---|---|
+| `crates/zako-lisp/src/search.rs` | 字面量匹配纯函数与 Rust 单测 |
+| `crates/zako-lisp/src/native/search.rs` | `%buffer-search-forward` / `-backward` |
+| `crates/zako-lisp/src/native/buffer.rs` | `%overlay-remove` |
+| `lisp/core/isearch.scm` | 状态机、交互循环、业务函数、命令注册 |
+| `lisp/core/faces.scm` / `init.scm` | 两个 face、`C-s` / `C-r` 绑定 |
+
+## 6. 高亮
+
+- 新增 face：
+  - `isearch`：当前匹配，建议 `light-yellow` 背景 + 黑色前景。
+  - `isearch-fail`：失败时保留的最后匹配，建议 `light-red` 背景。
+- 同一时刻最多一个搜索 overlay（当前匹配）。
+- **本轮不做 lazy highlight 全部可见匹配**：需要额外扫全 buffer、按视口裁剪，还要
+  处理匹配数量上限；留作后续增量，不影响状态机接口。
+- overlay 与语法高亮/诊断走不同通道（`layout.rs` 已按 overlay → face run 叠加），
+  不互相清空。
+
+## 7. 测试计划
+
+### 7.1 Rust 单测
+
+放在搜索原语旁（`crates/zako-lisp/src/search.rs` 或 `native/search.rs` 的
+`#[cfg(test)]`）：
+
+已落地 7 个 Rust 单测（`crates/zako-lisp/src/search.rs`）：
+
+- 基本前后向、边界（0、末尾）。
+- 大小写敏感/不敏感（含 `É`/`é`）；smart-case 由 Scheme 测。
+- CJK、emoji：返回的 char index 不按字节切坏。
+- 非重叠重复：`"aaa"` 里搜 `"aa"`，重复前进只命中一次。
+- 空查询、越界 start 的行为。
+- `%overlay-remove` 由 core-test 断言“删一次成功、再删返回 `#f`”。
+
+### 7.2 `lisp/tests/core-test.scm`
+
+- 原语级：CJK 前后向范围、空查询、`%overlay-remove` 的幂等性。
+- 不依赖按键。
+
+### 7.3 `lisp/tests/collab/isearch.scm`
+
+- 直接调 `search-forward` / `search-backward`：point、返回值、smart-case。
+- 直接调 `isearch-transition`：追加/退格/C-s/C-r/Enter/C-g 的状态变化；回绕与失败。
+- 取消/接受的状态断言；交互层的 echo/overlay 由 TUI PTY 覆盖。
+
+### 7.4 TUI PTY
+
+`crates/zako/tests/tui/` 的 3 个用例：
+
+- `tui_isearch_finds_and_accepts`：`C-s` + 输入 + Enter；光标落在匹配 start；
+  重复 `C-s` 前进。
+- `tui_isearch_cancels_with_c_g`：搜索中光标跟随匹配，`C-g` 回到起点。
+- `tui_isearch_reports_failure_and_wrap`：`[Wrapped]` 瞬时提示、失败提示与光标保持。
+
+`C-r` 的方向切换由 collab 状态机断言覆盖，未单独做 PTY 用例。
+
+### 7.5 人工验收
+
+```powershell
+target\debug\zako.exe lisp\tests\fixtures\cjk.txt
+# C-s 输入片段；C-s 重复；C-r 反向；Backspace；Enter；再 C-s 用上次查询；C-g
+```
+
+用 `--dump-frame=ansi` 可复核颜色。
+
+## 8. 文档更新
+
+已同步：
+
+- [`design.md`](design.md)：M4 状态；“偏离”表增加 isearch 条目（非重叠匹配、
+  忽略其他键、Esc 取消、单匹配高亮）。
+- [`impl.md`](impl.md)：M4 状态与 §6.7 实现取舍。
+- [`architecture.md`](architecture.md) §9：标注 isearch 已用嵌套循环落地。
+- [`testing.md`](testing.md)：新脚本、TUI 用例与实现位置。
+- `README.md` / `README.zh-CN.md`：快捷键与功能列表。
+
+## 9. 实施顺序（已完成）
+
+1. **原语**：`regex` 依赖、搜索纯函数、`%buffer-search-*`、`%overlay-remove`，
+   带 Rust 单测。
+2. **face 与状态机**：`faces.scm` 两个 face；`isearch.scm` 的 transition/run-query/
+   apply；collab 脚本测纯函数。
+3. **交互循环**：`C-s`/`C-r` 绑定、Enter/C-g/Backspace/paste/忽略键、回绕与失败、
+   清理路径；TUI PTY 用例。
+4. **文档与验证**：同步上述文档，`cargo xtask check --offline` 与
+   `cargo xtask test --offline` 通过。
+
+## 10. 风险与开放问题
+
+- **regex 依赖**：已确认并加入 workspace（`=1.13.2`），用于 Unicode 大小写折叠。
+- **性能**：每次按键编译正则并扫描全 buffer；普通文件可接受，超大文件可能可感知。
+  后续可缓存编译结果或按 buffer version 缓存。
+- **重复/重叠语义**：本轮明确非重叠；如果用户需要 Emacs 式重叠匹配，只改
+  `isearch-run-query` 的推进参数。
+- **异步改动**：搜索期间 CLI eval / LSP 事件可能改 buffer；下一个按键会重新搜索，
+  但当前 overlay 可能短暂指向旧范围。buffer 被切走或杀掉时，下一轮检测到
+  `current-buffer` 变化就中止搜索，不继续操作旧 buffer。
+- **终端流控**：Unix 上 `C-s` 可能被 IXON 吞掉；crossterm raw mode 预期已关闭
+  流控，需要真终端验收时确认。
+- **lazy highlight**：不在本轮；如果后续加，原语增加批量搜索入口，不改状态机。

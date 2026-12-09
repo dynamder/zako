@@ -25,14 +25,14 @@ zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我�
 ## 当前状态
 
 zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
-磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 的 isearch 和完整
-kill ring 尚未实现，当前 kill/yank 只有单槽。单会话 daemon 和远程 TUI/CLI 客户端
-是实验性功能，目前已经可用。
+磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 部分完成：字面量
+isearch（`C-s`/`C-r`）已可用；完整 kill ring 尚未实现，当前 kill/yank 只有单槽。
+单会话 daemon 和远程 TUI/CLI 客户端是实验性功能，目前已经可用。
 
-目前可用：打开、编辑、保存文件；`scm-mode` 的缩进、electric pair、注释、
-sexp/defun 导航和求值；`define-command`、`M-x`、`C-x C-e`、`load-file`；
-tree-sitter 高亮；LSP 诊断、`M-.` 跳转定义和 hover。真正使用 LSP 需要安装
-`steel-language-server`。
+目前可用：打开、编辑、保存文件；带 smart-case、回绕和失败高亮的增量搜索；
+`scm-mode` 的缩进、electric pair、注释、sexp/defun 导航和求值；`define-command`、
+`M-x`、`C-x C-e`、`load-file`；tree-sitter 高亮；LSP 诊断、`M-.` 跳转定义和 hover。
+真正使用 LSP 需要安装 `steel-language-server`。
 
 ## 快速开始
 
@@ -88,6 +88,8 @@ cargo xtask ci
 
 - **编辑**——基于 rope 的 buffer、按 grapheme cluster 移动和删除、undo、marker/overlay、
   UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
+- **搜索**——字面量增量搜索（`C-s` / `C-r`），支持 smart-case、回绕和失败高亮；
+  交互在 Scheme 侧，Rust 只负责找匹配。
 - **窗口**——分屏、minibuffer、mode line、major/minor mode、hook、buffer-local 变量，
   全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
@@ -123,6 +125,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 
 | 键 | 命令 |
 |---|---|
+| `C-s` / `C-r` | 向前 / 向后增量搜索（`Enter` 接受，`C-g` 取消） |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | 打开 / 保存 / 另存为 |
 | `C-x C-c` | 保存并退出（`F10`、`Ctrl-Q` 兜底） |
 | `C-x b` / `C-x k` | 切换 / 杀掉 buffer |

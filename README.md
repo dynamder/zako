@@ -27,14 +27,15 @@ Zako will mainly target Windows and Linux, and try my best to make macos work(I 
 
 zako is an early prototype. Milestones M0–M3 are complete, M5 is partially done, and the
 M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed, though
-L4/L5 are incomplete (imenu, completion). M4 — isearch and a full kill ring — is not
-implemented yet; kill/yank currently uses a single slot. A single-session daemon with
-remote TUI/CLI clients is experimental but already usable.
+L4/L5 are incomplete (imenu, completion). M4 is partially done: literal `isearch`
+(`C-s`/`C-r`) works; a full kill ring is still missing, so kill/yank uses a single slot.
+A single-session daemon with remote TUI/CLI clients is experimental but already usable.
 
-What works today: open, edit, and save files; `scm-mode` with indentation, electric
-pairs, comments, sexp/defun navigation, and evaluation; user commands via
-`define-command`, `M-x`, `C-x C-e`, and `load-file`; tree-sitter highlighting; LSP
-diagnostics, go-to-definition (`M-.`), and hover. Real LSP features require
+What works today: open, edit, and save files; incremental search with smart-case,
+wrapping, and failure highlighting; `scm-mode` with indentation, electric pairs,
+comments, sexp/defun navigation, and evaluation; user commands via `define-command`,
+`M-x`, `C-x C-e`, and `load-file`; tree-sitter highlighting; LSP diagnostics,
+go-to-definition (`M-.`), and hover. Real LSP features require
 `steel-language-server` to be installed.
 
 ## Quickstart
@@ -93,6 +94,8 @@ Add `--offline` to any xtask command when building without network access.
 
 - **Editing** — rope-backed buffers, grapheme-cluster cursor movement and deletion,
   undo, markers/overlays, UTF-8/UTF-16/GBK detection with CRLF/BOM preserved.
+- **Search** — incremental literal isearch (`C-s` / `C-r`) with smart-case, wrapping,
+  and a failure highlight; Scheme owns the interaction, Rust only finds matches.
 - **Windows** — splits, minibuffer, mode line, major/minor modes, hooks, and
   buffer-local variables implemented in Scheme.
 - **Scheme runtime** — a command loop driven by an editable Scheme core; commands,
@@ -131,6 +134,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 
 | Key | Command |
 |---|---|
+| `C-s` / `C-r` | incremental search forward / backward (`Enter` accept, `C-g` cancel) |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | open / save / save as |
 | `C-x C-c` | save and exit (`F10`, `Ctrl-Q` as fallback) |
 | `C-x b` / `C-x k` | switch / kill buffer |

@@ -258,8 +258,10 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 
 - 多 frame（每 client 一个 frame）与 per-window point。
 - 扩展框架：服务依赖、生命周期、热重载；LSP 的设计作为单独文档。
-- `recursive-edit`、isearch 等需要真正状态机的交互。
-- `unread-command-events` 式的输入回放：isearch / 复杂 modal 交互需要；task await 不需要，因为它不消费输入。
+- `recursive-edit` 等需要真正状态机的交互；isearch 已用嵌套 Scheme 循环落地，见
+  [`isearch.md`](isearch.md)。
+- `unread-command-events` 式的输入回放：复杂 modal 交互需要；isearch 用嵌套循环
+  避开，task await 不需要，因为它不消费输入。
 - 测试迁移到命令级 Scheme 脚本；`.zkeys` 执行器已删除。
 - 确定性重放（消息日志 + 副作用录制）。
 - daemon 崩溃后的会话恢复 / autosave。
