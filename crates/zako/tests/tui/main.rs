@@ -163,6 +163,126 @@ fn tui_splits_windows_with_c_x_3() {
 }
 
 #[test]
+fn tui_isearch_finds_and_accepts() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-forward.txt");
+    fs::write(&fixture, "alpha beta gamma beta\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-forward.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("alpha beta gamma beta");
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"beta");
+    tui.wait_for("I-search: beta");
+    tui.wait_for_cursor(0, 6);
+    tui.send(b"\r");
+    tui.wait_for_absent("I-search:");
+    assert_eq!(
+        tui.cursor(),
+        (0, 6),
+        "forward accept leaves point at the match start"
+    );
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search: beta");
+    tui.send(b"\x13");
+    tui.wait_for_cursor(0, 17);
+    tui.send(b"\r");
+    tui.wait_for_absent("I-search:");
+    assert_eq!(
+        tui.cursor(),
+        (0, 17),
+        "repeating the search moves to the next match"
+    );
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_isearch_cancels_with_c_g() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-cancel.txt");
+    fs::write(&fixture, "alpha beta gamma\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-cancel.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("alpha beta gamma");
+
+    tui.send(b"\x13gamma");
+    tui.wait_for("I-search: gamma");
+    assert_eq!(tui.cursor(), (0, 11), "incremental search moves point");
+
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+    assert_eq!(tui.cursor(), (0, 0), "cancel restores the start point");
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_isearch_reports_failure_and_wrap() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-wrap.txt");
+    fs::write(&fixture, "alpha beta gamma\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-wrap.txt\") \
+         (%session-focus-buffer! (current-buffer)) \
+         (%set-buffer-point! (current-buffer) 16))",
+    );
+    tui.wait_for("alpha beta gamma");
+    tui.wait_for_cursor(0, 16);
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"a");
+    tui.wait_for("[Wrapped]");
+    tui.send(b"lpha");
+    tui.wait_for("I-search: alpha");
+    tui.wait_for_cursor(0, 0);
+    tui.wait_for("L1:1");
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"zzz");
+    tui.wait_for("Failing I-search: zzz");
+    tui.wait_for_cursor(0, 16);
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"alpha");
+    tui.wait_for_cursor(0, 0);
+    tui.send(b"x");
+    tui.wait_for("Failing I-search: alphax");
+    tui.send(b"\x12");
+    tui.wait_for("Failing I-search backward: alphax");
+    tui.wait_for_cursor(0, 0);
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
 fn tui_quit_restores_the_terminal() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

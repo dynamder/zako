@@ -253,6 +253,12 @@ impl Tui {
         parser.screen().cursor_position()
     }
 
+    pub fn wait_for_cursor(&self, row: u16, col: u16) {
+        self.wait_until(&format!("cursor at ({row}, {col})"), |_| {
+            self.cursor() == (row, col)
+        });
+    }
+
     pub fn alternate_screen(&self) -> bool {
         let parser = self.screen.lock().expect("screen lock");
         parser.screen().alternate_screen()

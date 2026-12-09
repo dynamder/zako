@@ -184,6 +184,26 @@
   (%overlay-clear (current-buffer))
   (%redisplay))
 
+(let ((id (%overlay-add (current-buffer) 1 4 "accent")))
+  (check-true "overlay-remove deletes by id" (%overlay-remove (current-buffer) id))
+  (check "overlay-remove is idempotent" #f (%overlay-remove (current-buffer) id)))
+
+;; --- literal search --------------------------------------------------------
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "你好 abc 你好")
+(check "search-forward finds wide text"
+       (vector 7 9)
+       (%buffer-search-forward (current-buffer) 1 "你好" #t))
+(check "search-backward finds wide text"
+       (vector 0 2)
+       (%buffer-search-backward (current-buffer) 8 "你好" #t))
+(check "search misses" (vector) (%buffer-search-forward (current-buffer) 0 "zzz" #t))
+(check "search ignores empty query"
+       (vector)
+       (%buffer-search-forward (current-buffer) 0 "" #t))
+
 ;; --- async events ----------------------------------------------------------
 
 (let ((seen ""))

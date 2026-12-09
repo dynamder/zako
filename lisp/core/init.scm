@@ -14,6 +14,7 @@
 (require "modes.scm")
 (require "minibuffer.scm")
 (require "commands.scm")
+(require "isearch.scm")
 (require "tasks.scm")
 (require "state.scm")
 (require "scm.scm")
@@ -76,6 +77,10 @@
   (define-key global-map (kbd "C-x o") 'other-window)
   (define-key global-map (kbd "C-x 0") 'delete-window)
   (define-key global-map (kbd "C-x 1") 'delete-other-windows)
+
+  ;; Search
+  (define-key global-map (kbd "C-s") 'isearch-forward)
+  (define-key global-map (kbd "C-r") 'isearch-backward)
 
   ;; Misc
   (define-key global-map (kbd "M-x") 'execute-extended-command)

@@ -19,6 +19,11 @@
 (%define-face "warning" "light-yellow" "" #f #f #t #f)
 (%define-face "info" "light-blue" "" #f #f #t #f)
 
+;; Search highlights carry the signal in the background so the underlying
+;; syntax colour still reads through.
+(%define-face "isearch" "black" "light-yellow" #f #f #f #f)
+(%define-face "isearch-fail" "black" "light-red" #f #f #f #f)
+
 ;; Severity → face policy. Rust renders diagnostics through this table instead
 ;; of hard-coding names, so a theme only has to change this file.
 (%set-diagnostic-face! 1 (%face-id "error"))
