@@ -72,6 +72,13 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 ## 4. Buffer / 编辑
 
 - 内部 UTF-8 + `\n`；`ropey` char index。
+- 位置类型：`zako-core::pos::{CharPos, BytePos, CellPos}` 区分 buffer char、
+  UTF-8 byte 和显示 cell；range 同理。tree-sitter 的 `byte_of`/`char_of` 是
+  唯一允许的显式转换点，渲染的 `FaceRun` 用 `ByteRange`/`CellRange`。
+- Buffer 的 `point`/`mark`/`rope` 私有；point/mark 只能经 `set_point`/`set_mark`
+  写入并按 buffer 末尾 clamp。Window 字段私有，`start` 只能经
+  `Editor::set_window_start` 写入（同样 clamp）；Editor 的 slotmap 与
+  selected frame 只暴露访问器。
 - 光标移动、`C-d`、`Backspace`、选区端点都按 grapheme cluster；组合字符/ZWJ 不拆。
 - Undo 是逆操作日志；命令循环在命令前插 boundary，连续 self-insert 合并成一组。
 - marker/overlay 保留插入/删除调整逻辑；overlay 已通过 `%overlay-add` /

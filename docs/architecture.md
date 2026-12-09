@@ -83,7 +83,9 @@ ClientMessage ──▶ update (Scheme, owner thread)
 ```
 
 - **Model** 是 `zako_core::Editor`：buffers、windows、frame、faces、display options，
-  以及 `chrome`（minibuffer/echo 的可观测投影）。只有一个锁。
+  以及 `chrome`（minibuffer/echo 的可观测投影）。只有一个锁。slotmap 与
+  selected frame 是私有状态，外部只能通过访问器读写；buffer point / window start
+  由方法维护不变量（不允许越界或悬垂窗口）。
 - **Update** 是 `lisp/core` 的命令循环与事件处理，运行在 owner 线程。
 - **finalize** 是唯一允许在 view 之前改 model 的阶段。
 - **View** 是 `zako_render::build_frame(&Editor) -> FrameDisplay`。
