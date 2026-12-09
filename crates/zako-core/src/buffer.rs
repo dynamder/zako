@@ -1,8 +1,10 @@
 //! A single text buffer: rope, point, markers, overlays, undo and the file
 //! metadata needed to round-trip bytes.
 
+use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use ropey::Rope;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,6 +26,23 @@ pub enum BufferVisibility {
     Private(ClientId),
 }
 
+/// Disk fingerprint captured when the buffer was read or last written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskStamp {
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+impl DiskStamp {
+    fn read(path: &Path) -> Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        })
+    }
+}
+
 #[derive(Debug)]
 pub struct Buffer {
     pub name: String,
@@ -36,6 +55,9 @@ pub struct Buffer {
     pub overlays: OverlaySet,
     pub undo: UndoLog,
     pub modified: bool,
+    /// Fingerprint of the file as last read or written; `None` when the buffer
+    /// has never observed its file on disk.
+    pub disk: Option<DiskStamp>,
     pub version: u64,
     pub eol: Eol,
     pub encoding: TextEncoding,
@@ -65,6 +87,7 @@ impl Buffer {
             overlays: OverlaySet::default(),
             undo: UndoLog::default(),
             modified: false,
+            disk: None,
             version: 0,
             eol: Eol::Lf,
             encoding: TextEncoding::utf8(),
@@ -94,6 +117,7 @@ impl Buffer {
         buffer.eol = data.eol;
         buffer.encoding = data.encoding;
         buffer.modified = false;
+        buffer.disk = Some(DiskStamp::read(path)?);
         Ok(buffer)
     }
 
@@ -427,16 +451,58 @@ impl Buffer {
     }
 
     pub fn save(&mut self) -> Result<usize> {
+        self.save_checked(false)
+    }
+
+    /// Save even when the file changed on disk since the buffer last saw it.
+    pub fn save_force(&mut self) -> Result<usize> {
+        self.save_checked(true)
+    }
+
+    fn save_checked(&mut self, force: bool) -> Result<usize> {
         let path = self.file.clone().ok_or_else(|| {
             CoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "buffer is not visiting a file",
             ))
         })?;
+        if !force {
+            self.ensure_disk_unchanged(&path)?;
+        }
         let written = encoding::write_file(&path, &self.rope.to_string(), self.eol, self.encoding)?;
+        self.disk = Some(DiskStamp::read(&path)?);
         self.modified = false;
         self.version = self.version.wrapping_add(1);
         Ok(written)
+    }
+
+    fn ensure_disk_unchanged(&self, path: &Path) -> Result<()> {
+        let Some(recorded) = self.disk else {
+            return Ok(());
+        };
+        let current = match DiskStamp::read(path) {
+            Ok(current) => current,
+            Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(CoreError::StaleFile(path.to_path_buf()));
+            }
+            Err(error) => return Err(error),
+        };
+        if current != recorded {
+            return Err(CoreError::StaleFile(path.to_path_buf()));
+        }
+        Ok(())
+    }
+
+    /// Whether the file on disk differs from the last state this buffer saw.
+    pub fn is_stale(&self) -> Result<bool> {
+        let (Some(path), Some(recorded)) = (self.file.as_deref(), self.disk) else {
+            return Ok(false);
+        };
+        match DiskStamp::read(path) {
+            Ok(current) => Ok(current != recorded),
+            Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<usize> {
@@ -446,6 +512,7 @@ impl Buffer {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        self.disk = Some(DiskStamp::read(path)?);
         self.modified = false;
         self.version = self.version.wrapping_add(1);
         Ok(written)
@@ -590,5 +657,89 @@ mod tests {
         assert!(buffer.save().is_err());
         assert!(buffer.modified, "a failed save must keep the dirty flag");
         assert!(!path.exists(), "a failed save must not create the file");
+    }
+
+    #[test]
+    fn external_change_makes_save_stale_and_force_wins() {
+        let dir = crate::test_support::dir("buffer-stale-save");
+        let path = dir.join("doc.txt");
+        std::fs::write(&path, "on disk").unwrap();
+        let mut buffer = Buffer::open(&path).unwrap();
+        buffer.insert(0, "local ").unwrap();
+
+        std::fs::write(&path, "changed externally").unwrap();
+        assert!(buffer.is_stale().unwrap());
+        let result = buffer.save();
+        assert!(
+            matches!(result, Err(CoreError::StaleFile(ref stale)) if stale == &path),
+            "expected StaleFile, got {result:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "changed externally"
+        );
+        assert!(buffer.modified, "a stale save must keep the dirty flag");
+        assert_eq!(buffer.text(), "local on disk");
+
+        buffer.save_force().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "local on disk");
+        assert!(!buffer.modified);
+        assert!(!buffer.is_stale().unwrap());
+        buffer.save().unwrap();
+    }
+
+    #[test]
+    fn save_after_success_detects_later_external_write() {
+        let dir = crate::test_support::dir("buffer-save-then-stale");
+        let path = dir.join("doc.txt");
+        let mut buffer = Buffer::from_text("doc.txt", "one");
+        buffer.file = Some(path.clone());
+        buffer.insert(0, "x").unwrap();
+        buffer.save().unwrap();
+
+        std::fs::write(&path, "two words").unwrap();
+        let result = buffer.save();
+        assert!(
+            matches!(result, Err(CoreError::StaleFile(ref stale)) if stale == &path),
+            "expected StaleFile, got {result:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two words");
+        assert_eq!(buffer.text(), "xone");
+    }
+
+    #[test]
+    fn deleted_file_is_stale() {
+        let dir = crate::test_support::dir("buffer-deleted-stale");
+        let path = dir.join("doc.txt");
+        std::fs::write(&path, "gone").unwrap();
+        let mut buffer = Buffer::open(&path).unwrap();
+        buffer.insert(0, "x").unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(buffer.is_stale().unwrap());
+        let result = buffer.save();
+        assert!(
+            matches!(result, Err(CoreError::StaleFile(ref stale)) if stale == &path),
+            "expected StaleFile, got {result:?}"
+        );
+        assert!(!path.exists(), "a stale save must not recreate the file");
+    }
+
+    #[test]
+    fn save_as_updates_disk_state() {
+        let dir = crate::test_support::dir("buffer-save-as-stamp");
+        let path = dir.join("new.txt");
+        let mut buffer = Buffer::from_text("old.txt", "content");
+        buffer.save_as(&path).unwrap();
+        assert_eq!(buffer.name, "new.txt");
+        assert!(!buffer.is_stale().unwrap());
+        buffer.save().unwrap();
+
+        std::fs::write(&path, "changed externally").unwrap();
+        assert!(buffer.is_stale().unwrap());
+        assert!(matches!(
+            buffer.save(),
+            Err(CoreError::StaleFile(ref stale)) if stale == &path
+        ));
     }
 }

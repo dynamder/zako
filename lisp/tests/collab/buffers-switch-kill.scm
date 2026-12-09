@@ -16,7 +16,7 @@
 (check-line "a line" 1 "aaa")
 (check-mode-line "a mode line" " session-buffer-a.txt  Text  L1:4  *")
 
-(kill-buffer "session-buffer-a.txt")
+(kill-buffer-force "session-buffer-a.txt")
 (check-mode-line "scratch after kill" " *scratch*  Scheme  L1:1  -")
 
 (switch-to-buffer "session-buffer-b.txt")

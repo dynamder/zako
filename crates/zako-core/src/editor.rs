@@ -179,12 +179,21 @@ impl Editor {
     }
 
     pub fn unique_buffer_name(&self, base: &str) -> String {
-        if !self.buffers.values().any(|buffer| buffer.name == base) {
+        self.unique_buffer_name_except(base, None)
+    }
+
+    fn unique_buffer_name_except(&self, base: &str, except: Option<BufferId>) -> String {
+        let taken = |name: &str| {
+            self.buffers
+                .iter()
+                .any(|(id, buffer)| Some(id) != except && buffer.name == name)
+        };
+        if !taken(base) {
             return base.to_string();
         }
         for index in 2..1000 {
             let candidate = format!("{base}<{index}>");
-            if !self.buffers.values().any(|buffer| buffer.name == candidate) {
+            if !taken(&candidate) {
                 return candidate;
             }
         }
@@ -459,9 +468,17 @@ impl Editor {
         buffer.save()
     }
 
-    pub fn save_buffer_as(&mut self, id: BufferId, path: &Path) -> Result<usize> {
+    pub fn save_buffer_force(&mut self, id: BufferId) -> Result<usize> {
         let buffer = self.buffer_mut(id)?;
-        buffer.save_as(path)
+        buffer.save_force()
+    }
+
+    pub fn save_buffer_as(&mut self, id: BufferId, path: &Path) -> Result<usize> {
+        let written = self.buffer_mut(id)?.save_as(path)?;
+        let base = self.buffer(id)?.name.clone();
+        let unique = self.unique_buffer_name_except(&base, Some(id));
+        self.buffer_mut(id)?.name = unique;
+        Ok(written)
     }
 
     pub fn window_file_path(&self, window: WindowId) -> Option<PathBuf> {
@@ -562,6 +579,38 @@ mod tests {
         editor.kill_buffer(other).unwrap();
         assert_eq!(editor.current_buffer().name, "*scratch*");
         assert_eq!(editor.selected_window().buffer, editor.current_buffer_id());
+    }
+
+    #[test]
+    fn save_as_keeps_buffer_names_unique() {
+        let dir = crate::test_support::dir("editor-save-as-unique");
+        let first_dir = dir.join("one");
+        let second_dir = dir.join("two");
+        std::fs::create_dir(&first_dir).unwrap();
+        std::fs::create_dir(&second_dir).unwrap();
+        let first_file = first_dir.join("same.txt");
+        let second_file = second_dir.join("same.txt");
+        std::fs::write(&first_file, "one").unwrap();
+        std::fs::write(&second_file, "two").unwrap();
+        let mut editor = Editor::new((80, 24));
+        let first = editor.open_file(&first_file).unwrap();
+        let second = editor.open_file(&second_file).unwrap();
+        assert_ne!(
+            editor.buffer(first).unwrap().name,
+            editor.buffer(second).unwrap().name
+        );
+
+        let target_dir = dir.join("elsewhere");
+        std::fs::create_dir(&target_dir).unwrap();
+        let target = target_dir.join("same.txt");
+        editor.save_buffer_as(second, &target).unwrap();
+
+        assert_eq!(editor.buffer(first).unwrap().name, "same.txt");
+        assert_eq!(editor.buffer(second).unwrap().name, "same.txt<2>");
+        assert_eq!(editor.buffer(second).unwrap().file, Some(target.clone()));
+        assert_eq!(editor.find_buffer_by_name("same.txt"), Some(first));
+        assert_eq!(editor.find_buffer_by_name("same.txt<2>"), Some(second));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
     }
 
     #[test]

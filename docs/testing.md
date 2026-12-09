@@ -42,8 +42,10 @@ collab 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
   `(save-buffers-and-quit "n" '())`。
 
 需要“函数告诉调用方还差什么”的场景用返回值表达，例如
-`save-buffers-and-quit` 返回 `'quit`、`'canceled` 或 `(needs-path BUFFER)`；
-交互包装看到 `needs-path` 才去 prompt。
+`save-buffers-and-quit` 返回 `'quit`、`'canceled`、`(needs-path BUFFER)` 或
+`(stale BUFFER)`；交互包装看到 `needs-path` 才去 prompt，看到 `stale` 确认后
+force 保存并重试。`kill-buffer` 对已修改 buffer 返回 `#f` 并保留 buffer，
+`kill-buffer-force` 才真正删除。
 
 ## 2. 测试脚本
 

@@ -316,9 +316,24 @@
         (write-file path))))
 
 (define (save-buffer-interactive)
-  (if (save-current-buffer)
-      #t
-      (write-file-interactive)))
+  (let ((result
+         (with-handler
+           (lambda (error)
+             (if (stale-file-error? error)
+                 'stale
+                 (begin (error-message (value->string error)) 'error)))
+           (save-current-buffer))))
+    (cond
+      ((eq? result 'stale)
+       (if (string-prefix?
+            "y"
+            (read-from-minibuffer
+             "File changed on disk; save anyway? (y/n) " ""))
+           (begin (save-current-buffer #t) #t)
+           (begin (message "save cancelled") #f)))
+      ((eq? result 'error) #f)
+      (result #t)
+      (else (write-file-interactive)))))
 
 (define (insert-file path)
   (insert-file-contents path))
@@ -343,58 +358,101 @@
         (message "Cancelled")
         (switch-to-buffer name))))
 
+(define (kill-buffer-force name)
+  (let ((buffer (find-buffer name)))
+    (if buffer
+        (begin
+          (kill-buffer-object buffer)
+          (message (string-append "Killed " name))
+          #t)
+        (begin
+          (message (string-append "No buffer: " name))
+          #f))))
+
 (define (kill-buffer name)
-  (let* ((current (current-buffer))
-         (buffer (find-buffer name)))
+  (let ((buffer (find-buffer name)))
     (cond
-      ((not buffer) (message (string-append "No buffer: " name)))
-      ((equal? name (buffer-name current))
-       (kill-buffer-object current)
-       (message (string-append "Killed " name)))
-      (else
-        (kill-buffer-object buffer)
-        (message (string-append "Killed " name))))))
+      ((not buffer) (message (string-append "No buffer: " name)) #f)
+      ((buffer-modified? buffer)
+       (message (string-append "Buffer " name " modified; kill anyway?"))
+       #f)
+      (else (kill-buffer-force name)))))
 
 (define (kill-buffer-interactive)
   (let ((name (completing-read "Kill buffer: " "" (buffer-names))))
     (if (string=? name "")
         (message "Cancelled")
-        (kill-buffer name))))
+        (let ((buffer (find-buffer name)))
+          (cond
+            ((not buffer) (kill-buffer name))
+            ((buffer-modified? buffer)
+             (if (string-prefix?
+                  "y"
+                  (read-from-minibuffer
+                   (string-append "Buffer " name " modified; kill anyway? (y/n) ")
+                   ""))
+                 (kill-buffer-force name)
+                 (message (string-append "Buffer " name " not killed"))))
+            (else (kill-buffer name)))))))
 
 (define (modified-buffers)
   (filter (lambda (buffer) (buffer-modified? buffer)) (buffer-list)))
 
-;; `path` is only used for buffers without a file. An empty path cancels the
-;; save; the caller decides what that means.
-(define (save-buffer-object buffer path)
-  (if (buffer-file-name buffer)
-      (begin
-        (%buffer-save! buffer)
-        (message (string-append "Wrote " (buffer-file-name buffer)))
-        #t)
-      (if (string=? path "")
-          #f
-          (begin
-            (%buffer-save-as! buffer (expand-file-name path))
-            (message (string-append "Wrote " path))
-            #t))))
+(define (stale-result? result)
+  (and (pair? result) (eq? (car result) 'stale)))
 
-;; Returns 'saved, 'failed, or (needs-path BUFFER) for an unnamed buffer with
-;; no path left in `paths`.
+;; Writes the visiting file. Returns the byte count, or (stale BUFFER) when the
+;; file changed on disk and FORCE is false.
+(define (save-file-buffer buffer force)
+  (if force
+      (%buffer-save-force! buffer)
+      (with-handler
+        (lambda (error)
+          (if (stale-file-error? error)
+              (list 'stale buffer)
+              (error (value->string error))))
+        (%buffer-save! buffer))))
+
+;; `path` is only used for buffers without a file. An empty path cancels the
+;; save; the caller decides what that means. Optional FORCE overwrites a file
+;; that changed on disk.
+(define (save-buffer-object buffer path . options)
+  (let ((force (if (null? options) #f (car options))))
+    (if (buffer-file-name buffer)
+        (let ((result (save-file-buffer buffer force)))
+          (if (stale-result? result)
+              result
+              (begin
+                (message (string-append "Wrote " (buffer-file-name buffer)))
+                #t)))
+        (if (string=? path "")
+            #f
+            (begin
+              (%buffer-save-as! buffer (expand-file-name path))
+              (message (string-append "Wrote " path))
+              #t)))))
+
+;; Returns 'saved, 'failed, (needs-path BUFFER), or (stale BUFFER).
 (define (save-modified-buffers paths)
   (let loop ((buffers (modified-buffers)) (paths paths))
     (cond
       ((null? buffers) 'saved)
       ((buffer-file-name (car buffers))
-       (if (save-buffer-object (car buffers) "")
-           (loop (cdr buffers) paths)
-           'failed))
+       (let ((result (save-buffer-object (car buffers) "")))
+         (cond
+           ((stale-result? result) result)
+           (result (loop (cdr buffers) paths))
+           (else 'failed))))
       ((null? paths) (list 'needs-path (car buffers)))
-      ((save-buffer-object (car buffers) (car paths))
-       (loop (cdr buffers) (cdr paths)))
-      (else 'failed))))
+      (else
+        (let ((result (save-buffer-object (car buffers) (car paths))))
+          (cond
+            ((stale-result? result) result)
+            (result (loop (cdr buffers) (cdr paths)))
+            (else 'failed)))))))
 
-;; Returns 'quit, 'canceled, or (needs-path BUFFER) for the caller to resolve.
+;; Returns 'quit, 'canceled, (needs-path BUFFER), or (stale BUFFER) for the
+;; caller to resolve. A stale file is never overwritten without confirmation.
 (define (save-buffers-and-quit answer paths)
   (if (null? (modified-buffers))
       (begin (zako-quit) 'quit)
@@ -402,7 +460,8 @@
           (let ((result (save-modified-buffers paths)))
             (cond
               ((eq? result 'saved) (zako-quit) 'quit)
-              ((eq? result 'needs-path) result)
+              ((stale-result? result) result)
+              ((and (pair? result) (eq? (car result) 'needs-path)) result)
               (else (message "Quit canceled") 'canceled)))
           (begin (zako-quit) 'quit))))
 
@@ -413,15 +472,25 @@
         (if (string-prefix? "y" answer)
             (let loop ((paths '()))
               (let ((result (save-buffers-and-quit answer paths)))
-                (if (and (pair? result) (eq? (car result) 'needs-path))
-                    (let* ((buffer (car (cdr result)))
-                           (path (read-from-minibuffer
-                                  (string-append "Save buffer "
-                                                 (buffer-name buffer)
-                                                 " to file: ")
-                                  "")))
-                      (loop (append paths (list path))))
-                    result)))
+                (cond
+                  ((and (pair? result) (eq? (car result) 'needs-path))
+                   (let* ((buffer (car (cdr result)))
+                          (path (read-from-minibuffer
+                                 (string-append "Save buffer "
+                                                (buffer-name buffer)
+                                                " to file: ")
+                                 "")))
+                     (loop (append paths (list path)))))
+                  ((stale-result? result)
+                   (if (string-prefix?
+                        "y"
+                        (read-from-minibuffer
+                         "File changed on disk; save anyway? (y/n) " ""))
+                       (begin
+                         (save-buffer-object (car (cdr result)) "" #t)
+                         (loop paths))
+                       (begin (message "save cancelled") 'canceled)))
+                  (else result))))
             (save-buffers-and-quit answer '())))))
 
 ;; --- windows --------------------------------------------------------------
@@ -554,11 +623,13 @@
   delete-other-windows eval-last-sexp execute-extended-command find-file
   backward-node describe-node forward-char forward-node forward-word
   handle-event handle-key indent-for-tab-command mark-node up-node
-  insert-file keyboard-quit kill-buffer kill-line kill-region load-file
+  insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
+  kill-region load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
   recenter-top-bottom view-messages
-  run-command running? save-buffer save-buffers-and-quit scroll-down
+  run-command running? save-buffer save-buffer-object save-buffers-and-quit
+  scroll-down
   scroll-up self-insert set-kill-ring! set-mark-command set-running!
   end-of-buffer end-of-line
   switch-to-buffer write-file yank)

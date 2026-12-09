@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -26,6 +28,8 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
     #[error("encoding: {0}")]
     Encoding(String),
+    #[error("file changed on disk: {0}")]
+    StaleFile(PathBuf),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;

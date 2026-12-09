@@ -19,11 +19,17 @@
     (set-buffer buffer)
     buffer))
 
-(define (save-current-buffer)
+(define (stale-file-error? error)
+  (string-prefix? "file changed on disk" (value->string error)))
+
+(define (save-current-buffer . options)
   (let* ((buffer (current-buffer))
-         (file (buffer-file-name buffer)))
+         (file (buffer-file-name buffer))
+         (force (if (null? options) #f (car options))))
     (if file
-        (let ((written (%buffer-save! buffer)))
+        (let ((written (if force
+                           (%buffer-save-force! buffer)
+                           (%buffer-save! buffer))))
           (message (string-append "Wrote " file))
           written)
         #f)))
@@ -48,4 +54,5 @@
 (provide
   basename default-directory dirname directory-files expand-file-name
   file-directory? file-exists? insert-file-contents load-scheme-file
-  make-directory save-buffer-to-file save-current-buffer visit-file)
+  make-directory save-buffer-to-file save-current-buffer stale-file-error?
+  visit-file)

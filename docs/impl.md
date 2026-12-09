@@ -79,7 +79,13 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
   UTF-16 的编码是手写的（`encoding_rs` 只支持解码 UTF-16，不支持编码）。
   解码失败（非法字节序列）直接报错，不用替换字符打开；编码失败（目标编码
   无法表示某个字符）也不写文件，失败时保留 `modified`。
+- 保存先编码到内存，再写同目录临时文件（pid + 时间 + 计数）、`sync_all` 后 rename
+  覆盖目标；任何一步失败都删临时文件，目标保持原样。读取和每次成功写入都记录
+  mtime + size，保存前不一致（含文件被删）返回 `CoreError::StaleFile`，不写盘也不清
+  `modified`；只有显式 force 才覆盖。
 - 保存后 `modified = #f`；`save-buffer` 对未关联文件的 buffer 走 `write-file` 提示。
+  `save_as` 成功后由 `Editor` 重新做唯一命名，避免不同目录的同名文件产生重名 buffer。
+- `kill-buffer` 拒绝已修改 buffer，交互包装确认后走 `kill-buffer-force`。
 
 ## 5. Scheme 用户态
 

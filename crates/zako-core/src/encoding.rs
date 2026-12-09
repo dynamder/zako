@@ -6,8 +6,11 @@
 //! encoding, EOL style and BOM.
 
 use std::borrow::Cow;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use encoding_rs::{Encoding, GBK, UTF_8, UTF_16BE, UTF_16LE};
 
@@ -201,11 +204,16 @@ pub fn detect_eol(text: &str) -> Eol {
     if crlf > lone_lf { Eol::CrLf } else { Eol::Lf }
 }
 
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 /// Encode `text` and write it to `path`, returning the byte count written.
 ///
 /// Returns an error instead of writing if the target encoding cannot represent
 /// every character; `encoding_rs` would otherwise substitute character
 /// references and corrupt the file on the next save.
+///
+/// The write goes through a temporary file in the same directory followed by a
+/// rename, so a failure never leaves a truncated target behind.
 pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> Result<usize> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
@@ -236,8 +244,43 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
             bytes.extend_from_slice(&encoded);
         }
     }
-    fs::write(path, &bytes)?;
+    write_atomic(path, &bytes)?;
     Ok(bytes.len())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        CoreError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("cannot write to {}: not a file path", path.display()),
+        ))
+    })?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(
+        ".{}.zako-{}-{stamp}-{counter}.tmp",
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    let result = write_temp(&temp, bytes).and_then(|()| fs::rename(&temp, path));
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(CoreError::Io(error));
+    }
+    Ok(())
+}
+
+fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
@@ -324,6 +367,42 @@ mod tests {
         };
         assert!(write_file(&path, "😀\n", Eol::Lf, encoding).is_err());
         assert!(!path.exists(), "a failed encode must not create the file");
+    }
+
+    #[test]
+    fn failed_atomic_write_keeps_target_and_removes_temp() {
+        let dir = crate::test_support::dir("encoding-atomic-fail");
+        let target = dir.join("target-dir");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.txt"), "keep").unwrap();
+
+        assert!(write_file(&target, "bad", Eol::Lf, TextEncoding::utf8()).is_err());
+        assert!(target.is_dir(), "the target must be untouched");
+        assert_eq!(fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".zako-"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn atomic_write_replaces_existing_file() {
+        let dir = crate::test_support::dir("encoding-atomic-replace");
+        let path = dir.join("doc.txt");
+        fs::write(&path, "old contents").unwrap();
+        write_file(&path, "new", Eol::Lf, TextEncoding::utf8()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "new");
+        let leftovers = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().contains(".zako-"));
+        assert!(!leftovers, "temporary file left after a successful write");
     }
 
     #[test]

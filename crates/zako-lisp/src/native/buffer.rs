@@ -143,6 +143,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             } else {
                 Some(PathBuf::from(path))
             };
+            buffer.disk = None;
             Ok(())
         }
     });
@@ -436,6 +437,24 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%buffer-save!", |rt| {
         move |id: usize| -> Result<usize, SteelErr> {
             rt.editor.lock().save_buffer(id_of(id)).map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-save-force!", |rt| {
+        move |id: usize| -> Result<usize, SteelErr> {
+            rt.editor
+                .lock()
+                .save_buffer_force(id_of(id))
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-stale?", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            rt.editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .is_stale()
+                .map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-save-as!", |rt| {
