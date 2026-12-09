@@ -80,7 +80,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%client-eval-begin!", |rt| {
-        move || -> Result<(), SteelErr> { rt.begin_client_eval().map_err(err) }
+        move || -> Result<bool, SteelErr> { rt.begin_client_eval().map_err(err) }
     });
     prim(engine, &rt, "%client-eval-end!", |rt| {
         move || {

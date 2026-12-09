@@ -370,12 +370,10 @@ impl Runtime {
     }
 
     /// Set up the private context for the eval whose client is pending.
-    pub fn begin_client_eval(&self) -> Result<(), String> {
-        let request = self
-            .pending_eval
-            .lock()
-            .pop_front()
-            .ok_or_else(|| "eval has no client".to_string())?;
+    pub fn begin_client_eval(&self) -> Result<bool, String> {
+        let Some(request) = self.pending_eval.lock().pop_front() else {
+            return Ok(false);
+        };
         *self.current_eval.lock() = Some(request);
         let client = request
             .client
@@ -395,7 +393,7 @@ impl Runtime {
             buffer,
             previous_client,
         });
-        Ok(())
+        Ok(true)
     }
 
     pub fn end_client_eval(&self) {
@@ -504,6 +502,12 @@ impl Runtime {
         if self.eval_context.lock().is_some() || self.current_eval.lock().is_some() {
             self.reply_eval(QueryResult::Error(message.to_string()));
             self.end_client_eval();
+        } else if let Some(request) = self.pending_eval.lock().pop_front() {
+            self.reply(
+                request.client,
+                request.id,
+                QueryResult::Error(message.to_string()),
+            );
         }
     }
 
@@ -627,6 +631,52 @@ mod tests {
                 name: format!("client-{}", id.0),
             },
         });
+    }
+
+    #[test]
+    fn begin_client_eval_without_a_request_is_a_noop() {
+        let rt = runtime();
+        assert!(!rt.begin_client_eval().expect("eval begin"));
+    }
+
+    #[test]
+    fn interrupt_before_eval_start_answers_the_pending_request() {
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, reply_rx) = crossbeam_channel::unbounded();
+        let rt = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            zako_protocol::ReplyRoutes::new(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        while reply_rx.try_recv().is_ok() {}
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Eval {
+                id: 7,
+                source: "(+ 1 2)".to_string(),
+            },
+        });
+        rt.fail_interrupted_eval("Interrupted by user");
+        let envelope = reply_rx.try_recv().expect("interrupt reply");
+        match envelope.body {
+            ServerMessage::Reply {
+                id,
+                result: QueryResult::Error(message),
+            } => {
+                assert_eq!(id, 7);
+                assert!(message.contains("Interrupted"));
+            }
+            _ => panic!("unexpected reply"),
+        }
     }
 
     #[test]

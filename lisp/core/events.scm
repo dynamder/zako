@@ -46,14 +46,17 @@
 ;; through the transport.
 (on-async 'zako-client/eval
   (lambda (source)
-    (%client-eval-begin!)
-    (with-handler
-      (lambda (error)
-        (%client-eval-failed! (value->string error))
-        (%client-eval-end!))
-      (begin
-        (%client-eval-result! (value->string (eval (read (open-input-string source)))))
-        (%client-eval-end!)))))
+    ;; A C-g can unwind before the matching eval starts; the owner replies to
+    ;; the pending request and leaves a stale async event behind. Ignore it.
+    (if (%client-eval-begin!)
+        (with-handler
+          (lambda (error)
+            (%client-eval-failed! (value->string error))
+            (%client-eval-end!))
+          (begin
+            (%client-eval-result! (value->string (eval (read (open-input-string source)))))
+            (%client-eval-end!)))
+        #f)))
 
 (provide
   on-async off-async next-event dispatch-async!)
