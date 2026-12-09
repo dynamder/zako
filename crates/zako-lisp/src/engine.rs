@@ -265,6 +265,22 @@ mod tests {
     }
 
     #[test]
+    fn task_await_honours_interrupt() {
+        let (runtime, _tx, _replies) = test_runtime();
+        let (id, _task) = runtime.start_task("sleep");
+        let worker = runtime.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            worker.finish_task(id, TaskResult::Done);
+        });
+        runtime.request_interrupt();
+        assert!(matches!(
+            runtime.await_task(id),
+            Some((_, WaitOutcome::Interrupted))
+        ));
+    }
+
+    #[test]
     fn core_loads_and_interrupts() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
         let (runtime, _tx, _replies) = test_runtime();
