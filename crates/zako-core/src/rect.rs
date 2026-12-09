@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
+
 /// Screen rectangle in cell coordinates, origin top-left.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
     pub x: u16,
     pub y: u16,

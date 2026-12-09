@@ -2110,6 +2110,7 @@ dependencies = [
  "zako-core",
  "zako-lisp",
  "zako-platform",
+ "zako-protocol",
  "zako-render",
  "zako-tui",
 ]
@@ -2121,6 +2122,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "ropey",
+ "serde",
  "slotmap",
  "thiserror",
  "unicode-segmentation",
@@ -2149,6 +2151,7 @@ dependencies = [
  "zako-lang",
  "zako-lsp",
  "zako-platform",
+ "zako-protocol",
  "zako-render",
 ]
 
@@ -2165,10 +2168,22 @@ name = "zako-platform"
 version = "0.1.0"
 
 [[package]]
+name = "zako-protocol"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "serde",
+ "serde_json",
+ "zako-core",
+ "zako-render",
+]
+
+[[package]]
 name = "zako-render"
 version = "0.1.0"
 dependencies = [
  "parking_lot",
+ "serde",
  "unicode-segmentation",
  "unicode-width 0.2.3",
  "zako-core",
@@ -2189,11 +2204,11 @@ dependencies = [
 name = "zako-tui"
 version = "0.1.0"
 dependencies = [
- "crossbeam-channel",
  "crossterm",
  "ratatui",
  "unicode-width 0.2.3",
  "zako-core",
+ "zako-protocol",
  "zako-render",
 ]
 

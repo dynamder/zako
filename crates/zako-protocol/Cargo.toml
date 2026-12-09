@@ -1,0 +1,15 @@
+[package]
+name = "zako-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Client/server messages, queries and the client transport contract"
+
+[dependencies]
+zako-core = { workspace = true }
+zako-render = { workspace = true }
+serde = { workspace = true }
+crossbeam-channel = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

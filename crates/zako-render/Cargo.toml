@@ -10,3 +10,4 @@ zako-core = { workspace = true }
 unicode-width = { workspace = true }
 unicode-segmentation = { workspace = true }
 parking_lot = { workspace = true }
+serde = { workspace = true }

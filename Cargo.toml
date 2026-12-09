@@ -7,6 +7,7 @@ members = [
     "crates/zako-lsp",
     "crates/zako-lisp",
     "crates/zako-platform",
+    "crates/zako-protocol",
     "crates/zako-render",
     "crates/zako-spike",
     "crates/zako-tui",
@@ -24,6 +25,7 @@ zako-lang = { path = "crates/zako-lang" }
 zako-lsp = { path = "crates/zako-lsp" }
 zako-lisp = { path = "crates/zako-lisp" }
 zako-platform = { path = "crates/zako-platform" }
+zako-protocol = { path = "crates/zako-protocol" }
 zako-render = { path = "crates/zako-render" }
 zako-tui = { path = "crates/zako-tui" }
 
@@ -41,6 +43,7 @@ chardetng = "=0.1.17"
 thiserror = "=2.0.21"
 tree-sitter = "=0.26.13"
 tree-sitter-scheme = "=0.25.0"
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 
 # Debug builds of Steel spend most of their startup compiling the prelude in

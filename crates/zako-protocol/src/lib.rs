@@ -1,0 +1,145 @@
+//! Client/server messages shared by the in-process transport and the daemon.
+//!
+//! Everything here is plain data and `serde`-serializable, even though the
+//! in-process transport never actually serializes it. That constraint keeps the
+//! socket transport a drop-in replacement instead of a second protocol.
+//!
+//! Messages carry a session id from day one. The current runtime owns a single
+//! session, so it is always `SessionId(0)`; multi-session routing only fills in
+//! the field.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use zako_core::InputEvent;
+use zako_render::FrameDisplay;
+
+pub mod local;
+
+pub use local::LocalClient;
+
+pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientId(pub u64);
+
+/// Write capability. The owner thread always holds the model; a client only
+/// holds the right to send mutating messages. The epoch invalidates messages
+/// from a previous holder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lease {
+    pub holder: ClientId,
+    pub epoch: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Query {
+    /// Build a frame from the committed model; never mutates it.
+    Frame,
+    /// Monotonic version of the last committed snapshot.
+    Version,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum QueryResult {
+    Text(String),
+    Frame(Arc<FrameDisplay>),
+    Error(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ClientMessage {
+    Input(InputEvent),
+    Query { id: u64, query: Query },
+    Eval { id: u64, source: String },
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ServerMessage {
+    Frame(Arc<FrameDisplay>),
+    Reply { id: u64, result: QueryResult },
+    Status(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Envelope<T> {
+    pub session: SessionId,
+    pub body: T,
+}
+
+pub type ClientEnvelope = Envelope<ClientMessage>;
+pub type ServerEnvelope = Envelope<ServerMessage>;
+
+/// What a frontend needs from a session. TUI and CLI only speak this trait;
+/// they never touch the editor or the Scheme engine.
+pub trait Client: Send + Sync {
+    fn send(&self, message: ClientMessage);
+    /// Returns `None` when the timeout elapses or the session is gone.
+    fn recv_timeout(&self, timeout: Duration) -> Option<ServerMessage>;
+    /// Abort a running command. Idle sessions must not be interrupted.
+    fn interrupt(&self);
+    /// Ask the session to quit; the frontend still owns terminal cleanup.
+    fn quit(&self);
+    /// True once the session has published its final quit.
+    fn is_stopped(&self) -> bool;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip<T>(value: &T) -> T
+    where
+        T: Serialize + for<'de> Deserialize<'de>,
+    {
+        let json = serde_json::to_string(value).expect("serialize");
+        serde_json::from_str(&json).expect("deserialize")
+    }
+
+    #[test]
+    fn client_messages_round_trip() {
+        let messages = [
+            ClientEnvelope {
+                session: SessionId(0),
+                body: ClientMessage::Input(InputEvent::Key(zako_core::KeyInput::press("C-x"))),
+            },
+            ClientEnvelope {
+                session: SessionId(0),
+                body: ClientMessage::Query {
+                    id: 7,
+                    query: Query::Frame,
+                },
+            },
+            ClientEnvelope {
+                session: SessionId(0),
+                body: ClientMessage::Eval {
+                    id: 8,
+                    source: "(+ 1 2)".to_string(),
+                },
+            },
+            ClientEnvelope {
+                session: SessionId(0),
+                body: ClientMessage::Quit,
+            },
+        ];
+        for message in messages {
+            assert_eq!(round_trip(&message), message);
+        }
+    }
+
+    #[test]
+    fn server_frames_round_trip() {
+        let frame = Arc::new(FrameDisplay::empty((4, 2)));
+        let envelope = ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Frame(frame.clone()),
+        };
+        let back = round_trip(&envelope);
+        assert_eq!(back.body, ServerMessage::Frame(frame));
+    }
+}

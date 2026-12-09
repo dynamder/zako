@@ -10,7 +10,9 @@
 
 use std::collections::HashMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Color {
     Reset,
     Black,
@@ -33,7 +35,7 @@ pub enum Color {
     Rgb(u8, u8, u8),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Face {
     pub fg: Option<Color>,
     pub bg: Option<Color>,
@@ -64,7 +66,7 @@ impl Face {
 
 /// Stable handle for a face. `u16` so it can sit inside `Overlay` and `FaceRun`
 /// without widening the display contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct FaceId(pub u16);
 
 impl FaceId {
@@ -96,7 +98,7 @@ const BUILTIN_NAMES: [&str; FaceId::BUILTIN_COUNT as usize] = [
 ];
 
 /// Name → id registry plus the resolved faces themselves.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FaceTable {
     faces: Vec<Face>,
     names: HashMap<String, u16>,

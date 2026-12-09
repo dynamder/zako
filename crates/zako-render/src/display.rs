@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
+use serde::{Deserialize, Serialize};
 use zako_core::Rect as CoreRect;
 
 use zako_core::face::{FaceId, FaceTable};
@@ -60,7 +61,7 @@ impl RenderSlot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
@@ -85,7 +86,7 @@ impl FrameDisplay {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowDisplay {
     pub rect: Rect,
     pub buffer: u64,
@@ -98,14 +99,14 @@ pub struct WindowDisplay {
 /// One visible line, already tab-expanded and clipped to the window width.
 /// `faces` index `text` by bytes and display cells; any cell without a run
 /// keeps the base face.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LineDisplay {
     pub row: u16,
     pub text: String,
     pub faces: Vec<FaceRun>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaceRun {
     /// Byte range in the rendered text.
     pub bytes: std::ops::Range<usize>,
@@ -114,7 +115,7 @@ pub struct FaceRun {
     pub face: FaceId,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextLine {
     pub text: String,
     pub face: FaceId,

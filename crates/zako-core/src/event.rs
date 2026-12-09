@@ -1,8 +1,10 @@
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Backend-agnostic input events. `zako-tui` turns crossterm events into
 /// these; the Scheme command loop consumes them through `%next-event`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InputEvent {
     Key(KeyInput),
     Mouse {
@@ -22,14 +24,14 @@ pub enum InputEvent {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyKind {
     Press,
     Repeat,
     Release,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MouseKind {
     Down,
     Up,
@@ -59,7 +61,7 @@ impl MouseKind {
 /// A single key press in canonical zako spelling, e.g. `C-x`, `M-x`,
 /// `S-Left`, `Backspace`. The canonical form is computed by the TUI backend
 /// (see `zako_tui::input`); keymaps store the same spelling.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyInput {
     pub key: String,
     pub kind: KeyKind,
