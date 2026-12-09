@@ -8,17 +8,21 @@
 (require "messages.scm")
 (require "events.scm")
 
+(define (task-entry id)
+  (let loop ((rows (vector->list (%task-list))))
+    (cond
+      ((null? rows) #f)
+      ((= (vector-ref (car rows) 0) id) (car rows))
+      (else (loop (cdr rows))))))
+
 ;; Awaited tasks are already removed by the time this runs, so it is a no-op
-;; for them. Unawaited tasks surface here.
+;; for them. Unawaited tasks stay in the table (and in StateDoc) until someone
+;; takes the result.
 (on-async 'zako-task/done
   (lambda (id)
-    (let ((result (%task-take-result (string->number id))))
-      (if (> (vector-length result) 0)
-          (let ((kind (vector-ref result 0)))
-            (message
-              (if (> (vector-length result) 2)
-                  (string-append "Task " kind ": " (value->string (vector-ref result 2)))
-                  (string-append "Task " kind ": " (vector-ref result 1)))))))))
+    (let ((entry (task-entry (string->number id))))
+      (if entry
+          (message (string-append "Task " (vector-ref entry 1) ": " (vector-ref entry 2)))))))
 
 (define (task-list)
   (vector->list (%task-list)))
