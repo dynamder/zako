@@ -13,6 +13,58 @@ fn zako() -> Command {
     command
 }
 
+struct Daemon {
+    child: std::process::Child,
+    endpoint: String,
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Ask the daemon to pick a port and wait for it to report the real endpoint.
+/// Pre-binding a port and handing it over races with other tests.
+fn spawn_daemon() -> Daemon {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = NEXT.fetch_add(1, Ordering::SeqCst);
+    let log = root()
+        .join("target")
+        .join(format!("daemon-test-{}-{id}.log", std::process::id()));
+    let stderr = std::fs::File::create(&log).expect("create daemon log");
+    let mut child = Command::new(zako_binary())
+        .arg("--daemon")
+        .env("ZAKO_ENDPOINT", "tcp://127.0.0.1:0")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .expect("spawn daemon");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        if let Ok(text) = std::fs::read_to_string(&log)
+            && let Some(endpoint) = text.lines().find_map(|line| {
+                line.trim()
+                    .strip_prefix("zako daemon listening on ")
+                    .map(str::to_string)
+            })
+        {
+            return Daemon { child, endpoint };
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            panic!("daemon exited with {status}");
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "daemon did not report an endpoint"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn scheme_core_tests_pass() {
     let output = zako()
@@ -543,22 +595,12 @@ fn cli_eval_uses_a_private_context_buffer() {
 
 #[test]
 fn daemon_serves_private_context_to_remote_clients() {
-    use std::net::TcpListener;
-    use std::process::Stdio;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use zako_protocol::{
         Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
     };
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .expect("bind ephemeral")
-            .local_addr()
-            .expect("local addr")
-            .port()
-    }
 
     fn connect(endpoint: &str) -> Arc<RemoteClient> {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -605,15 +647,8 @@ fn daemon_serves_private_context_to_remote_clients() {
         }
     }
 
-    let port = free_port();
-    let endpoint = format!("tcp://127.0.0.1:{port}");
-    let mut child = Command::new(zako_binary())
-        .arg("--daemon")
-        .env("ZAKO_ENDPOINT", &endpoint)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn daemon");
+    let daemon = spawn_daemon();
+    let endpoint = daemon.endpoint.clone();
 
     let first = connect(&endpoint);
     assert_eq!(
@@ -630,29 +665,16 @@ fn daemon_serves_private_context_to_remote_clients() {
 
     first.send(ClientMessage::Detach);
     assert_eq!(eval(&second, 4, "(buffer-text (current-buffer))"), "");
-
-    child.kill().expect("stop daemon");
-    let _ = child.wait();
 }
 
 #[test]
 fn daemon_interrupt_stops_a_running_eval() {
-    use std::net::TcpListener;
-    use std::process::Stdio;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use zako_protocol::{
         Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
     };
-
-    fn free_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0")
-            .expect("bind ephemeral")
-            .local_addr()
-            .expect("local addr")
-            .port()
-    }
 
     fn connect(endpoint: &str) -> Arc<RemoteClient> {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -675,15 +697,8 @@ fn daemon_interrupt_stops_a_running_eval() {
         }
     }
 
-    let port = free_port();
-    let endpoint = format!("tcp://127.0.0.1:{port}");
-    let mut child = Command::new(zako_binary())
-        .arg("--daemon")
-        .env("ZAKO_ENDPOINT", &endpoint)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn daemon");
+    let daemon = spawn_daemon();
+    let endpoint = daemon.endpoint.clone();
     let client = connect(&endpoint);
 
     client.send(ClientMessage::Eval {
@@ -736,9 +751,6 @@ fn daemon_interrupt_stops_a_running_eval() {
             Some(_) | None => {}
         }
     }
-
-    child.kill().expect("stop daemon");
-    let _ = child.wait();
 }
 
 #[test]
