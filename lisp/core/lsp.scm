@@ -19,25 +19,38 @@
 (define (lsp-status)
   (message (string-append "LSP: " (%lsp-status))))
 
+;; Both commands run the request on a task thread and await it. The await does
+;; not consume input, and C-g aborts it, so a slow server no longer freezes the
+;; editor without an escape.
+(define (await-lsp kind)
+  (with-handler
+    (lambda (error) (vector kind "error" (value->string error)))
+    (%task-await (%task-spawn-lsp kind (current-buffer) (point)))))
+
 (define (lsp-goto-definition)
-  (let ((target (with-handler
-                  (lambda (error) (vector))
-                  (%lsp-definition (current-buffer) (point)))))
-    (if (= (vector-length target) 0)
-        (message "No definition")
-        (begin
-          (set-buffer (vector-ref target 0))
-          (set-auto-mode)
-          (goto-char (vector-ref target 1))
-          (message "Definition")))))
+  (let ((result (await-lsp "definition")))
+    (let ((status (vector-ref result 1)))
+      (cond
+        ((string=? status "ok")
+         (set-buffer (vector-ref result 2))
+         (set-auto-mode)
+         (goto-char (vector-ref result 3))
+         (message "Definition"))
+        ((string=? status "none") (message "No definition"))
+        ((string=? status "cancelled") (message "Definition cancelled"))
+        (else (message (string-append "LSP error: " (vector-ref result 2))))))))
 
 (define (lsp-hover)
-  (let ((text (with-handler
-                (lambda (error) (string-append "LSP error: " (value->string error)))
-                (%lsp-hover (current-buffer) (point)))))
-    (if (string=? text "")
-        (message "No hover information")
-        (message text))))
+  (let ((result (await-lsp "hover")))
+    (let ((status (vector-ref result 1)))
+      (cond
+        ((string=? status "ok")
+         (let ((text (vector-ref result 2)))
+           (if (string=? text "")
+               (message "No hover information")
+               (message text))))
+        ((string=? status "cancelled") (message "Hover cancelled"))
+        (else (message (string-append "LSP error: " (vector-ref result 2))))))))
 
 (define (lsp-show-diagnostics)
   (message (string-append "Diagnostics: "

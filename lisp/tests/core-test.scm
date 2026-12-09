@@ -195,6 +195,12 @@
 (dispatch-async! "ping" "ignored")
 (check "unhandled async reports" "Unhandled async event: ping" (current-message))
 
+;; --- tasks -----------------------------------------------------------------
+
+(let ((result (%task-await (%task-spawn-sleep 1))))
+  (check "task kind" "sleep" (vector-ref result 0))
+  (check "task status" "ok" (vector-ref result 1)))
+
 ;; --- summary -------------------------------------------------------------
 
 (message (string-append "core tests passed: " (number->string *checks*) " checks"))

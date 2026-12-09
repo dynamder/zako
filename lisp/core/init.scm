@@ -15,6 +15,7 @@
 (require "minibuffer.scm")
 (require "commands.scm")
 (require "lsp.scm")
+(require "tasks.scm")
 (require "scm.scm")
 (require "command-loop.scm")
 
