@@ -181,7 +181,8 @@ CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR �
 ```
 crates/zako-core      rope buffer、grapheme、undo、marker、编码、window/frame
 crates/zako-lang      tree-sitter grammar、解析、高亮、缩进与结构导航
-crates/zako-lisp      Steel facade、native primitives、owner 线程、LSP 会话
+crates/zako-lisp      Steel facade、native primitives、owner 线程运行时、扩展宿主
+crates/zako-lsp-host  LSP 扩展：会话、文档同步、诊断
 crates/zako-lsp       LSP stdio 传输、JSON-RPC、请求关联
 crates/zako-render    FrameDisplay 快照与构建器
 crates/zako-protocol  client/server 消息、查询与 Client trait

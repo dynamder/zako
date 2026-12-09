@@ -502,9 +502,11 @@ C-M-n  forward-node      C-M-p  backward-node      C-M-u  up-node
 crates/zako-lsp/
   src/jsonrpc.rs   Content-Length 帧；一行一个 header，允许附加 header
   src/client.rs    子进程 + stdio + 传输线程 + id 关联 + stderr 泵
-crates/zako-lisp/src/lsp.rs
-  Session           握手、文档同步、请求封装、URI/位置换算、诊断落到 buffer
-  lisp/core/lsp.scm 命令（M-.、hover、状态、启停）
+crates/zako-lsp-host/src/
+  session.rs        握手、文档同步、请求封装、URI/位置换算、诊断落到 buffer
+  native.rs         %lsp-* 原语
+  extension.rs      扩展注册、事件泵、状态
+lisp/core/lsp.scm   命令（M-.、hover、状态、启停）；由扩展在 core 之后加载
 ```
 
 `zako-lsp` 只认 JSON 和字节流，不认识 Scheme、也不认识 buffer；`zako-lisp` 做策略。
@@ -619,7 +621,7 @@ cargo xtask run -- path\to\file.scm   # 然后 M-x lsp-start
 
 1. **位置**：core 一律 char index。边界两处：tree-sitter（byte ↔ char）、LSP（协商
    UTF-8 后同为 byte）。换算集中在 `zako-lang`（`highlight.rs` / `nav.rs`）和
-   `zako-lisp/src/lsp.rs`（`position_of` / `char_at`），不散落到 renderer 或 TUI。
+   `zako-lsp-host/src/session.rs`（`position_of` / `char_at`），不散落到 renderer 或 TUI。
 2. **face**：只有 `u16` id 跨线程；名字只在 owner 侧出现。
 3. **数据**：所有 `Async` payload 是字符串（JSON 或简单值），Rust 不持有 Scheme 值。
 4. **优先级**：overlay > diagnostic > syntax > default（见 5.2）。

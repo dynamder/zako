@@ -46,12 +46,14 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 | buffer / window / frame | 存储、原子修改、几何 | 命令、默认值、错误文案 |
 | 显示 | 几何、裁剪、face 解析 | mode-line 文本、severity→face 表 |
 | 任务 | 线程、Condvar、结果枚举、中断标志 | 何时 spawn、await、完成后的动作 |
-| LSP | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
+| LSP（扩展） | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
 | 状态观测 | 无（协议不传状态文档） | `(zako-state)` 的文档形状，CLI 用 eval 读取 |
 | 消息 | transport、队列、client 注册 | 消息语义的使用者 |
 
-两条补充规则：
+补充规则：
 
+- 具体外部服务不进入 `zako-lisp`：语言服务器、formatter、debugger 都是 `Extension`
+  的实现，宿主只提供注册、Scheme 加载、事件泵和状态查询。
 - `%task-await` 是机制：只等目标任务、不消费输入、检查中断。命令该不该等、等完做什么，在 Scheme。
 - **Rust 不落库 `SteelVal`**。任务结果用封闭枚举存，不存 Scheme 值；状态文档的
   序列化不进入协议。
@@ -145,7 +147,27 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 - 完成也会投递 `zako-task/done`，未 await 的任务由 Scheme 的 async handler 处理。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
 
-### 3.4 尺寸
+### 3.4 扩展点
+
+`zako-lisp` 只认一个 `Extension` trait：
+
+```rust
+fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
+fn load(&self, engine: &mut Engine, core_dir: &Path) -> Result<(), String>;
+fn poll(&self, editor: &mut Editor);
+fn status(&self) -> Option<String>;
+```
+
+- `register` 在 core 之前注册 native；
+- `load` 在 core 之后加载扩展自己的 Scheme 层，失败只在 echo area 报错，不阻止会话；
+- `poll` 只在 `%next-event` 的事件边界调用，`view`/`commit` 不碰 I/O；
+- `status` 供 `(zako-state)` 一类通用观测使用。
+
+LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载
+`lisp/core/lsp.scm`、在事件边界泵会话。完整的扩展框架（多服务依赖、热重载、
+权限边界）与 LSP 的后续设计单独记录；本轮只保证新增服务不需要改 `zako-lisp`。
+
+### 3.5 尺寸
 
 canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
 Scheme 调 `%resize-frame!` 更新 frame；`finalize` 的 `ensure_point_visible` 使用同一
@@ -233,6 +255,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 ## 9. 后续要单独设计的点
 
 - 多 frame（每 client 一个 frame）与 per-window point。
+- 扩展框架：服务依赖、生命周期、热重载；LSP 的设计作为单独文档。
 - `recursive-edit`、isearch 等需要真正状态机的交互。
 - `unread-command-events` 式的输入回放：isearch / 复杂 modal 交互需要；task await 不需要，因为它不消费输入。
 - 测试迁移到命令级 Scheme 脚本；`.zkeys` 执行器已删除。

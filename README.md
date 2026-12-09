@@ -192,7 +192,8 @@ ordinary tests do not depend on Python.
 ```
 crates/zako-core      rope buffer, grapheme, undo, markers, encoding, window/frame
 crates/zako-lang      tree-sitter grammar, parsing, highlighting, indent, navigation
-crates/zako-lisp      Steel facade, native primitives, owner thread, LSP session
+crates/zako-lisp      Steel facade, native primitives, owner-thread runtime, extension host
+crates/zako-lsp-host  LSP extension: session, document sync, diagnostics
 crates/zako-lsp       LSP stdio transport, JSON-RPC, request correlation
 crates/zako-render    FrameDisplay snapshots and builder
 crates/zako-protocol  client/server messages, queries and the Client trait
