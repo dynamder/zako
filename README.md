@@ -25,10 +25,11 @@ Zako will mainly target Windows and Linux, and try my best to make macos work(I 
 
 ## Status
 
-zako is an early prototype. Milestones M0–M3 are complete, M5 is partially done, and
-the M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed.
-M4 — isearch and a full kill ring — is not implemented yet; kill/yank currently uses
-a single slot.
+zako is an early prototype. Milestones M0–M3 are complete, M5 is partially done, and the
+M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed, though
+L4/L5 are incomplete (imenu, completion). M4 — isearch and a full kill ring — is not
+implemented yet; kill/yank currently uses a single slot. A single-session daemon with
+remote TUI/CLI clients is experimental but already usable.
 
 What works today: open, edit, and save files; `scm-mode` with indentation, electric
 pairs, comments, sexp/defun navigation, and evaluation; user commands via
@@ -54,6 +55,15 @@ target\release\zako.exe --cli
 target\release\zako.exe --cli path\to\file.scm
 # :frame, :version, :eval (+ 1 2), :quit; a bare line is eval
 
+# Share one session between an editor and CLI clients (experimental).
+# The daemon owns the only Editor/Engine; clients attach over a local socket/pipe.
+# Start the daemon in one terminal, then attach from others:
+target\release\zako.exe --daemon
+target\release\zako.exe --connect            # TUI attached to the daemon
+target\release\zako.exe --cli --connect      # CLI attached to the daemon
+target\release\zako.exe --eval "(zako-state)" --connect
+# Set ZAKO_ENDPOINT to override the endpoint (e.g. tcp://127.0.0.1:47831)
+
 # One-shot observation for scripts and AI
 target\release\zako.exe --eval "(zako-state)"
 target\release\zako.exe --query version
@@ -69,7 +79,7 @@ target\release\zako.exe --batch lisp\tests\scm-test.scm
 target\release\zako.exe --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
-# Full check: rustfmt, clippy, Rust/Scheme/key tests, LSP end-to-end
+# Full check: rustfmt, clippy, Rust/Scheme tests, LSP end-to-end
 cargo xtask ci
 ```
 
@@ -96,8 +106,11 @@ Add `--offline` to any xtask command when building without network access.
   screen, paste, focus, resize), tuned for Windows terminals.
 - **Observability** — `--eval "(zako-state)"` exposes buffers, windows, tasks, echo and
   LSP status from the same session the TUI renders; `--query` handles frame/version.
+- **Collaboration** — an optional single-session daemon with a local socket/pipe
+  transport; one TUI plus any number of eval-only CLI clients share the editor, and
+  each client gets a private context buffer.
 - **Headless** — `--cli` REPL, `--batch`, colored frame dumps, and command-level
-  Scheme tests that assert buffers, windows, faces and cursors; no key simulation,
+  Scheme tests that assert buffers, windows, faces and cursors, without key simulation.
 
 ## Configuration
 
@@ -166,14 +179,13 @@ builds `cargo xtask dist` on Windows and Linux and publishes the archives plus
 `SHA256SUMS` to GitHub Releases. The tag must match the workspace version. Each
 archive holds the binary, `lisp/`, the README, and the license.
 
-`cargo xtask test` covers Rust unit tests, Scheme assertions run through
-`zako --batch`, and session scripts replayed through the real command loop. Scripts in
-`lisp/tests/collab/*.scm` call commands directly and observe buffer/window/frame state.
-run Scheme at barriers, sleep for async work, and assert buffer/point/cursor/window/face
-state or a whole-frame snapshot; the rules live in [`docs/testing.md`](docs/testing.md).
-Inspect colors with `--dump-frame=ansi`. The fake
-LSP server scenario runs separately via `cargo xtask lsp-smoke` so that ordinary tests do
-not depend on Python.
+`cargo xtask test` covers Rust unit tests, Scheme assertions run through `--batch`, and
+the editor regressions in `lisp/tests/collab/*.scm`, which call commands directly and
+assert buffer/point/cursor/window/face state or a whole-frame snapshot. Tests never
+simulate key presses; keymap bindings are checked with `lookup-key-exact`. The rules
+live in [`docs/testing.md`](docs/testing.md). Inspect colors with `--dump-frame=ansi`.
+The fake LSP server scenario runs separately via `cargo xtask lsp-smoke` so that
+ordinary tests do not depend on Python.
 
 ## Project layout
 
@@ -185,12 +197,12 @@ crates/zako-lsp       LSP stdio transport, JSON-RPC, request correlation
 crates/zako-render    FrameDisplay snapshots and builder
 crates/zako-protocol  client/server messages, queries and the Client trait
 crates/zako-tui       crossterm terminal guard, key normalization, drawing
-crates/zako-platform  STEEL_HOME, config dirs, clipboard
+crates/zako-platform  STEEL_HOME, config dirs, daemon endpoint
 crates/zako           CLI entry point
 crates/zako-spike     historical Steel/TUI spikes, kept as terminal regressions
 xtask                 build/test/CI driver
 lisp/core             Scheme userspace (command loop, keymap, minibuffer, windows, scm-mode, faces, LSP)
-lisp/tests            Scheme assertions, key scripts, fake LSP server
+lisp/tests            Scheme assertion scripts, fixtures, fake LSP server
 ```
 
 ## Documentation
@@ -198,6 +210,7 @@ lisp/tests            Scheme assertions, key scripts, fake LSP server
 - [Design](docs/design.md)
 - [Architecture and boundaries](docs/architecture.md)
 - [Implementation notes](docs/impl.md)
+- [Collaboration and the session daemon](docs/collaboration.md)
 - [scm-mode](docs/scheme-mode.md)
 - [Language support and LSP](docs/language.md)
 - [Manual acceptance checklist](docs/acceptance.md)

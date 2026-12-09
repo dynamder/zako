@@ -25,8 +25,9 @@ zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我�
 ## 当前状态
 
 zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
-磁盘 Scheme core）已落地。M4 的 isearch 和完整 kill ring 尚未实现，当前 kill/yank
-只有单槽。
+磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 的 isearch 和完整
+kill ring 尚未实现，当前 kill/yank 只有单槽。单会话 daemon 和远程 TUI/CLI 客户端
+是实验性功能，目前已经可用。
 
 目前可用：打开、编辑、保存文件；`scm-mode` 的缩进、electric pair、注释、
 sexp/defun 导航和求值；`define-command`、`M-x`、`C-x C-e`、`load-file`；
@@ -45,6 +46,26 @@ cargo xtask build --release
 target\release\zako.exe
 target\release\zako.exe path\to\file.scm
 
+# 无终端 CLI，附着在本地会话上（TUI 与 CLI 共用同一套会话模型）
+target\release\zako.exe --cli
+target\release\zako.exe --cli path\to\file.scm
+# :frame、:version、:eval (+ 1 2)、:quit；裸行按 eval 处理
+
+# 让编辑器和 CLI 客户端共享一个会话（实验性）
+# daemon 持有唯一的 Editor/Engine，客户端通过本地 socket/pipe 附着
+# 先在一个终端起 daemon，再从其他终端附着
+target\release\zako.exe --daemon
+target\release\zako.exe --connect            # TUI 附着到 daemon
+target\release\zako.exe --cli --connect      # CLI 附着到 daemon
+target\release\zako.exe --eval "(zako-state)" --connect
+# 用 ZAKO_ENDPOINT 覆盖端点（例如 tcp://127.0.0.1:47831）
+
+# 给脚本和 AI 用的一次性观测
+target\release\zako.exe --eval "(zako-state)"
+target\release\zako.exe --query version
+target\release\zako.exe --size 120x40 --query frame
+target\release\zako.exe --eval "(+ 1 2)"
+
 # 终端恢复测试：进 alternate screen 后故意 panic，退出后 shell 必须完好
 target\release\zako.exe --panic
 
@@ -54,7 +75,7 @@ target\release\zako.exe --batch lisp\tests\scm-test.scm
 target\release\zako.exe --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
-# 全量检查：rustfmt、clippy、Rust/Scheme/按键测试、LSP 端到端
+# 全量检查：rustfmt、clippy、Rust/Scheme 测试、LSP 端到端
 cargo xtask ci
 ```
 
@@ -77,8 +98,12 @@ cargo xtask ci
 - **LSP**——stdio JSON-RPC 客户端，支持诊断、跳转定义和 hover。
 - **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、paste、
   focus、resize），针对 Windows 终端调优。
-- **无终端**——`--batch`、彩色帧 dump，以及直接调用命令、断言 buffer/窗口/face/光标的
-  Scheme 测试；不模拟按键。
+- **观测**——`--eval "(zako-state)"` 从 TUI 正在渲染的同一会话读取 buffer、窗口、
+  任务、echo 和 LSP 状态；`--query` 支持 frame/version。
+- **协作**——可选的单会话 daemon 与本地 socket/pipe 传输；一个 TUI 加任意多个
+  只做 eval 的 CLI 客户端共享编辑器，每个 client 有私有 context buffer。
+- **无终端**——`--cli` REPL、`--batch`、彩色帧 dump，以及直接调用命令、断言
+  buffer/窗口/face/光标的 Scheme 测试；不模拟按键。
 
 ## 配置
 
@@ -145,10 +170,9 @@ CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR �
 `cargo xtask dist`，把压缩包和 `SHA256SUMS` 发到 GitHub Releases；tag 必须和
 工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
 
-`cargo xtask test` 覆盖 Rust 单元测试、通过 `zako --batch` 跑的 Scheme 断言，以及
-直接调用命令的测试脚本。`lisp/tests/collab/*.scm` 观测 buffer/窗口/帧状态；
-resize、mouse、focus，在屏障处执行 Scheme、等待异步，再断言 buffer/point/光标/
-窗口/face 或整屏快照；
+`cargo xtask test` 覆盖 Rust 单元测试、通过 `--batch` 跑的 Scheme 断言，以及
+`lisp/tests/collab/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
+光标/窗口/face 或整屏快照。测试不模拟按键，keymap 绑定用 `lookup-key-exact` 断言。
 规则见 [`docs/testing.md`](docs/testing.md)。fake LSP server 场景由
 `cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
 
@@ -160,19 +184,22 @@ crates/zako-lang      tree-sitter grammar、解析、高亮、缩进与结构导
 crates/zako-lisp      Steel facade、native primitives、owner 线程、LSP 会话
 crates/zako-lsp       LSP stdio 传输、JSON-RPC、请求关联
 crates/zako-render    FrameDisplay 快照与构建器
+crates/zako-protocol  client/server 消息、查询与 Client trait
 crates/zako-tui       crossterm 终端守卫、按键规范化、绘制
-crates/zako-platform  STEEL_HOME、配置目录、剪贴板
+crates/zako-platform  STEEL_HOME、配置目录、daemon endpoint
 crates/zako           CLI 入口
 crates/zako-spike     历史 Steel/TUI spike，保留作终端行为回归参考
 xtask                 构建/测试/CI 驱动
 lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP）
-lisp/tests            Scheme 断言测试、按键脚本、fake LSP server
+lisp/tests            Scheme 断言脚本、fixture、fake LSP server
 ```
 
 ## 文档
 
 - [设计](docs/design.md)
+- [架构与边界](docs/architecture.md)
 - [实现记录](docs/impl.md)
+- [协作模型与 daemon](docs/collaboration.md)
 - [scm-mode](docs/scheme-mode.md)
 - [语言支持与 LSP](docs/language.md)
 - [手工验收清单](docs/acceptance.md)

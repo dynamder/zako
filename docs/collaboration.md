@@ -102,8 +102,10 @@ struct ClientState {
 - `ClientId` 由 daemon 分配，连接期间稳定。
 - 一个 session 最多一个 `Tui`；第二个 TUI 连接被拒绝。
 - CLI 可以多个。
-- CLI 只允许 `Eval`、`Query`、`Detach`、`Interrupt`；`Input`/`Resize` 被拒绝。
-- TUI 允许 `Input`、`Query`、`Resize`、`Interrupt`、`Detach`。
+- CLI 只允许 `Eval`、`Query`、`Detach`、`Interrupt`；`Input`（含 resize）被拒绝，
+  编辑操作都通过 `Eval` 里的 Scheme 完成。
+- TUI 允许 `Input`（键、鼠标、paste、focus、resize）、`Query`、`Interrupt`、
+  `Detach`、`Quit`；`Eval` 被拒绝。
 - 两种角色都可以 `Query`，但结果按可见性过滤。
 
 ## 4. 私有 context buffer
@@ -258,10 +260,12 @@ endpoint 仍是本地 socket / named pipe。认证依赖：
 
 ### 7.3 启动
 
-- `zako --daemon`：启动 daemon，持有 session。
-- `zako`（TUI）：连接默认 session；不存在时可启动 daemon 或报错（实现阶段决定）。
-- `zako --cli`：连接默认 session；不存在时报错，提示先启动 daemon。
-- `zako --eval` / `--load`：一次性 CLI client，连接、发 Eval、打印、断开。
+- `zako --daemon`：启动 daemon，持有 session，监听默认端点；`ZAKO_ENDPOINT` 可覆盖
+  端点（含测试用的 `tcp://`）。
+- `zako`（TUI）：默认在本进程内起一个 session；`zako --connect` 附着到运行中的 daemon。
+- `zako --cli`：默认在本进程内起一个 session；`--cli --connect` 附着到 daemon。
+- `zako --eval` / `--load` / `--query`：一次性 client；加 `--connect` 时请求发给
+  daemon，否则在进程内起临时 session。`--connect` 不接受 `--init` 或 FILE。
 
 ## 8. CLI
 
@@ -272,7 +276,7 @@ CLI 是 eval 客户端，不是编辑器前端：
 - `zako --load FILE`：读取文件内容后作为 Eval 发送（不调用 Scheme `load`）。
 - `:frame`、`:version` 可保留为 display/transport 查询。
 - 删除 `:state`、`:tasks`、`:keys` 专用命令；状态走 `(zako-state)`、`(task-list)`。
-- CLI 不发 `Input`；按键测试另行处理。
+- CLI 不发 `Input`；按键回放已删除，keymap 绑定用 `lookup-key-exact` 断言。
 
 ## 9. 测试
 
@@ -315,6 +319,9 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 ## 11. 实施阶段
 
+P1–P6 已全部落地；仍未完成的两项（TUI 端到端 daemon 测试、named pipe 沙箱外复测）
+见 §0.1。
+
 ### P1：协议与 client 身份
 
 - `ClientRole`、`Attach`、`ClientId` 进入 protocol。
@@ -343,7 +350,7 @@ CLI 是 eval 客户端，不是编辑器前端：
 ### P5：测试迁移
 
 - Scheme 断言/runner。
-- 按键测试 API/单测。
+- keymap 绑定断言（`lookup-key-exact`）；不做按键回放。
 - frame 快照。
 - 删除 `.zkeys`。
 
@@ -373,5 +380,5 @@ CLI 是 eval 客户端，不是编辑器前端：
 - 无 writer lease / COW / capability。
 - 无 Steel patch。
 - 传输先本地 socket + named pipe。
-- 按键测试与 CLI eval 分离。
+- 不做按键回放；keymap 绑定与命令行为分开断言。
 - 测试目标：CLI eval + frame 快照；`.zkeys` 已删除。

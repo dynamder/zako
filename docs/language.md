@@ -554,8 +554,10 @@ server 能自己解析；把所有全局都注册进去会把真正的拼写错�
 
 server 只支持 `TextDocumentSyncKind::Full`，所以每次发全文：
 
-- `Runtime::redisplay` 里对每个「有文件 + 能识别语言」的 buffer 检查版本，变了就
-  入队（同一版本只入队一次）。
+- LSP 的 drain 与文档同步从 finalize 移到事件泵：`%next-event` 在 commit 前调用
+  `poll_lsp`，`%redisplay` 也显式 poll；`view` / `commit` 不再有 I/O。
+- `sync_lsp` 只看选中 frame 的可见 window 对应的 buffer；先比较 version，未变就
+  不构造文本，变了才入队（同一版本只入队一次）。
 - 同步线程**250 ms 内合并**，同一个 URI 只留最新一版，再发 `didChange`；
   第一次发 `didOpen`（带 languageId / version / 全文）。
 - 语言回退到扩展名：`visit-file` 这类不跑 major mode 的入口也能同步。
@@ -563,10 +565,12 @@ server 只支持 `TextDocumentSyncKind::Full`，所以每次发全文：
 ### 8.6 诊断渲染
 
 - `publishDiagnostics` 在 `Runtime::pump_lsp` 里按 URI 找到 file 匹配的 buffer，
-  换算成 char 区间存进 `Buffer.diagnostics`。
-- `render_line` 先铺语法 run、再铺诊断、最后铺 Scheme overlay；诊断是**下划线**，
-  颜色按 severity（error/warning/info）。crossterm 没有波浪线，所以用实线。
-- 面在 `lisp/core/faces.scm` 里定义（`error` / `warning` / `info`）。
+  换算成 char 区间存进 `Buffer.diagnostics`；通知带 version 且旧于 buffer 版本时
+  直接丢弃，避免晚到的旧结果覆盖新编辑。
+- `render_line` 先铺语法 run、再铺诊断、最后铺 Scheme overlay；诊断是**下划线**
+  （crossterm 没有波浪线）。
+- severity → face 由 Scheme 填表：`lisp/core/faces.scm` 调
+  `(%set-diagnostic-face! ...)`，Rust 只查 `DisplayOptions::diagnostic_faces`。
 - `lsp-stop` 会清空所有 buffer 的诊断，避免残留下划线。
 
 ### 8.7 命令与键位
@@ -582,9 +586,9 @@ server 只支持 `TextDocumentSyncKind::Full`，所以每次发全文：
 
 ### 8.8 请求等待的已知限制
 
-`lsp-goto-definition` / `lsp-hover` 在 native 里同步等响应（3 秒超时）。等待期间
-owner 线程不进 VM，所以 **C-g 不会中断**这次等待；server 正常时是毫秒级，出问题才
-会等满 3 秒。设计文档里写的「事件泵」还没做，记为已知限制。
+`lsp-goto-definition` / `lsp-hover` 在 task 线程上执行，owner 用 `%task-await` 等待
+（3 秒超时）。等待期间仍不处理键盘输入，但 C-g 会打断等待并把任务标记为 cancelled。
+真正的非阻塞 UI 需要“spawn 后立即返回 + 完成事件更新界面”，留到需要时再做。
 
 ### 8.9 验证
 

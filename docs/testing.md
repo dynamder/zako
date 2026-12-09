@@ -94,14 +94,14 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 第一次生成时去掉输出末尾多余的空行；提交基线和脚本。快照只用于稳定、整屏的
 用例（首帧），其余断言用 `check-frame-row` / `check-face` 更易定位。
 
-### 2.3 夹具
+### 2.4 夹具
 
 - 纯文本 fixture 放 `lisp/tests/fixtures/`。
 - 二进制编码、超大文件由 Rust 测试先写进 `target/`，再调用对应 collab 脚本；
   脚本用 `file-exists?` 判断是否执行，这样单独跑整个 collab 目录也不会失败。
 - 临时目录统一 `target/`，CI 不提交。
 
-### 2.4 LSP
+### 2.5 LSP
 
 `lisp/tests/collab/lsp-session.scm` 和 `lsp-missing-server.scm` 检查
 `ZAKO_LSP_COMMAND`；Rust 测试设置 `ZAKO_LSP_*` 后调用它们，没有环境变量时脚本

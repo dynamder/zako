@@ -1,7 +1,11 @@
 # 手工验收清单（2026-12-08）
 
-zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust 单测、Scheme 断言、
-按键/事件回放、整屏快照和 fake LSP；剩下**只能在真终端里由人确认**的行为都列在这里。
+zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust 单测、Scheme 命令级
+断言、整屏快照和 fake LSP；按键不再回放，keymap 绑定用 `lookup-key-exact` 断言。
+剩下**只能在真终端里由人确认**的行为都列在这里。
+
+> 本表的 `实测`/`结论` 是 2026-12-08 记录的。2026-12-09 的 P0–P4 重构改动了渲染、
+> 输入与客户端路径，未回填的条目应重新跑一遍再采信。
 
 终端能力本身的差异（kitty 协议、ambiguous width、alternate screen 恢复契约）在
 [`tui-spike.md`](tui-spike.md) 有实测记录，本文不重复；这里只验**编辑器**的表现。
@@ -31,9 +35,8 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
    可以复制本文件为 `acceptance-wt.md` / `acceptance-wezterm.md` 分别填。
 
 截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
-自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)；第 7 节列了已经
-被 `lisp/tests/collab/*.scm` 覆盖的项——这些不用再人工重复验，改完跑
-`cargo xtask test` 即可。
+自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。已被
+`lisp/tests/collab/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
 
 ## 0. 环境
 

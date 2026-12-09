@@ -1,9 +1,9 @@
 # zako 架构：边界、Model/View 与客户端
 
-本文是 2026-12-09 重构的目标架构与迁移计划。它约束 Rust 与 Scheme 的职责、
+本文是 2026-12-09 重构后的现行架构与迁移记录。它约束 Rust 与 Scheme 的职责、
 显示的函数式性质、客户端消息模型，以及多客户端/多会话的底座设计。
 
-现状与目标的差距在每节标注 **状态**；文末的迁移表记录进度。行为规范仍在
+每节末尾的 **状态** 标注该部分是否已落地；文末的迁移表记录整体进度。行为规范仍在
 [`design.md`](design.md)，语言与测试细节在 [`language.md`](language.md)、
 [`testing.md`](testing.md)。TUI/CLI 协作、私有 context buffer 与 daemon 传输的
 最终方案见 [`collaboration.md`](collaboration.md)。
@@ -56,7 +56,7 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 - **Rust 不落库 `SteelVal`**。任务结果用封闭枚举存，不存 Scheme 值；状态文档的
   序列化不进入协议。
 
-### 1.3 禁止
+### 1.4 禁止
 
 - Rust 存 `SteelVal`、闭包、hook。
 - Rust 回调 Scheme。
@@ -71,7 +71,7 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 ClientMessage ──▶ update (Scheme, owner thread)
                       │
                       ▼
-                 finalize (Rust)      归一化：scroll、derived cache、LSP drain
+                 finalize (Rust)      归一化：scroll、derived cache（LSP 在事件泵里 poll）
                       │
                       ▼
                  view(&Editor)        纯函数：Editor → FrameDisplay
@@ -118,8 +118,9 @@ ClientMessage ──▶ update (Scheme, owner thread)
 
 TUI 与 CLI 都是 client：
 
-- 发送 `ClientMessage`：`Input`、`Eval`、`Query`、`Interrupt`、`Resize`、租约操作；
-- 接收 `ServerMessage`：`Frame`、`Reply`、`LeaseChanged`、`Status`。
+- 发送 `ClientMessage`：`Attach`、`Input`（仅 TUI）、`Eval`（仅 CLI）、`Query`、
+  `Interrupt`、`Detach`、`Quit`；
+- 接收 `ServerMessage`：`Attached`、`Frame`、`Reply`、`Status`、`Detached`。
 
 TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使用同一套消息，
 进程内只是换 transport 实现。
@@ -129,12 +130,11 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 
 ### 3.2 查询
 
-- `frame`：Rust 从已提交状态纯构建，可按 client 请求的尺寸构建，不改 model。
-- `state`：由 Scheme 的 `(zako-state)` 生成，CLI 通过 `--eval` 读取；
-  在下一个让出点回答。长命令期间返回 `busy/stale`，不阻塞写者。
-- `buffer/<id>/text`：按 opaque buffer id 取文本切片。
-- 文档形状由 Scheme 决定，Rust 只做受限 `SteelVal → JSON` 与路径遍历。
-- 查询永不触发 IO，也不推进版本。
+- `frame`：Rust 从已提交状态纯构建，不修改 model。
+- `version`：最近一次提交的单调版本号。
+- `buffer/<id>/text`：按 opaque buffer id 取文本切片，按 client 可见性校验。
+- 状态不走查询：由 Scheme 的 `(zako-state)` 生成，CLI 用 `--eval` 读取。
+- 查询永不触发 IO，也不推进版本；owner 忙碌时，查询要到下一个让出点才被回答。
 
 ### 3.3 任务
 
@@ -147,45 +147,37 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 
 ### 3.4 尺寸
 
-canonical frame size 是会话属性，由写租约持有者设置，供 finalize 的
-`ensure_point_visible` 使用。任何 client 都可以请求 `view(size)` 用自己的终端
-尺寸渲染；因为 view 是纯的，这不会造成状态分叉。只读 TUI 因此是镜像，v1 不做
-本地滚动覆盖。
+canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
+Scheme 调 `%resize-frame!` 更新 frame；`finalize` 的 `ensure_point_visible` 使用同一
+尺寸。`Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
+“按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 
 ## 4. 客户端上下文（2026-12-09 修订）
 
-> 本节早期版本设计了 writer lease / read-only query。最终方案改为
-> “单 session + 单 TUI + CLI eval + 每 client 私有 context buffer”，不做租约、
-> 不做 reader namespace、不改 Steel。完整语义见
-> [`collaboration.md`](collaboration.md)。下面保留租约讨论作为历史记录。
+物理上没有任何 client 持有 `&mut Editor`：owner 线程永远独占。早期版本设计过
+writer lease / read-only query / COW namespace，最终全部放弃，改为：
 
-物理上没有任何 client 持有 `&mut Editor`：owner 线程永远独占。client 持有的是
-**写租约**（capability），daemon 按租约拒绝越权消息。
+- 一个会话最多一个 TUI，CLI 可以有多个；
+- 每个 client 连接时得到一个**真实但私有**的 context buffer（` *client-<id>*`），
+  `Eval` 默认作用在它上面；TUI 的输入仍作用于 session 当前 buffer；普通 buffer 共享；
+- `BufferVisibility::Private(ClientId)` 的 buffer 对其他 client 不可见：
+  `buffer-list`、`(zako-state)`、`switch-to-buffer`、`Query::BufferText` 统一过滤；
+- 不做租约、不做 capability、不做 per-client 安全沙箱；信任模型是“同一用户下的
+  协作双方会沟通”。
 
-| Rust 概念 | zako |
-|---|---|
-| `&mut Session` | 租约：`{ holder: ClientId, epoch: u64 }` |
-| `&Session` | 版本化只读快照（MVCC，不是共享借用） |
-| 借用检查 | daemon 校验 `(holder, epoch)` |
-| 所有权转移 | `transfer`，epoch 自增，旧 epoch 消息被拒 |
+角色限制由 owner 侧校验：第二个 TUI 的 `Attach` 只收到 `Status` 并被忽略；CLI 的
+`Input` 回 `Status`，`Eval` 只接受 CLI。完整语义与生命周期见
+[`collaboration.md`](collaboration.md)。
 
-规则：
+**状态**：已完成。`Runtime` 维护 client registry、`current_client`、per-client eval
+context 与 `ReplyRoutes` 回复路由；client 断开时删除其 context buffer。
 
-- 读不阻塞写；读者可能陈旧，用 `version` / `stale` 标注。
-- `Input`、`Eval`、`Resize`、`Interrupt` 需要租约；`Query`、`View` 不需要。
-- 只读 client **不能** `eval`：无法证明副作用为空；观测走 `query`。
-- 断开即释放，epoch 自增。断在 minibuffer 中时会话停在 `WaitingForInput`，
-  新租约持有者可继续输入或 `C-g` 取消。
-- 默认不静默抢占；`--force` 是显式操作，并通知原持有者。
-
-**状态**：P1 引入消息与退化租约（单 client 自动持有）；P4 实现 daemon 仲裁。
-
-## 5. 多客户端与多会话（设计记录，不在本次范围）
+## 5. 多客户端与多会话（多会话不在本次范围）
 
 ### 5.1 多客户端
 
-一个会话可挂多个 TUI/CLI，读数不限，写者唯一。所有视图读同一 `committed_version`；
-每个 client 可以按自己的尺寸请求纯 view。
+一个会话可挂一个 TUI 和多个 CLI。所有视图读同一 `committed_version`：TUI 接收
+推送的帧，CLI 用 `Query::Frame` 拉取。第二个 TUI 会被拒绝。
 
 ### 5.2 多会话
 
@@ -198,7 +190,8 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 - 若同进程多 Engine 压测不稳定，兜底是 supervisor + 每会话 worker 进程，
   协议不变。
 
-默认启动仍是单进程；`--server` 才监听。daemon 不自动 spawn。
+默认启动仍是单进程；`--daemon` 才监听。daemon 不自动 spawn，TUI/CLI 用
+`--connect` 连已有会话。
 
 ### 5.3 资源与隔离
 
@@ -212,8 +205,8 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 2. `view(A) → view(B) → view(A)` 首尾相等。
 3. 所有消息可 serde 往返，即使进程内不序列化。
 4. 查询不改状态、不触发 IO。
-5. 同一消息序列在 TUI 与 CLI 下产生相同帧与 StateDoc。
-6. 单写者：旧 epoch 消息被拒；并发 acquire 只有一个成功。
+5. 同一消息序列在 TUI 与 CLI 下产生相同帧与 `(zako-state)` 结果。
+6. 单写者：只有 owner 线程修改 model；同一时刻只有一个 client eval 在途。
 7. 多会话隔离（后续）：cwd、buffer、version 不串。
 
 ## 7. 迁移阶段
@@ -225,7 +218,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
 | P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI | 完成 |
-| P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |
+| P4 | daemon + 本地传输（socket / named pipe / tcp）+ 私有 context buffer + 回复路由 + `--connect` | 完成（骨架）；TUI 端到端与 named pipe 复测待做 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
 
 ## 8. 已记录的偏差

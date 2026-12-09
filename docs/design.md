@@ -430,13 +430,14 @@ crossterm 在 raw 模式下对字节的改写：
 crates/
   zako-core/     buffer.rs editor.rs window.rs frame.rs undo.rs marker.rs overlay.rs
                  grapheme.rs encoding.rs face.rs highlight.rs diagnostics.rs key.rs
-  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs
-  zako-lisp/     runtime.rs engine.rs owner.rs lang.rs lsp.rs native.rs native/*.rs
+  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs sexp.rs
+  zako-lisp/     runtime.rs engine.rs owner.rs lang.rs lsp.rs task.rs native.rs native/*.rs
   zako-lsp/      client.rs jsonrpc.rs
   zako-render/   display.rs layout.rs
+  zako-protocol/ lib.rs local.rs remote.rs transport.rs
   zako-tui/      lib.rs terminal.rs input.rs paint.rs
   zako-platform/ paths.rs
-  zako/          main.rs
+  zako/          main.rs cli.rs daemon.rs
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
 xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs
 lisp/

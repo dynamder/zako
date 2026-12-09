@@ -2,7 +2,8 @@
 
 对应设计：[`design.md`](design.md)。这里是“实际怎么落地的、和设计差在哪、怎么验”。
 实现日期：2026-12-08。本文主体记录 M0–M3 原型；M6 的 tree-sitter 高亮、LSP 和磁盘
-Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.md`](../README.md) 为准。
+Scheme core 已在同一日期落地；2026-12-09 的架构重构（P0–P4）记录在 §6.1–§6.6。
+当前功能状态与命令以 [`README.md`](../README.md) 为准。
 
 行为取舍以 [`design.md`](design.md) 0.1 为准：借 Emacs 概念，不照搬其语义；
 遇到不直觉的 Emacs 行为，按 zako 的使用场景调整并记录偏离，而不是以“兼容 Emacs”
@@ -53,15 +54,15 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 
 | crate | 内容 |
 |---|---|
-| `zako-core` | `buffer.rs` `chrome.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` |
+| `zako-core` | `buffer.rs` `chrome.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` `options.rs` `error.rs` `ids.rs` |
 | `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs`、`sexp.rs`（tree-sitter 之上的 sexp 原语） |
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
-| `zako-protocol` | `ClientMessage` / `ServerMessage` / `Query`、`Client` trait、`LocalClient` |
+| `zako-protocol` | `ClientMessage` / `ServerMessage` / `Query`、`Client` trait、`LocalClient`、`RemoteClient`、本地传输 |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs`；纯客户端 |
-| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`lsp.rs` |
+| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`lsp.rs`、`frame_text.rs` |
 | `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
-| `zako-platform` | `STEEL_HOME`/配置目录、剪贴板 |
-| `zako` | CLI：TUI、`--batch`、`--dump-frame[=ansi]/buffer`、`--init`、`--core` |
+| `zako-platform` | `paths.rs`：`STEEL_HOME`、配置目录、daemon endpoint |
+| `zako` | CLI：TUI、`--cli`、`--daemon`、`--connect`、`--batch`、`--query`、`--eval`/`--load`、`--dump-frame[=ansi]/buffer`、`--init`、`--core`；`daemon.rs` 是单会话 daemon |
 | `xtask` | `build` / `run` / `test` / `smoke` / `lsp-smoke` / `check` / `ci` / `fmt` / `doctor` |
 
 Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Scheme 值。
@@ -84,7 +85,8 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 
 `lisp/core` 按 `init.scm` 的 `require` 顺序加载：`util → faces → vars → messages →
 events → hooks → keymap → buffer → window → undo → files → modes → minibuffer →
-commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` 进全局环境。
+commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本身由 Rust `load`
+进全局环境。
 
 - 命令表存 `(symbol doc function)`，`command-lookup` 优先返回闭包，缺函数时才回退到
   `(eval symbol)`；`define-command` 宏展开成 `(define (name) ...)` +
@@ -185,11 +187,33 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 - `--query PATH [--json]` 支持 `frame`、`version`、`buffer/ID/text`；`--eval SRC`
   一次性求值。REPL 只有 `:frame`、`:version`、`:eval`、`:quit`。
 - 测试直接调用命令函数；prompt 由 `*-interactive` 包装负责。
-- 测试改为直接调用命令函数；prompt 由 `*-interactive` 包装负责；
-  统一到客户端消息留到 daemon 阶段，避免为测试改写会话脚本。
 - 重构回归用例：`p3-tasks`、`p3-cursor`、`p3-mark`、`p3-highlight`、
   `p3-minibuffer`、`p3-mode-line`；LSP 会话脚本增加 severity 1/2/3 的 face
   和“await 后 task 表为空”的断言。
+
+### 6.6 P4 协作层与 daemon（2026-12-09）
+
+- `ClientRole::{Tui, Cli}`、`Attach`、`ClientEnvelope.client` 与
+  `ReplyRoutes`：回复按 client 路由，daemon 注册 sender，owner 在 `Attach` 时补齐角色。
+- 每个 client 连接时创建真实的私有 context buffer（` *client-<id>*`）；
+  eval 前把 `current_client` / 当前 buffer 切到该 client，结束后（含错误与 C-g）恢复。
+- `BufferVisibility::{Shared, Private}`：`buffer-list`、`(zako-state)`、
+  `switch-to-buffer`、`Query::BufferText` 按可见性过滤；断开时删除 context buffer。
+- 角色约束：第二个 TUI 的 `Attach` 被拒绝（只回 `Status`）；CLI 的 `Input` 被拒绝，
+  TUI 的 `Eval` 被拒绝。CLI 只做 eval/query。`Quit` 只应来自 TUI/owner。
+- 传输：`zako-protocol::transport` 提供 Unix socket、Windows named pipe 和显式的
+  `tcp://` 端点；帧格式是 little-endian `u32` 长度 + JSON。端点用 `ZAKO_ENDPOINT`
+  覆盖，默认 Windows 为 `\\.\pipe\zako-<user>`、Unix 为数据目录下的 `zako.sock`。
+- 进程模型：listener 接收连接并为每个 client 起 reader/writer 线程；owner 线程仍是
+  唯一执行 Scheme 的地方；frame publisher 把最新帧推给唯一 TUI。
+- CLI 新增 `--connect`（REPL/一次性 eval 连已有 daemon）；TUI 也支持
+  `zako --connect`。`--daemon` 启动单会话 daemon，不自动 spawn。
+- 测试迁移：`.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
+  全部编辑器回归改为 `lisp/tests/collab/*.scm`，直接调用命令并断言
+  buffer/window/frame/face/cursor。诊断：`--eval "(zako-state)"`。
+- 已知边界：同一时刻只有一个 `pending_eval`；daemon 的 TUI 端到端测试需要 tty；
+  Windows named pipe 在受限沙箱下被拒绝，相关单测标 `#[ignore]`，daemon 测试用
+  `tcp://` 替代。
 
 ## 7. 实测
 
@@ -221,8 +245,8 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
    参数），因为模块内的绑定带 mangling，从 `vars.scm` 里 `eval` 符号拿不到。`load`
    会重跑顶层注册，所以"改命令定义后重新 load"仍然有效；单独 `eval` 一个已注册命令
    的 `define` 不会再刷新命令表。
-9. **core 完全从磁盘加载**（M6-0）：18 个 core 文件都是 `require` 模块，各自声明
-    `require`/`provide`；`init.scm` 是组合根（require 其余 17 个），被 Rust `load` 后
+9. **core 完全从磁盘加载**（M6-0）：20 个 core 文件都是 `require` 模块，各自声明
+    `require`/`provide`；`init.scm` 是组合根（require 其余 19 个），被 Rust `load` 后
     把其余模块拉进全局环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`
     （`ZAKO_CORE_DIR`、当前目录或可执行文件祖先），找不到会明确报错。模块缓存意味着
     `C-c C-l` 重载 core 文件只在首次生效——热重载语义待单独设计，见
@@ -244,12 +268,18 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 14. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能
     不受影响；`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
 15. **同一时刻只有一个 client eval 在途**：`Runtime` 只存一个 `pending_eval` id。
-    CLI 串行发送没有问题；daemon 的多客户端 eval 需要队列或每请求一个 id（P4）。
+    单个 CLI 串行发送没有问题；多个 CLI 并发 eval 需要队列或每请求一个 id，尚未做。
 16. **查询在 owner 忙碌时被推迟**：`Query` 只在 `%next-event` 的让出点被读取，
-    长命令执行期间 CLI 查询会等待；这是 P1 的既定语义，`busy/stale` 字段留给 P4。
+    长命令执行期间 CLI 查询会等待；`busy/stale` 标注尚未实现。
 17. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
     AI 场景建议保持 init 安静；后续可加 `--quiet-init` 或把结果写到文件描述符。
 18. **测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用 `lookup-key-exact` 断言。
+19. **daemon 的客户端边界**：一个 session 最多一个 TUI、可以有多个 CLI；第二个 TUI 的
+    `Attach` 只收到 `Status`。CLI 只能 eval/query，TUI 不能 eval。TUI ↔ daemon 的端到端
+    测试需要真实 tty，目前没有自动化覆盖。
+20. **Windows named pipe 在受限沙箱不可用**：`CreateFileW` 被拒绝，`local_transport_round_trip`
+    在 Windows 上标 `#[ignore]`；daemon 的集成测试用 `tcp://127.0.0.1` 端点，named pipe
+    需要在非沙箱环境复测。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 
@@ -296,6 +326,16 @@ cargo xtask lsp-smoke --offline
 cargo xtask run -- --batch lisp\tests\core-test.scm
 cargo xtask run -- --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
 ```
+
+协作层冒烟（先在一个终端起 daemon，再从另一个终端用 `--connect` 操作同一会话）：
+
+```powershell
+target\debug\zako.exe --daemon
+target\debug\zako.exe --eval "(zako-state)" --connect
+target\debug\zako.exe --cli --connect
+```
+
+`ZAKO_ENDPOINT` 可覆盖端点；受限沙箱里可用 `tcp://127.0.0.1:47831` 这类显式端点。
 
 手工验收（TUI）：见 [`acceptance.md`](acceptance.md)。那份清单按 A–L 分组，
 每条给了操作、期望和回填位置，验收结果直接记在文件里。
