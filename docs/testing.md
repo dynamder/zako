@@ -141,7 +141,9 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 `crates/zako/tests/tui.rs` 是唯一依赖真终端的自动化测试：
 
-- 起 `zako --daemon`，端点用 `tcp://127.0.0.1:<free port>`；
+- 起 `zako --daemon`，端点用 `tcp://127.0.0.1:0`；daemon 通过
+  `Listener::local_endpoint()` 打印实际端口，测试从 daemon 日志读回后再启动
+  TUI/CLI，避免先探测空闲端口再交给 daemon 的竞争导致连到别的 daemon；
 - `portable-pty` 以 80x24 起 `zako --connect`，`vt100` 把 ANSI 流还原成整屏；
 - 测试用 `zako --eval SRC --connect` 改动共享 buffer，轮询屏幕直到内容出现；
 - 快照是归一化纯文本（去掉行尾空格和末尾空行），基线在
@@ -160,7 +162,7 @@ Remove-Item Env:UPDATE_SNAPSHOTS
 ```
 
 daemon 和 TUI 的 `APPDATA` / `XDG_CONFIG_HOME` / `LOCALAPPDATA` /
-`XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<port>`，避免用户 init
+`XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<pid>-<n>`，避免用户 init
 和共享 Steel 缓存影响快照。等待一律是带超时的轮询，不用固定 sleep。
 
 一个测试独占一个 daemon；`Daemon::eval` 取 `&mut self`，所以同一测试不会并发

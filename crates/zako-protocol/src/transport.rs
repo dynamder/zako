@@ -102,6 +102,24 @@ impl Listener {
             Self::Pipe { name } => Ok(Connection::Pipe(PipeHandle::accept(name)?)),
         }
     }
+
+    /// The endpoint this listener is actually bound to.
+    ///
+    /// A TCP endpoint may ask for port 0; this reports the assigned port. Unix
+    /// sockets and named pipes return `None` because their endpoint is already
+    /// explicit.
+    pub fn local_endpoint(&self) -> Option<String> {
+        match self {
+            Self::Tcp(listener) => listener
+                .local_addr()
+                .ok()
+                .map(|address| format!("tcp://{address}")),
+            #[cfg(unix)]
+            Self::Unix { .. } => None,
+            #[cfg(windows)]
+            Self::Pipe { .. } => None,
+        }
+    }
 }
 
 impl Drop for Listener {
@@ -402,11 +420,7 @@ mod tests {
     #[test]
     fn tcp_transport_round_trip() {
         let listener = Listener::bind("tcp://127.0.0.1:0").expect("bind");
-        let address = match &listener {
-            Listener::Tcp(listener) => listener.local_addr().expect("addr"),
-            _ => unreachable!(),
-        };
-        let endpoint = format!("tcp://{address}");
+        let endpoint = listener.local_endpoint().expect("tcp endpoint");
         let server = std::thread::spawn(move || {
             let mut connection = listener.accept().expect("accept");
             let value: String = read_frame(&mut connection).expect("read");

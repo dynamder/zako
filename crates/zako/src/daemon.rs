@@ -46,7 +46,8 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
 
     let listener =
         Listener::bind(&endpoint).map_err(|error| format!("listen {endpoint}: {error}"))?;
-    eprintln!("zako daemon listening on {endpoint}");
+    let bound = listener.local_endpoint().unwrap_or(endpoint);
+    eprintln!("zako daemon listening on {bound}");
 
     spawn_frame_publisher(render, routes.clone());
 

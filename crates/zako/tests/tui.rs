@@ -7,9 +7,9 @@ mod support;
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,20 +25,22 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(25);
 
+static NEXT_ENV: AtomicU64 = AtomicU64::new(0);
+
 struct TestEnv {
     endpoint: String,
-    address: String,
     home: PathBuf,
 }
 
 impl TestEnv {
     fn new() -> Self {
-        let port = free_port();
-        let home = root().join("target").join(format!("tui-env-{port}"));
+        let id = NEXT_ENV.fetch_add(1, Ordering::Relaxed);
+        let home = root()
+            .join("target")
+            .join(format!("tui-env-{}-{id}", std::process::id()));
         fs::create_dir_all(&home).expect("create tui test home");
         Self {
-            endpoint: format!("tcp://127.0.0.1:{port}"),
-            address: format!("127.0.0.1:{port}"),
+            endpoint: "tcp://127.0.0.1:0".to_string(),
             home,
         }
     }
@@ -99,12 +101,11 @@ impl TestEnv {
 struct Daemon {
     env: TestEnv,
     child: Child,
-    log: PathBuf,
 }
 
 impl Daemon {
     fn start() -> Self {
-        let env = TestEnv::new();
+        let mut env = TestEnv::new();
         let log = env.home.join("daemon.log");
         let stderr = fs::File::create(&log).expect("create daemon log");
         let mut command = Command::new(zako_binary());
@@ -113,27 +114,9 @@ impl Daemon {
             .arg("--daemon")
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr));
-        let child = command.spawn().expect("spawn zako --daemon");
-        let daemon = Self { env, child, log };
-        daemon.wait_until_listening();
-        daemon
-    }
-
-    fn wait_until_listening(&self) {
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        loop {
-            if TcpStream::connect(&self.env.address).is_ok() {
-                return;
-            }
-            if Instant::now() >= deadline {
-                panic!(
-                    "daemon never listened on {}\n{}",
-                    self.env.address,
-                    fs::read_to_string(&self.log).unwrap_or_default()
-                );
-            }
-            std::thread::sleep(POLL);
-        }
+        let mut child = command.spawn().expect("spawn zako --daemon");
+        env.endpoint = wait_for_endpoint(&mut child, &log);
+        Self { env, child }
     }
 
     /// Runs one CLI eval and waits for the CLI process to receive the reply.
@@ -359,12 +342,36 @@ impl Drop for Tui {
     }
 }
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("bind ephemeral port")
-        .local_addr()
-        .expect("ephemeral address")
-        .port()
+fn wait_for_endpoint(child: &mut Child, log: &Path) -> String {
+    let deadline = Instant::now() + STARTUP_TIMEOUT;
+    loop {
+        if let Some(endpoint) = read_endpoint(log) {
+            return endpoint;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => panic!("daemon exited with {status}\n{}", read_log(log)),
+            Ok(None) => {}
+            Err(error) => panic!("wait for daemon: {error}"),
+        }
+        if Instant::now() >= deadline {
+            panic!("daemon never reported an endpoint\n{}", read_log(log));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+fn read_endpoint(log: &Path) -> Option<String> {
+    let text = fs::read_to_string(log).ok()?;
+    text.lines().find_map(|line| {
+        line.trim()
+            .strip_prefix("zako daemon listening on ")
+            .map(str::to_string)
+    })
+}
+
+fn read_log(log: &Path) -> String {
+    fs::read_to_string(log)
+        .unwrap_or_else(|error| format!("<cannot read {}: {error}>", log.display()))
 }
 
 fn normalize(contents: &str) -> String {
