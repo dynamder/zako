@@ -497,6 +497,16 @@ impl Runtime {
         self.send_to(client, ServerMessage::Reply { id, result });
     }
 
+    /// Finish the eval that an interrupt unwound out of. Scheme's own
+    /// `with-handler` does not see the VM interrupt, so the owner calls this
+    /// before resuming the command loop.
+    pub fn fail_interrupted_eval(&self, message: &str) {
+        if self.eval_context.lock().is_some() || self.current_eval.lock().is_some() {
+            self.reply_eval(QueryResult::Error(message.to_string()));
+            self.end_client_eval();
+        }
+    }
+
     /// Complete the eval whose id is parked in the eval context.
     pub fn reply_eval(&self, result: QueryResult) {
         let request = self

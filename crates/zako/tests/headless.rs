@@ -636,6 +636,112 @@ fn daemon_serves_private_context_to_remote_clients() {
 }
 
 #[test]
+fn daemon_interrupt_stops_a_running_eval() {
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use zako_protocol::{
+        Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
+    };
+
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .expect("bind ephemeral")
+            .local_addr()
+            .expect("local addr")
+            .port()
+    }
+
+    fn connect(endpoint: &str) -> Arc<RemoteClient> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match RemoteClient::connect(
+                endpoint,
+                ClientRole::Cli,
+                root(),
+                "interrupt-test".to_string(),
+                Arc::new(|| {}),
+            ) {
+                Ok(client) => return client,
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        panic!("connect {endpoint}: {error}");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    let port = free_port();
+    let endpoint = format!("tcp://127.0.0.1:{port}");
+    let mut child = Command::new(zako_binary())
+        .arg("--daemon")
+        .env("ZAKO_ENDPOINT", &endpoint)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn daemon");
+    let client = connect(&endpoint);
+
+    client.send(ClientMessage::Eval {
+        id: 1,
+        source: "(let loop () (loop))".to_string(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut interrupted = false;
+    while Instant::now() < deadline {
+        client.interrupt();
+        match client.recv_timeout(Duration::from_millis(100)) {
+            Some(ServerMessage::Reply {
+                id: 1,
+                result: QueryResult::Error(message),
+            }) => {
+                assert!(
+                    message.to_lowercase().contains("interrupt"),
+                    "unexpected error: {message}"
+                );
+                interrupted = true;
+                break;
+            }
+            Some(ServerMessage::Reply { id: 1, .. }) => {
+                panic!("eval finished without being interrupted")
+            }
+            Some(_) | None => {}
+        }
+    }
+    assert!(interrupted, "running eval was not interrupted");
+
+    client.send(ClientMessage::Eval {
+        id: 2,
+        source: "(+ 1 2)".to_string(),
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < deadline, "owner did not resume");
+        match client.recv_timeout(Duration::from_millis(100)) {
+            Some(ServerMessage::Reply {
+                id: 2,
+                result: QueryResult::Text(text),
+            }) => {
+                assert_eq!(text, "3");
+                break;
+            }
+            Some(ServerMessage::Reply {
+                id: 2,
+                result: QueryResult::Error(error),
+            }) => panic!("eval after interrupt failed: {error}"),
+            Some(_) | None => {}
+        }
+    }
+
+    child.kill().expect("stop daemon");
+    let _ = child.wait();
+}
+
+#[test]
 fn collab_scheme_tests_pass() {
     let dir = root().join("lisp/tests/collab");
     let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)

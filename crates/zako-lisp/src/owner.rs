@@ -207,6 +207,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             Err(error) => {
                 let message = error.to_string();
                 if message.contains("Interrupted by user") {
+                    runtime.fail_interrupted_eval(&message);
                     runtime.clear_interrupt();
                     controller.resume();
                     failures = 0;
