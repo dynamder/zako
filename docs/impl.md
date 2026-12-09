@@ -211,9 +211,9 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
 - 测试迁移：`.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
   全部编辑器回归改为 `lisp/tests/collab/*.scm`，直接调用命令并断言
   buffer/window/frame/face/cursor。诊断：`--eval "(zako-state)"`。
-- 已知边界：同一时刻只有一个 `pending_eval`；daemon 的 TUI 端到端测试需要 tty；
-  Windows named pipe 在受限沙箱下被拒绝，相关单测标 `#[ignore]`，daemon 测试用
-  `tcp://` 替代。
+- 已知边界：同一时刻只有一个 `pending_eval`；TUI 端到端已由
+  `crates/zako/tests/tui.rs` 用真 PTY 覆盖；Windows named pipe 在受限沙箱下被
+  拒绝，相关单测标 `#[ignore]`，daemon 与 TUI 测试用 `tcp://` 替代。
 
 ## 7. 实测
 

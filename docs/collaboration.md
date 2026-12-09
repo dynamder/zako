@@ -32,11 +32,12 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - prompt 命令拆成业务函数 + `*-interactive` 包装，测试不经过按键；
 - keymap 绑定用 `lookup-key-exact` 断言；
 - `.zkeys` 解析器、`--keys`、`Source::Steps`、`SnapshotMode` 已删除；
-- `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本。
+- `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本；
+- TUI 端到端 daemon 测试：真 PTY、`tcp://`、CLI eval 驱动、整屏快照
+  （`crates/zako/tests/tui.rs`，基线在 `lisp/tests/tui/snapshots/`）。
 
 未完成：
 
-- TUI 端到端 daemon 测试（需要 tty）；
 - named pipe 在非沙箱环境复测。
 
 已知环境问题：Windows named-pipe transport 测试在当前 DSH 沙箱下被
@@ -295,8 +296,10 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 ### 9.3 显示测试
 
-- frame 断言：固定 size，用 `%frame-row` / `%frame-face` / `%frame-snapshot` / `%frame-cursor`。
-- 不依赖真实终端；不做 PTY 捕获。
+- 命令级 frame 断言：固定 size，用 `%frame-row` / `%frame-face` /
+  `%frame-snapshot` / `%frame-cursor`，不依赖真实终端。
+- TUI 端到端：`crates/zako/tests/tui.rs` 用 `portable-pty` + `vt100` 捕获真实
+  终端，cli eval 与 tui 快照在同一 daemon 上完成。
 - 私有 context buffer 不应出现在其他 client 的 frame/state 中。
 
 ### 9.4 删除 `.zkeys`
@@ -319,8 +322,7 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 ## 11. 实施阶段
 
-P1–P6 已全部落地；仍未完成的两项（TUI 端到端 daemon 测试、named pipe 沙箱外复测）
-见 §0.1。
+P1–P6 已全部落地；仍未完成的只有 named pipe 沙箱外复测，见 §0.1。
 
 ### P1：协议与 client 身份
 

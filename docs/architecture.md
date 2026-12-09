@@ -218,7 +218,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
 | P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI | 完成 |
-| P4 | daemon + 本地传输（socket / named pipe / tcp）+ 私有 context buffer + 回复路由 + `--connect` | 完成（骨架）；TUI 端到端与 named pipe 复测待做 |
+| P4 | daemon + 本地传输（socket / named pipe / tcp）+ 私有 context buffer + 回复路由 + `--connect` | 完成；TUI 端到端已由 PTY 测试覆盖，named pipe 沙箱外复测待做 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
 
 ## 8. 已记录的偏差

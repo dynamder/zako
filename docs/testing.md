@@ -9,7 +9,8 @@
 | 原语 | `cargo test`（各 crate 单测） | 编码、grapheme、undo、tree-sitter、终端解码、协议序列化 |
 | 命令 | `lisp/tests/collab/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
 | 集成 | `crates/zako/tests/headless.rs` | CLI 参数、daemon、文件编码往返、LSP、core 查找 |
-| 人工 | TUI | 真终端恢复、IME、鼠标捕获、拖拽 resize、手感 |
+| TUI | `crates/zako/tests/tui.rs` | daemon + 真 PTY：挂载、CLI eval 推送、整屏快照、退出恢复 |
+| 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
 
 **测试不模拟按键。** 命令就是函数，测试直接调用它并传参数。按键只是快捷方式，
 由 `keymap.scm` 用 `lookup-key-exact` 断言绑定。
@@ -118,11 +119,12 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 `session-eval.scm` 直接调用 `%next-event` + `dispatch-async!` 验证顺序；
 不需要按键，也不需要 `sleep` 的固定窗口。
 
-## 4. 集成测试（`crates/zako/tests/headless.rs`）
+## 4. 集成测试（`headless.rs` 与 `tui.rs`）
 
 | 测试 | 覆盖 |
 |---|---|
 | `collab_scheme_tests_pass` | 遍历 `lisp/tests/collab/*.scm` |
+| `tui_*` | 真 PTY 下的 TUI 端到端（见 4.1） |
 | `cli_queries_and_evals_the_local_session` | REPL、`:version`、裸行 eval |
 | `cli_eval_uses_a_private_context_buffer` | 多 client 私有 context |
 | `daemon_serves_private_context_to_remote_clients` | daemon、`tcp://`、私有 buffer、Detach |
@@ -135,6 +137,32 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | `quit_can_save_a_modified_buffer` | 退出保存到文件 |
 | `panic_requires_a_real_terminal` / `panic_is_rejected_in_headless_modes` | `--panic` 边界 |
 
+### 4.1 TUI 端到端（PTY）
+
+`crates/zako/tests/tui.rs` 是唯一依赖真终端的自动化测试：
+
+- 起 `zako --daemon`，端点用 `tcp://127.0.0.1:<free port>`；
+- `portable-pty` 以 80x24 起 `zako --connect`，`vt100` 把 ANSI 流还原成整屏；
+- 测试用 `zako --eval SRC --connect` 改动共享 buffer，轮询屏幕直到内容出现；
+- 快照是归一化纯文本（去掉行尾空格和末尾空行），基线在
+  `lisp/tests/tui/snapshots/*.frame`；光标位置单独断言，不写进基线；
+- 只注入 `C-q` 退出，其余内容全部走 CLI eval，避免把输入解码、keymap、
+  编辑逻辑耦合进一个断言；
+- 退出时断言进程成功、原始流包含 `?1049l`（离开 alternate screen）和
+  `?25h`（恢复光标）。
+
+重新生成基线：
+
+```powershell
+$env:UPDATE_SNAPSHOTS = "1"
+cargo test -p zako --test tui
+Remove-Item Env:UPDATE_SNAPSHOTS
+```
+
+daemon 和 TUI 的 `APPDATA` / `XDG_CONFIG_HOME` / `LOCALAPPDATA` /
+`XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<port>`，避免用户 init
+和共享 Steel 缓存影响快照。等待一律是带超时的轮询，不用固定 sleep。
+
 ## 5. 手工验收
 
 ```powershell
@@ -142,7 +170,8 @@ target\debug\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 ```
 
 `--dump-frame=ansi` 用 TestBackend 重放 paint，颜色与真终端一致。
-真终端恢复、IME、鼠标拖拽仍需人工。
+IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen 的正常进出已由
+`tui_quit_restores_the_terminal` 覆盖。
 
 ## 6. 实现位置
 
@@ -151,14 +180,16 @@ target\debug\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`
 - headless 入口：`crates/zako-lisp/src/owner.rs`
-- 集成测试：`crates/zako/tests/headless.rs`
+- 集成测试：`crates/zako/tests/headless.rs`、`crates/zako/tests/tui.rs`
+- TUI 快照：`lisp/tests/tui/snapshots/*.frame`
 
 `cargo xtask test` 会跑 collab 脚本并注入 `STEEL_HOME=target/steel-home`；
-直接 `cargo test` 没有这层保护。`cargo xtask smoke` 只跑 headless 集成测试。
+直接 `cargo test` 没有这层保护。TUI 测试会用自己的 per-test `STEEL_HOME`。
+`cargo xtask smoke` 只跑 headless 集成测试。
 
 ## 7. 仍然只能人测
 
-- alternate screen 进入/退出、panic 后的终端状态；
+- panic 后的终端状态（`--panic`）；
 - IME 候选框与预编辑；
 - 真实鼠标捕获（当前 mouse 事件是 no-op）；
 - 拖拽 resize 抖动、字体/emoji 偏差；
