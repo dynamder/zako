@@ -10,6 +10,7 @@ pub mod files;
 pub mod lsp;
 pub mod syntax;
 pub mod system;
+pub mod tasks;
 pub mod tree;
 pub mod window;
 
@@ -64,5 +65,6 @@ pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     files::register(engine, runtime.clone());
     lsp::register(engine, runtime.clone());
     tree::register(engine, runtime.clone());
-    system::register(engine, runtime);
+    system::register(engine, runtime.clone());
+    tasks::register(engine, runtime);
 }

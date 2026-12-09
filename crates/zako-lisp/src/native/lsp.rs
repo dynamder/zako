@@ -15,9 +15,27 @@ use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::lsp::{Session, char_at, path_to_uri, position_of, uri_to_path};
 use crate::runtime::Runtime;
+use crate::task::{DefinitionTarget, TaskResult};
 
 fn id_of(value: usize) -> zako_core::BufferId {
     buffer_from_u64(value as u64)
+}
+
+/// Params shared by hover and definition requests.
+fn document_params(rt: &Runtime, buffer: usize, position: usize) -> Result<Value, SteelErr> {
+    let editor = rt.editor.lock();
+    let buffer = editor
+        .buffers
+        .get(id_of(buffer))
+        .ok_or_else(|| err("no such buffer"))?;
+    let path = buffer
+        .file
+        .as_deref()
+        .ok_or_else(|| err("buffer has no file"))?;
+    Ok(json!({
+        "textDocument": { "uri": path_to_uri(path) },
+        "position": position_of(buffer, position),
+    }))
 }
 
 /// Workspace root: the nearest ancestor with a `.git`, else the file's folder.
@@ -104,21 +122,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%lsp-hover", |rt| {
         move |buffer: usize, position: usize| -> Result<String, SteelErr> {
             let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
-            let params = {
-                let editor = rt.editor.lock();
-                let buffer = editor
-                    .buffers
-                    .get(id_of(buffer))
-                    .ok_or_else(|| err("no such buffer"))?;
-                let path = buffer
-                    .file
-                    .as_deref()
-                    .ok_or_else(|| err("buffer has no file"))?;
-                json!({
-                    "textDocument": { "uri": path_to_uri(path) },
-                    "position": position_of(buffer, position),
-                })
-            };
+            let params = document_params(&rt, buffer, position)?;
             let result = session.request("textDocument/hover", params).map_err(err)?;
             Ok(hover_text(&result).unwrap_or_default())
         }
@@ -126,21 +130,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%lsp-definition", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
-            let params = {
-                let editor = rt.editor.lock();
-                let buffer = editor
-                    .buffers
-                    .get(id_of(buffer))
-                    .ok_or_else(|| err("no such buffer"))?;
-                let path = buffer
-                    .file
-                    .as_deref()
-                    .ok_or_else(|| err("buffer has no file"))?;
-                json!({
-                    "textDocument": { "uri": path_to_uri(path) },
-                    "position": position_of(buffer, position),
-                })
-            };
+            let params = document_params(&rt, buffer, position)?;
             let result = session
                 .request("textDocument/definition", params)
                 .map_err(err)?;
@@ -166,6 +156,42 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 n(start),
                 n(end),
             ]))
+        }
+    });
+    prim(engine, &rt, "%task-spawn-lsp", |rt| {
+        move |kind: String, buffer: usize, position: usize| -> Result<usize, SteelErr> {
+            let session = rt.lsp_session().ok_or_else(|| err("no language server"))?;
+            let method = match kind.as_str() {
+                "hover" => "textDocument/hover",
+                "definition" => "textDocument/definition",
+                other => return Err(err(format!("unknown LSP task: {other}"))),
+            };
+            let params = document_params(&rt, buffer, position)?;
+            let (id, _task) = rt.start_task(kind.clone());
+            let runtime = rt.clone();
+            let spawned = std::thread::Builder::new()
+                .name("zako-lsp-task".to_string())
+                .spawn(move || {
+                    let result = match session.request(method, params) {
+                        Ok(value) if kind == "hover" => {
+                            TaskResult::Text(hover_text(&value).unwrap_or_default())
+                        }
+                        Ok(value) => TaskResult::Definition(
+                            first_location(&value).map(|(uri, start, end)| DefinitionTarget {
+                                uri,
+                                start,
+                                end,
+                            }),
+                        ),
+                        Err(error) => TaskResult::Error(error),
+                    };
+                    runtime.finish_task(id, result);
+                });
+            if spawned.is_err() {
+                rt.cancel_task(id);
+                return Err(err("cannot spawn LSP task"));
+            }
+            Ok(id as usize)
         }
     });
 }

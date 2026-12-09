@@ -1,6 +1,7 @@
 //! Shared owner-thread state. Natives capture `Arc<Runtime>` so they can lock
 //! the editor, read input and publish frames.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,6 +17,7 @@ use zako_protocol::{
 use crate::lang::LangState;
 use crate::lsp::Session;
 use crate::session::{self, Check, CheckKind, Session as ScriptSession, Step as ScriptStepKind};
+use crate::task::{Task, TaskResult, TaskStatus, WaitOutcome};
 use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
@@ -43,6 +45,10 @@ pub struct Runtime {
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
+    /// Async work owned by the session. Handles stay here until awaited or
+    /// taken, so Scheme only ever sees ids.
+    tasks: Mutex<HashMap<u64, Arc<Task>>>,
+    next_task: AtomicU64,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
     /// The language server, once started.
@@ -98,6 +104,8 @@ impl Runtime {
             cwd,
             pending_eval: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
+            tasks: Mutex::new(HashMap::new()),
+            next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
             lsp: Mutex::new(None),
             lsp_status: Mutex::new("off".to_string()),
@@ -301,6 +309,67 @@ impl Runtime {
 
     pub fn interrupt_requested(&self) -> bool {
         self.interrupt_requested.load(Ordering::SeqCst)
+    }
+    pub fn start_task(&self, kind: impl Into<String>) -> (u64, Arc<Task>) {
+        let id = self.next_task.fetch_add(1, Ordering::SeqCst) + 1;
+        let task = Arc::new(Task::new(kind));
+        let mut tasks = self.tasks.lock();
+        if tasks.len() >= 64 {
+            let finished: Vec<u64> = tasks
+                .iter()
+                .filter(|(_, task)| task.status() != TaskStatus::Running)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in finished {
+                tasks.remove(&id);
+            }
+        }
+        tasks.insert(id, task.clone());
+        (id, task)
+    }
+
+    pub fn finish_task(&self, id: u64, result: TaskResult) {
+        let task = self.tasks.lock().get(&id).cloned();
+        if let Some(task) = task
+            && task.finish(result)
+        {
+            self.post("zako-task/done", id.to_string());
+        }
+    }
+
+    /// Wait for a task without reading input. Mirrors Emacs
+    /// `accept-process-output`: the keyboard stays queued.
+    pub fn await_task(&self, id: u64) -> Option<(String, WaitOutcome)> {
+        let task = self.tasks.lock().get(&id).cloned()?;
+        let kind = task.kind.clone();
+        let outcome = task.wait(&self.interrupt_requested);
+        self.tasks.lock().remove(&id);
+        Some((kind, outcome))
+    }
+
+    pub fn take_task(&self, id: u64) -> Option<(String, TaskResult)> {
+        let task = self.tasks.lock().get(&id).cloned()?;
+        let kind = task.kind.clone();
+        let result = task.take()?;
+        self.tasks.lock().remove(&id);
+        Some((kind, result))
+    }
+
+    pub fn cancel_task(&self, id: u64) {
+        if let Some(task) = self.tasks.lock().get(&id).cloned() {
+            task.cancel();
+        }
+    }
+
+    pub fn task_list(&self) -> Vec<(u64, String, TaskStatus)> {
+        let mut tasks: Vec<(u64, String, TaskStatus)> = self
+            .tasks
+            .lock()
+            .iter()
+            .map(|(id, task)| (*id, task.kind.clone(), task.status()))
+            .collect();
+        tasks.sort_by_key(|(id, _, _)| *id);
+        tasks
     }
 
     /// Handle one client request. Returns an input event when the request is

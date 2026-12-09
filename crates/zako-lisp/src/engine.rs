@@ -77,6 +77,7 @@ mod tests {
     use zako_render::RenderSlot;
 
     use crate::runtime::Runtime;
+    use crate::task::{TaskResult, WaitOutcome};
     use zako_protocol::{ClientEnvelope, ClientMessage, ServerEnvelope, SessionId};
 
     fn test_runtime() -> (
@@ -245,6 +246,22 @@ mod tests {
             )
         };
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn tasks_finish_and_await() {
+        let (runtime, _tx, _replies) = test_runtime();
+        let (id, _task) = runtime.start_task("sleep");
+        let worker = runtime.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            worker.finish_task(id, TaskResult::Done);
+        });
+        match runtime.await_task(id) {
+            Some((kind, WaitOutcome::Done(TaskResult::Done))) => assert_eq!(kind, "sleep"),
+            other => panic!("unexpected task outcome: {other:?}"),
+        }
+        assert!(runtime.task_list().is_empty());
     }
 
     #[test]
