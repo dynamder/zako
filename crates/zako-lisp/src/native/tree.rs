@@ -29,7 +29,7 @@ pub(crate) fn with_tree<T>(
     let editor = rt.editor.lock();
     let id = id_of(buffer);
     let tab_width = editor.options.tab_width;
-    let Some(handle) = editor.buffers.get(id) else {
+    let Some(handle) = editor.buffer(id).ok() else {
         return Err(err("no such buffer"));
     };
     Ok(rt

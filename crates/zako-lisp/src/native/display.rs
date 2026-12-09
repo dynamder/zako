@@ -131,7 +131,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%frame-size", |rt| {
         move || -> SteelVal {
-            let size = rt.editor.lock().size;
+            let size = rt.editor.lock().size();
             vector(vec![n(size.0 as usize), n(size.1 as usize)])
         }
     });
@@ -187,9 +187,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize| -> Result<usize, SteelErr> {
             let editor = rt.editor.lock();
             let buffer = editor
-                .buffers
-                .get(buffer_from_u64(id as u64))
-                .ok_or_else(|| err("no such buffer"))?;
+                .buffer(buffer_from_u64(id as u64))
+                .map_err(|_| err("no such buffer"))?;
             Ok(buffer.diagnostics.len())
         }
     });

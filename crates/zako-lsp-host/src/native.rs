@@ -25,10 +25,7 @@ fn id_of(value: usize) -> BufferId {
 /// Params shared by hover and definition requests.
 fn document_params(rt: &Runtime, buffer: usize, position: CharPos) -> Result<Value, SteelErr> {
     let editor = rt.editor.lock();
-    let buffer = editor
-        .buffers
-        .get(id_of(buffer))
-        .ok_or_else(|| err("no such buffer"))?;
+    let buffer = editor.buffer(id_of(buffer)).map_err(core_err)?;
     let path = buffer
         .file
         .as_deref()
@@ -62,9 +59,8 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let (root, globals) = {
                 let editor = rt.editor.lock();
                 let buffer = editor
-                    .buffers
-                    .get(editor.current_buffer_id())
-                    .ok_or_else(|| err("no current buffer"))?;
+                    .buffer(editor.current_buffer_id())
+                    .map_err(core_err)?;
                 let root = buffer
                     .file
                     .as_deref()
@@ -100,7 +96,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         move || -> String {
             state.set(None, "off");
             let mut editor = rt.editor.lock();
-            for (_, buffer) in editor.buffers.iter_mut() {
+            for (_, buffer) in editor.buffers_mut() {
                 buffer.diagnostics.clear();
             }
             "off".to_string()
@@ -141,10 +137,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
 
             let mut editor = rt.editor.lock();
             let buffer_id = editor.open_file(&path).map_err(core_err)?;
-            let buffer = editor
-                .buffers
-                .get(buffer_id)
-                .ok_or_else(|| err("opened buffer vanished"))?;
+            let buffer = editor.buffer(buffer_id).map_err(core_err)?;
             let start = char_at(buffer, start_line, start_column);
             let end = char_at(buffer, end_line, end_column);
             Ok(vector(vec![
@@ -220,10 +213,9 @@ fn positions_in_editor(
     end: Position,
 ) -> Option<(usize, usize)> {
     let editor = rt.editor.lock();
-    let buffer = editor
-        .buffers
-        .values()
-        .find(|buffer| buffer.file.as_deref() == Some(path))?;
+    let (_, buffer) = editor
+        .buffers()
+        .find(|(_, buffer)| buffer.file.as_deref() == Some(path))?;
     Some((
         char_at(buffer, start.0, start.1).get(),
         char_at(buffer, end.0, end.1).get(),

@@ -196,17 +196,19 @@ mod tests {
     use super::*;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use zako_core::Buffer;
     use zako_core::Editor;
 
     fn frame_display(text: &str, size: (u16, u16)) -> FrameDisplay {
         let mut editor = Editor::new(size);
-        let buffer = Buffer::from_text("test.txt", text);
-        let id = editor.buffers.insert(buffer);
+        let id = editor.create_buffer("test.txt");
+        editor.buffer_mut(id).unwrap().set_text(text);
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
         let window = editor.selected_window_id();
-        editor.windows[window].set_modeline_text(format!(" {}  Text  L1:1  -", "test.txt"));
+        editor
+            .window_mut(window)
+            .unwrap()
+            .set_modeline_text(format!(" {}  Text  L1:1  -", "test.txt"));
         zako_render::build_frame(&editor)
     }
 

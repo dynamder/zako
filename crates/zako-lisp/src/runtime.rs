@@ -479,14 +479,14 @@ impl Runtime {
                         QueryResult::Error("no such buffer".to_string()),
                     );
                 }
-                match editor.buffers.get(buffer_id) {
-                    Some(buffer) => {
+                match editor.buffer(buffer_id) {
+                    Ok(buffer) => {
                         let len = buffer.len();
                         let start = start.min(len);
                         let end = end.min(len).max(start);
                         QueryResult::Text(buffer.rope().slice(start..end).to_string())
                     }
-                    None => QueryResult::Error("no such buffer".to_string()),
+                    Err(_) => QueryResult::Error("no such buffer".to_string()),
                 }
             }
         };

@@ -55,11 +55,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-window-modeline!", |rt| {
         move |window: usize, text: String| -> Result<(), SteelErr> {
             let mut editor = rt.editor.lock();
-            let window = editor
-                .windows
-                .get_mut(win_of(window))
-                .ok_or_else(|| super::err(format!("unknown window: {window}")))?;
-            window.set_modeline_text(text);
+            let target = editor
+                .window_mut(win_of(window))
+                .map_err(|_| super::err(format!("unknown window: {window}")))?;
+            target.set_modeline_text(text);
             Ok(())
         }
     });

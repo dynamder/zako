@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 
-use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightLayer;
 use zako_core::ids::BufferId;
 use zako_core::pos::CharRange;
@@ -32,8 +31,8 @@ impl LangState {
         // Highlighting is viewport-scoped: only what is on screen is queried
         // again, so cost tracks the window instead of the file size.
         let mut visible: HashMap<BufferId, CharRange> = HashMap::new();
-        for window in editor.windows.values() {
-            let Some(buffer) = editor.buffers.get(window.buffer()) else {
+        for (_, window) in editor.windows() {
+            let Some(buffer) = editor.buffer(window.buffer()).ok() else {
                 continue;
             };
             let range = visible_range(buffer, window);
@@ -49,11 +48,14 @@ impl LangState {
             }
         }
 
-        let Editor { buffers, faces, .. } = editor;
-        for (id, buffer) in buffers.iter_mut() {
+        for id in editor.buffer_ids().collect::<Vec<_>>() {
             match visible.get(&id) {
-                Some(range) => self.refresh_buffer(id, buffer, faces, *range),
-                None => buffer.highlight = None,
+                Some(range) => self.refresh_buffer(id, editor, *range),
+                None => {
+                    if let Ok(buffer) = editor.buffer_mut(id) {
+                        buffer.highlight = None;
+                    }
+                }
             }
         }
     }
@@ -78,31 +80,39 @@ impl LangState {
         Some(f(tree, &text))
     }
 
-    fn refresh_buffer(
-        &mut self,
-        id: BufferId,
-        buffer: &mut Buffer,
-        faces: &FaceTable,
-        range: CharRange,
-    ) {
-        let Some(language) = buffer_language(buffer) else {
-            buffer.highlight = None;
+    fn refresh_buffer(&mut self, id: BufferId, editor: &mut Editor, range: CharRange) {
+        let language = match editor.buffer(id) {
+            Ok(buffer) => buffer_language(buffer),
+            Err(_) => return,
+        };
+        let Some(language) = language else {
+            if let Ok(buffer) = editor.buffer_mut(id) {
+                buffer.highlight = None;
+            }
             return;
         };
-        if buffer.rope().len_chars() > MAX_HIGHLIGHT_CHARS {
-            buffer.highlight = None;
+        let (version, text, oversized, covered) = match editor.buffer(id) {
+            Ok(buffer) => (
+                buffer.version,
+                buffer.rope().to_string(),
+                buffer.rope().len_chars() > MAX_HIGHLIGHT_CHARS,
+                buffer
+                    .highlight
+                    .as_ref()
+                    .is_some_and(|layer| layer.is_current(buffer.version) && layer.covers(range)),
+            ),
+            Err(_) => return,
+        };
+        if oversized {
+            if let Ok(buffer) = editor.buffer_mut(id) {
+                buffer.highlight = None;
+            }
             return;
         }
-        let version = buffer.version;
-        if buffer
-            .highlight
-            .as_ref()
-            .is_some_and(|layer| layer.is_current(version) && layer.covers(range))
-        {
+        if covered {
             return;
         }
 
-        let text = buffer.rope().to_string();
         let LangState {
             documents,
             highlighters,
@@ -116,12 +126,14 @@ impl LangState {
         let Some(tree) = document.reparse(&text, version) else {
             return;
         };
-        let runs = highlighter.runs(tree, &text, faces, Some(range));
-        buffer.highlight = Some(HighlightLayer {
-            runs,
-            version,
-            covered: range,
-        });
+        let runs = highlighter.runs(tree, &text, &editor.faces, Some(range));
+        if let Ok(buffer) = editor.buffer_mut(id) {
+            buffer.highlight = Some(HighlightLayer {
+                runs,
+                version,
+                covered: range,
+            });
+        }
     }
 }
 

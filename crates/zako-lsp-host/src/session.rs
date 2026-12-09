@@ -262,10 +262,9 @@ pub fn apply_diagnostics(editor: &mut Editor, params: &Value) {
     else {
         return;
     };
-    let Some(buffer) = editor
-        .buffers
-        .values_mut()
-        .find(|buffer| buffer.file.as_deref() == Some(path.as_path()))
+    let Some((_, buffer)) = editor
+        .buffers_mut()
+        .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
     else {
         return;
     };
@@ -376,9 +375,12 @@ mod tests {
     fn diagnostics_land_on_the_matching_buffer() {
         let mut editor = Editor::new((80, 24));
         let path = PathBuf::from("D:/tmp/x.scm");
-        let mut buffer = Buffer::from_text("x.scm", "abc\ndef\n");
-        buffer.file = Some(path.clone());
-        let id = editor.buffers.insert(buffer);
+        let id = editor.create_buffer("x.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("abc\ndef\n");
+            buffer.file = Some(path.clone());
+        }
 
         apply_diagnostics(
             &mut editor,
@@ -395,7 +397,7 @@ mod tests {
             }),
         );
 
-        let diagnostics = &editor.buffers.get(id).unwrap().diagnostics;
+        let diagnostics = &editor.buffer(id).unwrap().diagnostics;
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(
             (diagnostics[0].start, diagnostics[0].end),
@@ -409,10 +411,13 @@ mod tests {
     fn stale_diagnostics_are_dropped() {
         let mut editor = Editor::new((80, 24));
         let path = PathBuf::from("D:/tmp/y.scm");
-        let mut buffer = Buffer::from_text("y.scm", "abc\n");
-        buffer.file = Some(path.clone());
-        buffer.version = 3;
-        let id = editor.buffers.insert(buffer);
+        let id = editor.create_buffer("y.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("abc\n");
+            buffer.file = Some(path.clone());
+            buffer.version = 3;
+        }
 
         let notification = |version: u64, message: &str| {
             json!({
@@ -429,11 +434,11 @@ mod tests {
         };
 
         apply_diagnostics(&mut editor, &notification(2, "stale"));
-        assert!(editor.buffers[id].diagnostics.is_empty());
+        assert!(editor.buffer(id).unwrap().diagnostics.is_empty());
 
         apply_diagnostics(&mut editor, &notification(3, "fresh"));
-        assert_eq!(editor.buffers[id].diagnostics.len(), 1);
-        assert_eq!(editor.buffers[id].diagnostics[0].message, "fresh");
+        assert_eq!(editor.buffer(id).unwrap().diagnostics.len(), 1);
+        assert_eq!(editor.buffer(id).unwrap().diagnostics[0].message, "fresh");
     }
 
     #[test]

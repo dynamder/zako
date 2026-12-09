@@ -18,14 +18,14 @@ use crate::rect::Rect;
 use crate::window::Window;
 
 pub struct Editor {
-    pub buffers: SlotMap<BufferId, Buffer>,
-    pub windows: SlotMap<WindowId, Window>,
-    pub frames: SlotMap<FrameId, Frame>,
-    pub selected_frame: FrameId,
+    buffers: SlotMap<BufferId, Buffer>,
+    windows: SlotMap<WindowId, Window>,
+    frames: SlotMap<FrameId, Frame>,
+    selected_frame: FrameId,
     pub options: DisplayOptions,
     /// Named faces; ids are what overlays and the renderer carry.
     pub faces: FaceTable,
-    pub size: (u16, u16),
+    size: (u16, u16),
     /// Minibuffer/echo projection written by Scheme, read by the renderer.
     pub chrome: Chrome,
 }
@@ -59,6 +59,54 @@ impl Editor {
     pub fn resize(&mut self, width: u16, height: u16) {
         self.size = (width, height);
         self.relayout();
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    pub fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
+
+    pub fn has_buffer(&self, id: BufferId) -> bool {
+        self.buffers.contains_key(id)
+    }
+
+    pub fn has_window(&self, id: WindowId) -> bool {
+        self.windows.contains_key(id)
+    }
+
+    pub fn buffer_ids(&self) -> impl Iterator<Item = BufferId> + '_ {
+        self.buffers.keys()
+    }
+
+    pub fn window_ids(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.windows.keys()
+    }
+
+    pub fn buffers(&self) -> impl Iterator<Item = (BufferId, &Buffer)> + '_ {
+        self.buffers.iter()
+    }
+
+    pub fn buffers_mut(&mut self) -> impl Iterator<Item = (BufferId, &mut Buffer)> + '_ {
+        self.buffers.iter_mut()
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = (WindowId, &Window)> + '_ {
+        self.windows.iter()
+    }
+
+    pub fn windows_mut(&mut self) -> impl Iterator<Item = (WindowId, &mut Window)> + '_ {
+        self.windows.iter_mut()
+    }
+
+    pub fn frames(&self) -> impl Iterator<Item = (FrameId, &Frame)> + '_ {
+        self.frames.iter()
     }
 
     pub fn relayout(&mut self) {

@@ -85,17 +85,17 @@ impl Extension for LspExtension {
         }
         if let Some(reason) = exited {
             self.state.set(None, format!("exited: {reason}"));
-            for buffer in editor.buffers.values_mut() {
+            for (_, buffer) in editor.buffers_mut() {
                 buffer.diagnostics.clear();
             }
             return;
         }
 
         for window_id in editor.selected_frame().leaves() {
-            let Some(window) = editor.windows.get(window_id) else {
+            let Some(window) = editor.window(window_id).ok() else {
                 continue;
             };
-            let Some(buffer) = editor.buffers.get(window.buffer()) else {
+            let Some(buffer) = editor.buffer(window.buffer()).ok() else {
                 continue;
             };
             let Some(path) = buffer.file.as_ref() else {

@@ -273,9 +273,9 @@ mod tests {
         let before = {
             let editor = runtime.editor.lock();
             (
-                editor.size,
+                editor.size(),
                 editor.current_buffer().point(),
-                editor.windows[editor.selected_window_id()].start(),
+                editor.window(editor.selected_window_id()).unwrap().start(),
             )
         };
         let version = runtime.committed_version();
@@ -287,9 +287,9 @@ mod tests {
         let after = {
             let editor = runtime.editor.lock();
             (
-                editor.size,
+                editor.size(),
                 editor.current_buffer().point(),
-                editor.windows[editor.selected_window_id()].start(),
+                editor.window(editor.selected_window_id()).unwrap().start(),
             )
         };
         assert_eq!(before, after);

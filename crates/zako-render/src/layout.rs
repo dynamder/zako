@@ -14,15 +14,15 @@ use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay
 use zako_core::face::FaceId;
 
 pub fn build_frame(editor: &Editor) -> FrameDisplay {
-    let size = editor.size;
+    let size = editor.size();
     let faces = Arc::new(editor.faces.clone());
     let mut windows = Vec::new();
 
     for window_id in editor.selected_frame().leaves() {
-        let Some(window) = editor.windows.get(window_id) else {
+        let Some(window) = editor.window(window_id).ok() else {
             continue;
         };
-        let Some(buffer) = editor.buffers.get(window.buffer()) else {
+        let Some(buffer) = editor.buffer(window.buffer()).ok() else {
             continue;
         };
         let selected = editor.selected_window_id() == window_id;
@@ -67,7 +67,7 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
 }
 
 fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDisplay> {
-    let Some(buffer) = editor.buffers.get(window.buffer()) else {
+    let Some(buffer) = editor.buffer(window.buffer()).ok() else {
         return Vec::new();
     };
     let rows = window.text_rows();
@@ -361,8 +361,8 @@ fn chrome_lines(
 
 fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
     let window_id = editor.selected_window_id();
-    let window = editor.windows.get(window_id)?;
-    let buffer = editor.buffers.get(window.buffer())?;
+    let window = editor.window(window_id).ok()?;
+    let buffer = editor.buffer(window.buffer()).ok()?;
     let rect = window.text_rect();
     let point = buffer.point();
     let line = buffer.char_line(point);
@@ -390,12 +390,11 @@ fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zako_core::Buffer;
 
     fn editor_with(text: &str, size: (u16, u16)) -> Editor {
         let mut editor = Editor::new(size);
-        let buffer = Buffer::from_text("test", text);
-        let id = editor.buffers.insert(buffer);
+        let id = editor.create_buffer("test");
+        editor.buffer_mut(id).unwrap().set_text(text);
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
         editor
@@ -431,7 +430,9 @@ mod tests {
         let mut editor = editor_with("a\tbc\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
         let id = editor.current_buffer_id();
-        editor.buffers[id]
+        editor
+            .buffer_mut(id)
+            .unwrap()
             .overlays
             .add(CharPos::new(2), CharPos::new(4), accent.0);
 
@@ -455,7 +456,9 @@ mod tests {
         let mut editor = editor_with("你好\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
         let id = editor.current_buffer_id();
-        editor.buffers[id]
+        editor
+            .buffer_mut(id)
+            .unwrap()
             .overlays
             .add(CharPos::new(1), CharPos::new(2), accent.0);
 
@@ -476,7 +479,7 @@ mod tests {
     fn cursor_follows_point() {
         let mut editor = editor_with("abc\n", (20, 6));
         let id = editor.current_buffer_id();
-        editor.buffers[id].set_point(CharPos::new(2));
+        editor.buffer_mut(id).unwrap().set_point(CharPos::new(2));
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor);
         assert_eq!(frame.cursor, Some((2, 0)));
@@ -506,7 +509,7 @@ mod tests {
     fn horizontal_scroll_moves_text() {
         let mut editor = editor_with("0123456789abcdef", (6, 4));
         let id = editor.current_buffer_id();
-        editor.buffers[id].set_point(CharPos::new(16));
+        editor.buffer_mut(id).unwrap().set_point(CharPos::new(16));
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor);
         let window = &frame.windows[0];
