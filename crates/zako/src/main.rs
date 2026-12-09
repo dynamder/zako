@@ -13,7 +13,7 @@ use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
 use zako_lisp::{HeadlessOptions, OwnerOptions, SnapshotMode, Source, run_headless, spawn};
-use zako_protocol::{Client, LocalClient, SessionId};
+use zako_protocol::{Client, ClientMessage, LocalClient, Query, QueryResult, SessionId};
 use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -48,6 +48,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match options.mode {
         Mode::Tui(tui) => run_interactive(tui, options.core_dir),
         Mode::Cli(cli) => run_cli(cli, options.core_dir),
+        Mode::OneShot(one_shot) => run_one_shot(one_shot, options.core_dir),
         Mode::Batch(batch) => run_batch(options.core_dir, batch),
         Mode::Keys(keys) => run_keys(options.core_dir, keys),
     }
@@ -216,6 +217,112 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
     owner_result
 }
 
+fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    let session = start_session(options.file.clone(), core_dir, options.size)?;
+    let client = session.client.clone();
+    let result = match &options.action {
+        OneShotAction::Query(path) => query_result(&client, path),
+        OneShotAction::Eval(source) => cli::exchange(
+            &client,
+            1,
+            ClientMessage::Eval {
+                id: 1,
+                source: source.clone(),
+            },
+        ),
+    };
+    session.client.quit();
+    let owner_result = session
+        .handle
+        .join()
+        .map_err(|_| "owner thread panicked".to_string())?;
+    print_one_shot(result?, &options)?;
+    owner_result
+}
+
+fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, String> {
+    if path == "version" {
+        return cli::exchange(
+            client,
+            1,
+            ClientMessage::Query {
+                id: 1,
+                query: Query::Version,
+            },
+        );
+    }
+    if path == "frame" || path.starts_with("frame/") {
+        return cli::exchange(
+            client,
+            1,
+            ClientMessage::Query {
+                id: 1,
+                query: Query::Frame,
+            },
+        );
+    }
+    if let Some(buffer) = buffer_text_id(path) {
+        return cli::exchange(
+            client,
+            1,
+            ClientMessage::Query {
+                id: 1,
+                query: Query::BufferText {
+                    buffer,
+                    start: 0,
+                    end: usize::MAX,
+                },
+            },
+        );
+    }
+    cli::exchange(
+        client,
+        1,
+        ClientMessage::Query {
+            id: 1,
+            query: Query::State,
+        },
+    )
+}
+
+fn buffer_text_id(path: &str) -> Option<u64> {
+    path.strip_prefix("buffer/")?
+        .strip_suffix("/text")?
+        .parse()
+        .ok()
+}
+
+fn print_one_shot(result: QueryResult, options: &OneShotOptions) -> Result<(), String> {
+    match result {
+        QueryResult::Json(value) => {
+            let selected = match &options.action {
+                OneShotAction::Query(path)
+                    if path != "state" && !path.is_empty() && path != "state/" =>
+                {
+                    cli::state_at(&value, path)
+                        .ok_or_else(|| format!("no such state path: {path}"))?
+                }
+                _ => &value,
+            };
+            if options.json {
+                println!("{}", serde_json::to_string(selected).unwrap_or_default());
+            } else {
+                println!("{}", cli::pretty(selected));
+            }
+        }
+        QueryResult::Frame(frame) => {
+            if options.json {
+                println!("{}", serde_json::to_string(&frame).unwrap_or_default());
+            } else {
+                print!("{}", zako_tui::render_text(&frame));
+            }
+        }
+        QueryResult::Text(text) => println!("{text}"),
+        QueryResult::Error(error) => return Err(error),
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Invocation {
     Help,
@@ -233,6 +340,7 @@ struct Options {
 enum Mode {
     Tui(TuiOptions),
     Cli(CliOptions),
+    OneShot(OneShotOptions),
     Batch(BatchOptions),
     Keys(KeysOptions),
 }
@@ -246,6 +354,20 @@ struct TuiOptions {
 #[derive(Debug, PartialEq, Eq)]
 struct CliOptions {
     file: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct OneShotOptions {
+    action: OneShotAction,
+    file: Option<PathBuf>,
+    size: (u16, u16),
+    json: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OneShotAction {
+    Query(String),
+    Eval(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -268,6 +390,10 @@ struct KeysOptions {
 struct RawArgs {
     batch: Option<PathBuf>,
     cli: bool,
+    query: Option<String>,
+    eval: Option<String>,
+    size: Option<(u16, u16)>,
+    json: bool,
     keys: Option<PathBuf>,
     file: Option<PathBuf>,
     core_dir: Option<PathBuf>,
@@ -298,6 +424,8 @@ enum CliError {
     UnknownOption(String),
     ConflictingModes,
     CliTakesNoOption(&'static str),
+    QueryAndEval,
+    BadSize,
     BatchTakesNoFile,
     PanicNeedsTui,
     SessionOnlyOption(&'static str),
@@ -313,6 +441,8 @@ impl fmt::Display for CliError {
             Self::UnknownOption(option) => write!(f, "unknown option: {option}"),
             Self::ConflictingModes => write!(f, "--batch, --keys and --cli are mutually exclusive"),
             Self::CliTakesNoOption(option) => write!(f, "{option} does not apply to --cli"),
+            Self::QueryAndEval => write!(f, "--query and --eval are mutually exclusive"),
+            Self::BadSize => write!(f, "--size expects WIDTHxHEIGHT"),
             Self::BatchTakesNoFile => {
                 write!(f, "--batch runs a script; pass the file to --keys instead")
             }
@@ -342,6 +472,44 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         frame: raw.dump_frame,
         buffer: raw.dump_buffer,
     };
+    if raw.query.is_some() || raw.eval.is_some() {
+        if raw.query.is_some() && raw.eval.is_some() {
+            return Err(CliError::QueryAndEval);
+        }
+        if raw.cli || raw.batch.is_some() || raw.keys.is_some() {
+            return Err(CliError::ConflictingModes);
+        }
+        if raw.panic_after_start {
+            return Err(CliError::PanicNeedsTui);
+        }
+        if raw.bless {
+            return Err(CliError::CliTakesNoOption("--bless"));
+        }
+        if raw.snapshots.is_some() {
+            return Err(CliError::CliTakesNoOption("--snapshots"));
+        }
+        if raw.init.is_some() {
+            return Err(CliError::CliTakesNoOption("--init"));
+        }
+        if output.frame != FrameDump::None || output.buffer {
+            return Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"));
+        }
+        let action = match (raw.query, raw.eval) {
+            (Some(query), None) => OneShotAction::Query(query),
+            (None, Some(eval)) => OneShotAction::Eval(eval),
+            _ => return Err(CliError::QueryAndEval),
+        };
+        return Ok(Invocation::Run(Options {
+            core_dir: raw.core_dir,
+            mode: Mode::OneShot(OneShotOptions {
+                action,
+                file: raw.file,
+                size: raw.size.unwrap_or((80, 24)),
+                json: raw.json,
+            }),
+        }));
+    }
+
     if raw.cli {
         if raw.batch.is_some() || raw.keys.is_some() {
             return Err(CliError::ConflictingModes);
@@ -431,6 +599,10 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
     let mut raw = RawArgs {
         batch: None,
         cli: false,
+        query: None,
+        eval: None,
+        size: None,
+        json: false,
         keys: None,
         file: None,
         core_dir: None,
@@ -447,6 +619,10 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
         match args[index].as_str() {
             "--batch" => raw.batch = Some(path_value(args, &mut index, "--batch")?),
             "--cli" => raw.cli = true,
+            "--query" => raw.query = Some(value(args, &mut index, "--query")?),
+            "--eval" => raw.eval = Some(value(args, &mut index, "--eval")?),
+            "--size" => raw.size = Some(size_value(&value(args, &mut index, "--size")?)?),
+            "--json" => raw.json = true,
             "--keys" => raw.keys = Some(path_value(args, &mut index, "--keys")?),
             "--core" => raw.core_dir = Some(path_value(args, &mut index, "--core")?),
             "--snapshots" => raw.snapshots = Some(path_value(args, &mut index, "--snapshots")?),
@@ -481,6 +657,23 @@ fn path_value(
     Ok(PathBuf::from(value))
 }
 
+fn value(args: &[String], index: &mut usize, option: &'static str) -> Result<String, CliError> {
+    *index += 1;
+    args.get(*index)
+        .cloned()
+        .ok_or(CliError::MissingValue(option))
+}
+
+fn size_value(spec: &str) -> Result<(u16, u16), CliError> {
+    let (width, height) = spec
+        .split_once('x')
+        .or_else(|| spec.split_once('X'))
+        .ok_or(CliError::BadSize)?;
+    let width = width.parse().map_err(|_| CliError::BadSize)?;
+    let height = height.parse().map_err(|_| CliError::BadSize)?;
+    Ok((width, height))
+}
+
 fn print_frame(frame: &Option<Arc<zako_render::FrameDisplay>>, format: &FrameDump) {
     let Some(display) = frame else {
         if *format != FrameDump::None {
@@ -500,11 +693,17 @@ fn print_help() {
     println!();
     println!("usage: zako [FILE]                 open the TUI");
     println!("       zako --cli [FILE]           headless REPL on a local session");
+    println!("       zako --query PATH [opts]    one-shot state query");
+    println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
-    println!("  --cli           REPL: :frame, :version, :keys, :eval, :quit; bare lines eval");
+    println!("  --cli           REPL: :frame, :version, :state, :tasks, :keys, :eval, :quit");
+    println!("  --query PATH    state, buffers, windows, tasks, frame, version, buffer/ID/text");
+    println!("  --eval SRC      evaluate one expression, print its value");
+    println!("  --size WxH      session frame size (default 80x24)");
+    println!("  --json          compact JSON for --query");
     println!("  --dump-frame[=text|ansi]  headless: print the final frame (plain/colored)");
     println!("  --dump-buffer   headless: print the final buffer contents");
     println!("  --bless         session: write missing snapshots instead of comparing");
@@ -687,6 +886,38 @@ mod tests {
         assert_eq!(
             parse(&["--cli", "--dump-frame"]),
             Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"))
+        );
+    }
+
+    #[test]
+    fn one_shot_query_and_eval() {
+        let Mode::OneShot(query) = mode(&["--query", "state", "--json"]) else {
+            panic!("expected one-shot");
+        };
+        assert_eq!(query.action, OneShotAction::Query("state".to_string()));
+        assert!(query.json);
+        assert_eq!(query.size, (80, 24));
+
+        let Mode::OneShot(eval) = mode(&["--eval", "(+ 1 2)", "--size", "100x30"]) else {
+            panic!("expected one-shot");
+        };
+        assert_eq!(eval.action, OneShotAction::Eval("(+ 1 2)".to_string()));
+        assert_eq!(eval.size, (100, 30));
+    }
+
+    #[test]
+    fn one_shot_mode_is_exclusive_and_validates_size() {
+        assert_eq!(
+            parse(&["--query", "state", "--eval", "(+ 1 2)"]),
+            Err(CliError::QueryAndEval)
+        );
+        assert_eq!(
+            parse(&["--query", "state", "--batch", "t.scm"]),
+            Err(CliError::ConflictingModes)
+        );
+        assert_eq!(
+            parse(&["--query", "state", "--size", "wide"]),
+            Err(CliError::BadSize)
         );
     }
 

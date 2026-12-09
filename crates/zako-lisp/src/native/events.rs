@@ -12,7 +12,7 @@ use zako_core::event::{InputEvent, KeyKind};
 use zako_protocol::QueryResult;
 
 use super::register::prim;
-use super::{n, s, vector};
+use super::{err, n, s, vector};
 use crate::runtime::{Runtime, ScriptStep};
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
@@ -123,6 +123,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |text: String| {
             rt.reply_eval(QueryResult::Error(text));
         }
+    });
+    prim(engine, &rt, "%client-state-result!", |rt| {
+        move |value: SteelVal| -> Result<(), SteelErr> { rt.reply_state(&value).map_err(err) }
     });
 }
 

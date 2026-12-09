@@ -9,6 +9,7 @@ description = "Client/server messages, queries and the client transport contract
 zako-core = { workspace = true }
 zako-render = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 crossbeam-channel = { workspace = true }
 
 [dev-dependencies]

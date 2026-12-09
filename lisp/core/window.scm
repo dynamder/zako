@@ -39,4 +39,5 @@
 
 (provide
   delete-window other-window recenter refresh-modelines selected-window
-  split-window-below split-window-right window-body-height window-list)
+  split-window-below split-window-right window-body-height window-buffer
+  window-list window-width)

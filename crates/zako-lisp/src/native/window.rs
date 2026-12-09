@@ -62,6 +62,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(())
         }
     });
+    prim(engine, &rt, "%window-modeline", |rt| {
+        move |window: usize| -> Result<String, SteelErr> {
+            let editor = rt.editor.lock();
+            Ok(editor
+                .window(win_of(window))
+                .map_err(core_err)?
+                .modeline_text
+                .clone())
+        }
+    });
     prim(engine, &rt, "%window-start", |rt| {
         move |window: usize| -> Result<usize, SteelErr> {
             Ok(rt

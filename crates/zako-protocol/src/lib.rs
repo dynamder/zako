@@ -42,12 +42,21 @@ pub enum Query {
     Frame,
     /// Monotonic version of the last committed snapshot.
     Version,
+    /// The Scheme-produced state document.
+    State,
+    /// Text slice of a buffer, addressed by its opaque id.
+    BufferText {
+        buffer: u64,
+        start: usize,
+        end: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum QueryResult {
     Text(String),
     Frame(Arc<FrameDisplay>),
+    Json(serde_json::Value),
     Error(String),
 }
 

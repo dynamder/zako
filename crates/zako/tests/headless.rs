@@ -668,3 +668,45 @@ fn cli_queries_and_evals_the_local_session() {
     assert!(stdout.contains("zako cli"), "missing banner:\n{stdout}");
     assert!(stdout.contains('3'), "eval result missing:\n{stdout}");
 }
+
+#[test]
+fn one_shot_query_reports_state_and_size() {
+    let output = zako()
+        .args(["--query", "state", "--json"])
+        .output()
+        .expect("run --query state");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state: serde_json::Value = serde_json::from_slice(&output.stdout).expect("state is JSON");
+    assert!(state.get("buffers").is_some(), "no buffers: {state}");
+    assert!(state.get("version").is_some(), "no version: {state}");
+
+    let output = zako()
+        .args(["--size", "40x10", "--query", "frame", "--json"])
+        .output()
+        .expect("run --query frame");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let frame: serde_json::Value = serde_json::from_slice(&output.stdout).expect("frame is JSON");
+    assert_eq!(frame["size"], serde_json::json!([40, 10]));
+}
+
+#[test]
+fn one_shot_eval_prints_the_value() {
+    let output = zako()
+        .args(["--eval", "(+ 20 22)"])
+        .output()
+        .expect("run --eval");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+}

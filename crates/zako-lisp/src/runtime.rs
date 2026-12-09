@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
+use zako_core::ids::buffer_from_u64;
 use zako_core::{Editor, InputEvent};
 use zako_protocol::{
     ClientEnvelope, ClientMessage, Query, QueryResult, ServerEnvelope, ServerMessage, SessionId,
@@ -17,6 +18,7 @@ use zako_protocol::{
 use crate::lang::LangState;
 use crate::lsp::Session;
 use crate::session::{self, Check, CheckKind, Session as ScriptSession, Step as ScriptStepKind};
+use crate::state_json;
 use crate::task::{Task, TaskResult, TaskStatus, WaitOutcome};
 use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
@@ -42,6 +44,8 @@ pub struct Runtime {
     pub cwd: PathBuf,
     /// Client whose eval is running; the reply carries this id.
     pending_eval: Mutex<Option<u64>>,
+    /// Client waiting for the Scheme state document.
+    pending_state: Mutex<Option<u64>>,
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
@@ -103,6 +107,7 @@ impl Runtime {
             committed_version: AtomicU64::new(0),
             cwd,
             pending_eval: Mutex::new(None),
+            pending_state: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
@@ -381,10 +386,19 @@ impl Runtime {
                 self.request_quit();
                 Some(InputEvent::Quit)
             }
-            ClientMessage::Query { id, query } => {
-                self.answer_query(id, query);
-                None
-            }
+            ClientMessage::Query { id, query } => match query {
+                Query::State => {
+                    *self.pending_state.lock() = Some(id);
+                    Some(InputEvent::Async {
+                        topic: "zako-client/state".to_string(),
+                        payload: String::new(),
+                    })
+                }
+                query => {
+                    self.answer_query(id, query);
+                    None
+                }
+            },
             ClientMessage::Eval { id, source } => {
                 *self.pending_eval.lock() = Some(id);
                 Some(InputEvent::Async {
@@ -399,8 +413,39 @@ impl Runtime {
         let result = match query {
             Query::Frame => QueryResult::Frame(Arc::new(self.view())),
             Query::Version => QueryResult::Text(self.committed_version().to_string()),
+            Query::BufferText { buffer, start, end } => {
+                let editor = self.editor.lock();
+                match editor.buffers.get(buffer_from_u64(buffer)) {
+                    Some(buffer) => {
+                        let len = buffer.len();
+                        let start = start.min(len);
+                        let end = end.min(len).max(start);
+                        QueryResult::Text(buffer.rope.slice(start..end).to_string())
+                    }
+                    None => QueryResult::Error("no such buffer".to_string()),
+                }
+            }
+            Query::State => QueryResult::Error("state is answered by Scheme".to_string()),
         };
         self.reply(id, result);
+    }
+
+    /// Serialize the Scheme state document and answer the pending query.
+    pub fn reply_state(&self, value: &steel::SteelVal) -> Result<(), String> {
+        let mut json = state_json::to_json(value)?;
+        let id = self
+            .pending_state
+            .lock()
+            .take()
+            .ok_or_else(|| "no pending state query".to_string())?;
+        if let serde_json::Value::Object(ref mut map) = json {
+            map.insert(
+                "version".to_string(),
+                serde_json::Value::from(self.committed_version()),
+            );
+        }
+        self.reply(id, QueryResult::Json(json));
+        Ok(())
     }
 
     fn reply(&self, id: u64, result: QueryResult) {

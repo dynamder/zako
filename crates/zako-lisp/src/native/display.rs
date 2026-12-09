@@ -8,7 +8,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
 
 use super::register::prim;
-use super::{core_err, err, n, vector};
+use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
 
 /// Parse a Scheme-side colour name into a resolved colour.
@@ -133,6 +133,15 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .map_err(core_err)?
                 .mode_name = name;
             Ok(())
+        }
+    });
+    prim(engine, &rt, "%minibuffer-state", |rt| {
+        move || -> SteelVal {
+            let editor = rt.editor.lock();
+            match &editor.chrome.minibuffer {
+                Some((prompt, input)) => vector(vec![s(prompt.clone()), s(input.clone())]),
+                None => SteelVal::BoolV(false),
+            }
         }
     });
     prim(engine, &rt, "%set-diagnostic-face!", |rt| {
