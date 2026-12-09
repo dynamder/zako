@@ -40,6 +40,9 @@ pub struct Runtime {
     pub cwd: PathBuf,
     /// Client whose eval is running; the reply carries this id.
     pending_eval: Mutex<Option<u64>>,
+    /// Set by the frontend when it asks for an interrupt. Native loops check
+    /// this; the VM safepoint handles Scheme code.
+    interrupt_requested: AtomicBool,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
     /// The language server, once started.
@@ -94,6 +97,7 @@ impl Runtime {
             committed_version: AtomicU64::new(0),
             cwd,
             pending_eval: Mutex::new(None),
+            interrupt_requested: AtomicBool::new(false),
             lang: Mutex::new(LangState::default()),
             lsp: Mutex::new(None),
             lsp_status: Mutex::new("off".to_string()),
@@ -185,6 +189,7 @@ impl Runtime {
         match &check.kind {
             CheckKind::Snapshot { name } => self.evaluate_snapshot(name),
             kind => {
+                self.poll_lsp();
                 self.finalize();
                 let frame = self.view();
                 let editor = self.editor.lock();
@@ -194,6 +199,7 @@ impl Runtime {
     }
 
     fn evaluate_snapshot(&self, name: &str) -> Result<(), String> {
+        self.poll_lsp();
         self.finalize();
         let frame = self.view();
         let (path, bless) = {
@@ -237,6 +243,7 @@ impl Runtime {
     fn record_check_failure(&self, check: &Check, message: &str) {
         let source = self.session_source();
         let message = format!("{source}:{}: {message}", check.line);
+        self.poll_lsp();
         self.finalize();
         let frame = self.view();
         let editor = self.editor.lock();
@@ -282,6 +289,18 @@ impl Runtime {
 
     pub fn committed_version(&self) -> u64 {
         self.committed_version.load(Ordering::SeqCst)
+    }
+
+    pub fn request_interrupt(&self) {
+        self.interrupt_requested.store(true, Ordering::SeqCst);
+    }
+
+    pub fn clear_interrupt(&self) {
+        self.interrupt_requested.store(false, Ordering::SeqCst);
+    }
+
+    pub fn interrupt_requested(&self) -> bool {
+        self.interrupt_requested.load(Ordering::SeqCst)
     }
 
     /// Handle one client request. Returns an input event when the request is
@@ -417,11 +436,17 @@ impl Runtime {
     }
 
     fn finalize_locked(&self, editor: &mut Editor) {
-        self.pump_lsp(editor);
-        self.sync_lsp(editor);
         self.lang.lock().refresh(editor);
         let selected = editor.selected_window_id();
         editor.ensure_point_visible(selected);
+    }
+
+    /// Drain LSP notifications and queue document syncs. This is an event-pump
+    /// concern, not a render concern: `view` and `commit` stay I/O-free.
+    pub fn poll_lsp(&self) {
+        let mut editor = self.editor.lock();
+        self.pump_lsp(&mut editor);
+        self.sync_lsp(&editor);
     }
 
     /// Pure view: builds a frame from the committed model, never mutates it.
@@ -441,6 +466,7 @@ impl Runtime {
     }
 
     pub fn redisplay(&self) {
+        self.poll_lsp();
         self.commit();
     }
 }

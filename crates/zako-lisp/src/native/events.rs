@@ -19,7 +19,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%next-event", |rt| {
         move || -> Result<SteelVal, SteelErr> {
             // Publish the state produced by the last update before yielding.
-            // This is the render beat: every blocking point gets a fresh frame.
+            // LSP polling happens here, at the event boundary, never in a view.
+            rt.poll_lsp();
             rt.commit();
             // Async events are dispatched before the next scripted step, so a
             // check always observes background work that has already arrived.
@@ -99,6 +100,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             }
             Ok(event_value(event))
         }
+    });
+    prim(engine, &rt, "%check-interrupt", |rt| {
+        move || -> bool { rt.interrupt_requested() }
     });
     prim(engine, &rt, "%post-async", |rt| {
         move |topic: String, payload: String| {

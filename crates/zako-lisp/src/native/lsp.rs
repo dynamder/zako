@@ -32,6 +32,11 @@ fn project_root(file: &Path) -> Option<PathBuf> {
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
+    prim(engine, &rt, "%lsp-poll", |rt| {
+        move || {
+            rt.poll_lsp();
+        }
+    });
     prim(engine, &rt, "%lsp-start", |rt| {
         move || -> Result<String, SteelErr> {
             if rt.lsp_session().is_some() {

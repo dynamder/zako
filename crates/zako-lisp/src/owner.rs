@@ -123,7 +123,11 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     let controller = engine.get_thread_state_controller();
     let interrupt: InterruptFn = {
         let controller = controller.clone();
-        Arc::new(move || controller.interrupt())
+        let runtime = runtime.clone();
+        Arc::new(move || {
+            runtime.request_interrupt();
+            controller.interrupt();
+        })
     };
 
     engine::load_core(&mut engine, options.core_dir.as_deref())?;
@@ -161,6 +165,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             Err(error) => {
                 let message = error.to_string();
                 if message.contains("Interrupted by user") {
+                    runtime.clear_interrupt();
                     controller.resume();
                     failures = 0;
                     continue;
