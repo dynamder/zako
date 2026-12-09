@@ -58,7 +58,7 @@ impl Window {
 
     /// Return to the top-left of the buffer, e.g. when the viewed buffer
     /// changes.
-    pub fn reset_view(&mut self) {
+    pub(crate) fn reset_view(&mut self) {
         self.start = CharPos::ZERO;
         self.hscroll = CellPos::ZERO;
     }
@@ -67,16 +67,12 @@ impl Window {
         self.rect
     }
 
-    pub fn set_rect(&mut self, rect: Rect) {
+    pub(crate) fn set_rect(&mut self, rect: Rect) {
         self.rect = rect;
     }
 
     pub fn modeline(&self) -> bool {
         self.modeline
-    }
-
-    pub fn set_modeline(&mut self, modeline: bool) {
-        self.modeline = modeline;
     }
 
     pub fn modeline_text(&self) -> &str {
