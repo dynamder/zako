@@ -41,8 +41,6 @@ struct EvalContext {
 struct PendingRequest {
     id: u64,
     client: Option<ClientId>,
-    /// Client to restore after the reply; only state queries use it.
-    previous: Option<ClientId>,
 }
 
 pub struct Runtime {
@@ -69,8 +67,6 @@ pub struct Runtime {
     pub cwd: PathBuf,
     /// Client whose eval is running; the reply carries this id.
     pending_eval: Mutex<Option<PendingRequest>>,
-    /// Client waiting for the Scheme state document.
-    pending_state: Mutex<Option<PendingRequest>>,
     /// Monotonic id source for clients that did not bring their own id.
     next_client: AtomicU64,
     /// Connected clients and their private context buffers.
@@ -124,7 +120,6 @@ impl Runtime {
             committed_version: AtomicU64::new(0),
             cwd,
             pending_eval: Mutex::new(None),
-            pending_state: Mutex::new(None),
             next_client: AtomicU64::new(1),
             clients: Mutex::new(HashMap::new()),
             current_client: Mutex::new(None),
@@ -277,23 +272,10 @@ impl Runtime {
                 self.request_quit();
                 Some(InputEvent::Quit)
             }
-            ClientMessage::Query { id, query } => match query {
-                Query::State => {
-                    *self.pending_state.lock() = Some(PendingRequest {
-                        id,
-                        client,
-                        previous,
-                    });
-                    Some(InputEvent::Async {
-                        topic: "zako-client/state".to_string(),
-                        payload: String::new(),
-                    })
-                }
-                query => {
-                    self.answer_query(client, id, query);
-                    None
-                }
-            },
+            ClientMessage::Query { id, query } => {
+                self.answer_query(client, id, query);
+                None
+            }
             ClientMessage::Eval { id, source } => {
                 if self.client_role(client) == Some(ClientRole::Tui) {
                     self.send_to(
@@ -305,11 +287,7 @@ impl Runtime {
                     );
                     return None;
                 }
-                *self.pending_eval.lock() = Some(PendingRequest {
-                    id,
-                    client,
-                    previous,
-                });
+                *self.pending_eval.lock() = Some(PendingRequest { id, client });
                 // The eval handler installs its own context in
                 // `begin_client_eval`; restore the session's client until then.
                 *self.current_client.lock() = previous;
@@ -493,25 +471,8 @@ impl Runtime {
                     None => QueryResult::Error("no such buffer".to_string()),
                 }
             }
-            Query::State => QueryResult::Error("state is answered by Scheme".to_string()),
         };
         self.reply(client, id, result);
-    }
-
-    /// Serialize the Scheme state document and answer the pending query.
-    pub fn reply_state(&self, value: &steel::SteelVal) -> Result<(), String> {
-        let mut json = crate::state_json::to_json(value)?;
-        let request = *self.pending_state.lock();
-        let request = request.ok_or_else(|| "no pending state query".to_string())?;
-        if let serde_json::Value::Object(ref mut map) = json {
-            map.insert(
-                "version".to_string(),
-                serde_json::Value::from(self.committed_version()),
-            );
-        }
-        self.reply(request.client, request.id, QueryResult::Json(json));
-        *self.current_client.lock() = request.previous;
-        Ok(())
     }
 
     fn reply(&self, client: Option<ClientId>, id: u64, result: QueryResult) {

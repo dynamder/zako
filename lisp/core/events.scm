@@ -5,7 +5,6 @@
 (require "util.scm")
 (require "messages.scm")
 (require "window.scm")
-(require "state.scm")
 
 ;; topic symbol -> (lambda (payload) ...)
 (define *async-handlers* '())
@@ -55,11 +54,6 @@
       (begin
         (%client-eval-result! (value->string (eval (read (open-input-string source)))))
         (%client-eval-end!)))))
-
-;; The Rust side serializes this value; Scheme owns the shape.
-(on-async 'zako-client/state
-  (lambda (_)
-    (%client-state-result! (zako-state))))
 
 (provide
   on-async off-async next-event dispatch-async!)

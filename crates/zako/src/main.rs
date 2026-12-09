@@ -289,18 +289,9 @@ fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, Str
             },
         );
     }
-    cli::exchange(
-        client,
-        1,
-        ClientMessage::Query {
-            id: 1,
-            query: Query::State,
-        },
-    )
-}
-
-fn is_state_root(path: &str) -> bool {
-    path == "state" || path == "state/" || path.is_empty()
+    Err(format!(
+        "unknown query: {path} (use --eval \"(zako-state)\" for the state document)"
+    ))
 }
 
 fn buffer_text_id(path: &str) -> Option<u64> {
@@ -312,16 +303,6 @@ fn buffer_text_id(path: &str) -> Option<u64> {
 
 fn print_one_shot(result: QueryResult, options: &OneShotOptions) -> Result<(), String> {
     match result {
-        QueryResult::Json(value) => {
-            let selected = match &options.action {
-                OneShotAction::Query(path) if !is_state_root(path) => {
-                    cli::state_at(&value, path)
-                        .ok_or_else(|| format!("no such state path: {path}"))?
-                }
-                _ => &value,
-            };
-            println!("{}", cli::json_text(selected, options.json));
-        }
         QueryResult::Text(text) => println!("{text}"),
         QueryResult::Frame(frame) => {
             if options.json {
@@ -691,7 +672,7 @@ fn print_help() {
     println!("       zako --daemon               run the shared session daemon");
     println!("       zako --cli [FILE]           headless REPL on a local session");
     println!("       zako --cli --connect        REPL against the running daemon");
-    println!("       zako --query PATH [opts]    one-shot state query");
+    println!("       zako --query PATH [opts]    one-shot frame/version/buffer query");
     println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
     println!("       zako --load FILE [opts]     one-shot eval of FILE in a fresh session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
@@ -702,7 +683,7 @@ fn print_help() {
         "  --connect       CLI: connect to the running daemon instead of starting a local session"
     );
     println!("  --cli           REPL: :frame, :version, :eval, :quit; a bare line is eval");
-    println!("  --query PATH    state, buffers, windows, tasks, frame, version, buffer/ID/text");
+    println!("  --query PATH    frame, version, buffer/ID/text");
     println!("  --eval SRC      evaluate one expression, print its value");
     println!("  --load FILE     evaluate Scheme file(s) as one (begin ...) form; repeatable");
     println!("  --size WxH      session frame size (default 80x24)");

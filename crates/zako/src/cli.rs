@@ -123,38 +123,6 @@ fn print_result(result: QueryResult) {
     match result {
         QueryResult::Text(text) => println!("{text}"),
         QueryResult::Frame(frame) => print!("{}", zako_tui::render_text(&frame)),
-        QueryResult::Json(value) => println!("{}", pretty(&value)),
         QueryResult::Error(error) => eprintln!("error: {error}"),
     }
-}
-
-pub(crate) fn json_text(value: &serde_json::Value, compact: bool) -> String {
-    if compact {
-        value.to_string()
-    } else {
-        pretty(value)
-    }
-}
-
-pub(crate) fn pretty(value: &serde_json::Value) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
-}
-
-/// Resolve `a/b/0/c` against a JSON document. A leading `state/` is optional.
-pub(crate) fn state_at<'a>(
-    value: &'a serde_json::Value,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
-    let path = path.strip_prefix("state/").unwrap_or(path);
-    let path = if path == "state" { "" } else { path };
-    path.split('/')
-        .filter(|part| !part.is_empty())
-        .try_fold(value, |current, part| match current {
-            serde_json::Value::Object(map) => map.get(part),
-            serde_json::Value::Array(items) => part
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| items.get(index)),
-            _ => None,
-        })
 }

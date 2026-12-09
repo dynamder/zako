@@ -52,11 +52,11 @@ target\release\zako.exe path\to\file.scm
 # Headless CLI attached to a local session (TUI and CLI share one session model)
 target\release\zako.exe --cli
 target\release\zako.exe --cli path\to\file.scm
-# :frame, :version, :state [path], :tasks, :keys C-x C-s, :eval (+ 1 2), :quit
+# :frame, :version, :eval (+ 1 2), :quit; a bare line is eval
 
 # One-shot observation for scripts and AI
-target\release\zako.exe --query state --json
-target\release\zako.exe --query buffers
+target\release\zako.exe --eval "(zako-state)"
+target\release\zako.exe --query version
 target\release\zako.exe --size 120x40 --query frame
 target\release\zako.exe --eval "(+ 1 2)"
 
@@ -94,8 +94,8 @@ Add `--offline` to any xtask command when building without network access.
 - **LSP** — stdio JSON-RPC client with diagnostics, go-to-definition, and hover.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, paste, focus, resize), tuned for Windows terminals.
-- **Observability** — `--query state --json` exposes buffers, windows, tasks, echo and LSP
-  status from the same session the TUI renders; `--eval` runs one expression.
+- **Observability** — `--eval "(zako-state)"` exposes buffers, windows, tasks, echo and
+  LSP status from the same session the TUI renders; `--query` handles frame/version.
 - **Headless** — `--cli` REPL, `--batch`, colored frame dumps, and command-level
   Scheme tests that assert buffers, windows, faces and cursors; no key simulation,
 

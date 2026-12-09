@@ -96,9 +96,6 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             rt.reply_eval(QueryResult::Error(text));
         }
     });
-    prim(engine, &rt, "%client-state-result!", |rt| {
-        move |value: SteelVal| -> Result<(), SteelErr> { rt.reply_state(&value).map_err(err) }
-    });
 }
 
 fn event_value(event: InputEvent) -> SteelVal {

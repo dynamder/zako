@@ -461,19 +461,33 @@ fn cli_queries_and_evals_the_local_session() {
 }
 
 #[test]
-fn one_shot_query_reports_state_and_size() {
+fn one_shot_query_and_state_eval() {
     let output = zako()
-        .args(["--query", "state", "--json"])
+        .args(["--eval", "(zako-state)"])
         .output()
-        .expect("run --query state");
+        .expect("run --eval (zako-state)");
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let state: serde_json::Value = serde_json::from_slice(&output.stdout).expect("state is JSON");
-    assert!(state.get("buffers").is_some(), "no buffers: {state}");
-    assert!(state.get("version").is_some(), "no version: {state}");
+    let state = String::from_utf8_lossy(&output.stdout);
+    assert!(state.contains("buffers"), "no buffers: {state}");
+    assert!(state.contains("windows"), "no windows: {state}");
+
+    let output = zako()
+        .args(["--query", "version"])
+        .output()
+        .expect("run --query version");
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u64>()
+            .is_ok(),
+        "version is not a number: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 
     let output = zako()
         .args(["--size", "40x10", "--query", "frame", "--json"])

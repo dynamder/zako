@@ -218,8 +218,7 @@ enum ServerMessage {
 - `SessionId` 保留，v1 恒为 `SessionId(0)`。
 - `Frame` 推送给 TUI；CLI 用 `Query::Frame` 拉取。
 - 错误用 `Reply { result: QueryResult::Error }`；协议错误可关闭连接。
-- `Query::State` 保留：状态文档的 JSON 序列化是 Rust 实现细节，Scheme 只提供
-  `(zako-state)` 的数据形状。
+- `Query::State` 删除；状态用 `--eval "(zako-state)"` 观测，不把序列化搬进 Scheme。
 - `Query::BufferText` 保留，用于大文本；按可见性检查。
 
 ## 7. Daemon 与传输
@@ -350,7 +349,7 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 ### P6：清理
 
-- 删除旧 session/keys 路径（`Query::State` 保留为 Rust 侧的 JSON 查询）。
+- 删除旧 session/keys 路径与 `Query::State`。
 - 文档更新。
 - 性能与稳定性检查。
 

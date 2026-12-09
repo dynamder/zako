@@ -180,14 +180,11 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 
 - `state.scm` 提供 `(zako-state)`：cwd、frame、buffers、windows、tasks、echo、
   minibuffer、lsp。对象用 `#(object key value ...)` 显式编码，空列表不会被误判成对象。
-- `state_json.rs` 把 `SteelVal` 白名单转换成 JSON；超过深度/节点预算、遇到闭包等
-  一律报错或输出 `#<opaque>`。Rust 不保存转换后的 Scheme 值。
-- 协议新增 `Query::State` 与 `Query::BufferText`、`QueryResult::Json`；state 查询转成
-  `zako-client/state` async 事件，由 Scheme 生成，Rust 注入 `version` 后回复。
-- `--query PATH [--json] [--size WxH]`、`--eval SRC`；路径支持 `state` 子树
-  （`buffers`、`windows`、`tasks`、`buffers/0/name`）、`frame`、`version`、
-  `buffer/<id>/text`。
-- CLI REPL 增加 `:state [path]` 与 `:tasks`。
+- 状态文档的 JSON 序列化与 version 属于 Rust 实现细节，不放进 Scheme；`Query::State`
+  与 `QueryResult::Json` 已删除，状态用 `--eval "(zako-state)"` 读取。
+- `--query PATH [--json]` 支持 `frame`、`version`、`buffer/ID/text`；`--eval SRC`
+  一次性求值。REPL 只有 `:frame`、`:version`、`:eval`、`:quit`。
+- 测试直接调用命令函数；prompt 由 `*-interactive` 包装负责。
 - 测试改为直接调用命令函数；prompt 由 `*-interactive` 包装负责；
   统一到客户端消息留到 daemon 阶段，避免为测试改写会话脚本。
 - 重构回归用例：`p3-tasks`、`p3-cursor`、`p3-mark`、`p3-highlight`、
@@ -250,11 +247,9 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
     CLI 串行发送没有问题；daemon 的多客户端 eval 需要队列或每请求一个 id（P4）。
 16. **查询在 owner 忙碌时被推迟**：`Query` 只在 `%next-event` 的让出点被读取，
     长命令执行期间 CLI 查询会等待；这是 P1 的既定语义，`busy/stale` 字段留给 P4。
-17. **state 查询只有一个 pending 槽**：并发 `Query::State` 会覆盖前一个 id；CLI 是串行的，
-    没问题，多客户端阶段要改成队列。客户端侧等待 10 s 超时，避免 handler 出错时挂死。
-18. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
+17. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。
     AI 场景建议保持 init 安静；后续可加 `--quiet-init` 或把结果写到文件描述符。
-19. **测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用 `lookup-key-exact` 断言。
+18. **测试不再模拟按键**：命令是函数，测试传参直接调用；只有 keymap 用 `lookup-key-exact` 断言。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 

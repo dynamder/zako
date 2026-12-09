@@ -47,14 +47,14 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 | 显示 | 几何、裁剪、face 解析 | mode-line 文本、severity→face 表 |
 | 任务 | 线程、Condvar、结果枚举、中断标志 | 何时 spawn、await、完成后的动作 |
 | LSP | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
-| 状态观测 | `SteelVal → JSON` 序列化、查询路径遍历 | `(zako-state)` 的文档形状 |
-| 消息 | transport、队列、租约校验 | 消息语义的使用者 |
+| 状态观测 | 无（协议不传状态文档） | `(zako-state)` 的文档形状，CLI 用 eval 读取 |
+| 消息 | transport、队列、client 注册 | 消息语义的使用者 |
 
 两条补充规则：
 
 - `%task-await` 是机制：只等目标任务、不消费输入、检查中断。命令该不该等、等完做什么，在 Scheme。
-- **Rust 不落库 `SteelVal`**。`%client-state-result!` 的入参在调用栈上临时序列化，
-  序列化完即丢弃；任务结果用封闭枚举存，不存 Scheme 值。
+- **Rust 不落库 `SteelVal`**。任务结果用封闭枚举存，不存 Scheme 值；状态文档的
+  序列化不进入协议。
 
 ### 1.3 禁止
 
@@ -130,7 +130,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 ### 3.2 查询
 
 - `frame`：Rust 从已提交状态纯构建，可按 client 请求的尺寸构建，不改 model。
-- `state`：作为 async 事件交给 Scheme 的 `(zako-state)` 生成，保持单一来源；
+- `state`：由 Scheme 的 `(zako-state)` 生成，CLI 通过 `--eval` 读取；
   在下一个让出点回答。长命令期间返回 `busy/stale`，不阻塞写者。
 - `buffer/<id>/text`：按 opaque buffer id 取文本切片。
 - 文档形状由 Scheme 决定，Rust 只做受限 `SteelVal → JSON` 与路径遍历。
