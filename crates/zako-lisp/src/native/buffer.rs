@@ -9,6 +9,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::encoding::Eol;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 use zako_core::marker::InsertionType;
+use zako_core::pos::CharPos;
 
 use super::register::prim;
 use super::{core_err, err, n, vector};
@@ -40,10 +41,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .id(&face)
                 .ok_or_else(|| err(format!("unknown face: {face}")))?;
             let buffer = editor.buffer_mut(id_of(buffer)).map_err(core_err)?;
-            if start > end || end > buffer.rope.len_chars() {
+            if start > end || end > buffer.rope().len_chars() {
                 return Err(err("overlay range out of bounds"));
             }
-            Ok(buffer.overlays.add(start, end, face.0) as usize)
+            Ok(buffer
+                .overlays
+                .add(CharPos::new(start), CharPos::new(end), face.0) as usize)
         }
     });
     prim(engine, &rt, "%overlay-clear", |rt| {
@@ -151,14 +154,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize, pos: usize, text: String| -> Result<usize, SteelErr> {
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            buffer.insert(pos, &text).map_err(core_err)
+            buffer
+                .insert(CharPos::new(pos), &text)
+                .map(CharPos::get)
+                .map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-delete!", |rt| {
         move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            buffer.delete(start, end).map_err(core_err)
+            buffer
+                .delete(CharPos::new(start), CharPos::new(end))
+                .map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-text", |rt| {
@@ -173,14 +181,20 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%buffer-point", |rt| {
         move |id: usize| -> Result<usize, SteelErr> {
-            Ok(rt.editor.lock().buffer(id_of(id)).map_err(core_err)?.point)
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id_of(id))
+                .map_err(core_err)?
+                .point()
+                .get())
         }
     });
     prim(engine, &rt, "%set-buffer-point!", |rt| {
         move |id: usize, pos: usize| -> Result<usize, SteelErr> {
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.set_point(pos))
+            Ok(buffer.set_point(CharPos::new(pos)).get())
         }
     });
     prim(engine, &rt, "%buffer-mark", |rt| {
@@ -190,8 +204,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .mark
-                .map(|mark| mark as i64)
+                .mark()
+                .map(|mark| mark.get() as i64)
                 .unwrap_or(-1))
         }
     });
@@ -199,7 +213,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize, pos: usize| -> Result<usize, SteelErr> {
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.set_mark(pos))
+            Ok(buffer.set_mark(CharPos::new(pos)).get())
         }
     });
     prim(engine, &rt, "%clear-buffer-mark!", |rt| {
@@ -217,7 +231,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let editor = rt.editor.lock();
             let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
             match buffer.region() {
-                Some((start, end)) => Ok(vector(vec![n(start), n(end)])),
+                Some((start, end)) => Ok(vector(vec![n(start.get()), n(end.get())])),
                 None => Ok(vector(Vec::new())),
             }
         }
@@ -229,7 +243,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             if start > end || end > buffer.len() {
                 return Err(err("bad substring range"));
             }
-            Ok(buffer.rope.slice(start..end).to_string())
+            Ok(buffer.rope().slice(start..end).to_string())
         }
     });
     prim(engine, &rt, "%buffer-modified?", |rt| {
@@ -288,7 +302,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let editor = rt.editor.lock();
             let buffer = editor.buffer(id_of(id)).map_err(core_err)?;
             let (start, end) = buffer.line_bounds(line);
-            Ok(vector(vec![n(start), n(end)]))
+            Ok(vector(vec![n(start.get()), n(end.get())]))
         }
     });
     prim(engine, &rt, "%buffer-char-line", |rt| {
@@ -298,7 +312,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .char_line(pos))
+                .char_line(CharPos::new(pos)))
         }
     });
     prim(engine, &rt, "%buffer-char-col", |rt| {
@@ -308,7 +322,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .char_col(pos))
+                .char_col(CharPos::new(pos)))
         }
     });
     prim(engine, &rt, "%buffer-display-col", |rt| {
@@ -318,7 +332,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(editor
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .display_col(pos, tab_width))
+                .display_col(CharPos::new(pos), tab_width)
+                .get())
         }
     });
     prim(engine, &rt, "%buffer-prev-boundary", |rt| {
@@ -328,7 +343,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .prev_boundary(pos))
+                .prev_boundary(CharPos::new(pos))
+                .get())
         }
     });
     prim(engine, &rt, "%buffer-next-boundary", |rt| {
@@ -338,7 +354,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer(id_of(id))
                 .map_err(core_err)?
-                .next_boundary(pos))
+                .next_boundary(CharPos::new(pos))
+                .get())
         }
     });
     prim(engine, &rt, "%buffer-move-graphemes!", |rt| {
@@ -346,7 +363,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.move_graphemes(delta))
+            Ok(buffer.move_graphemes(delta).get())
         }
     });
     prim(engine, &rt, "%buffer-move-vertical!", |rt| {
@@ -355,7 +372,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let mut editor = rt.editor.lock();
             let tab_width = editor.options.tab_width;
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.move_vertical(delta, tab_width))
+            Ok(buffer.move_vertical(delta, tab_width).get())
         }
     });
     prim(engine, &rt, "%buffer-move-word!", |rt| {
@@ -363,7 +380,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let direction = if direction < 0 { -1 } else { 1 };
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.move_word(direction))
+            Ok(buffer.move_word(direction).get())
         }
     });
     prim(engine, &rt, "%buffer-beginning-of-line!", |rt| {
@@ -372,7 +389,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(editor
                 .buffer_mut(id_of(id))
                 .map_err(core_err)?
-                .beginning_of_line())
+                .beginning_of_line()
+                .get())
         }
     });
     prim(engine, &rt, "%buffer-end-of-line!", |rt| {
@@ -381,7 +399,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(editor
                 .buffer_mut(id_of(id))
                 .map_err(core_err)?
-                .end_of_line())
+                .end_of_line()
+                .get())
         }
     });
     prim(engine, &rt, "%buffer-delete-backward!", |rt| {
@@ -518,7 +537,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(editor
                 .buffer_mut(id_of(id))
                 .map_err(core_err)?
-                .add_marker(pos, insertion) as usize)
+                .add_marker(CharPos::new(pos), insertion) as usize)
         }
     });
 }

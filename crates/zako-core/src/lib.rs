@@ -19,6 +19,7 @@ pub mod key;
 pub mod marker;
 pub mod options;
 pub mod overlay;
+pub mod pos;
 pub mod rect;
 pub mod undo;
 pub mod window;
@@ -39,5 +40,6 @@ pub use ids::{
     BufferId, ClientId, FrameId, WindowId, buffer_from_u64, key_to_u64, window_from_u64,
 };
 pub use options::DisplayOptions;
+pub use pos::{BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange};
 pub use rect::Rect;
 pub use window::Window;

@@ -7,6 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use zako_core::highlight::HighlightRun;
 use zako_core::overlay::Overlay;
+use zako_core::pos::CharPos;
 use zako_core::{Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
@@ -21,14 +22,14 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
         let Some(window) = editor.windows.get(window_id) else {
             continue;
         };
-        let Some(buffer) = editor.buffers.get(window.buffer) else {
+        let Some(buffer) = editor.buffers.get(window.buffer()) else {
             continue;
         };
         let selected = editor.selected_window_id() == window_id;
         let lines = build_lines(editor, window, selected);
-        let modeline = if window.modeline {
+        let modeline = if window.modeline() {
             Some(TextLine::new(
-                clip_text(&window.modeline_text, window.rect.w as usize),
+                clip_text(window.modeline_text(), window.rect().w as usize),
                 if selected {
                     FaceId::MODE_LINE
                 } else {
@@ -39,8 +40,8 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
             None
         };
         windows.push(WindowDisplay {
-            rect: window.rect,
-            buffer: key_to_u64(window.buffer),
+            rect: window.rect(),
+            buffer: key_to_u64(window.buffer()),
             version: buffer.version,
             lines,
             modeline,
@@ -66,13 +67,13 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
 }
 
 fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDisplay> {
-    let Some(buffer) = editor.buffers.get(window.buffer) else {
+    let Some(buffer) = editor.buffers.get(window.buffer()) else {
         return Vec::new();
     };
     let rows = window.text_rows();
-    let width = window.rect.w as usize;
+    let width = window.rect().w as usize;
     let tab_width = editor.options.tab_width;
-    let start_line = buffer.char_line(window.start);
+    let start_line = buffer.char_line(window.start());
     let mut lines = Vec::with_capacity(rows);
 
     for row in 0..rows {
@@ -103,14 +104,14 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                     })
                 })
                 .collect();
-            let line_text = buffer.rope.slice(start..end).to_string();
+            let line_text = buffer.rope().slice(start.get()..end.get()).to_string();
             render_line(LineRender {
                 text: &line_text,
                 base: start,
                 highlight: &highlight,
                 diagnostics: &diagnostics,
                 overlays: &overlays,
-                hscroll: window.hscroll,
+                hscroll: window.hscroll().get(),
                 width,
                 tab_width,
             })
@@ -118,7 +119,7 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
             (String::new(), Vec::new())
         };
         lines.push(LineDisplay {
-            row: window.rect.y + row as u16,
+            row: window.rect().y + row as u16,
             text,
             faces,
         });
@@ -134,7 +135,7 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 /// three ranges, so the coordinate systems cannot drift apart.
 struct LineRender<'a> {
     text: &'a str,
-    base: usize,
+    base: CharPos,
     highlight: &'a [HighlightRun],
     diagnostics: &'a [HighlightRun],
     overlays: &'a [Overlay],
@@ -205,7 +206,7 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
             let cells_start = cell_cursor;
             cell_cursor += advance;
             cells.push(Cell {
-                buffer: start_char..char_index,
+                buffer: start_char.get()..char_index.get(),
                 bytes: bytes_start..out.len(),
                 cells: cells_start..cell_cursor,
             });
@@ -221,12 +222,16 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
     let mut faces = vec![None; cell_cursor];
     let layers = highlight
         .iter()
-        .map(|run| (run.start..run.end, run.face))
-        .chain(diagnostics.iter().map(|run| (run.start..run.end, run.face)))
+        .map(|run| (run.start.get()..run.end.get(), run.face))
+        .chain(
+            diagnostics
+                .iter()
+                .map(|run| (run.start.get()..run.end.get(), run.face)),
+        )
         .chain(
             overlays
                 .iter()
-                .map(|overlay| (overlay.start..overlay.end, FaceId(overlay.face))),
+                .map(|overlay| (overlay.start.get()..overlay.end.get(), FaceId(overlay.face))),
         );
     for (buffer, face) in layers {
         paint_cells(&mut faces, &cells, buffer, face);
@@ -354,11 +359,11 @@ fn chrome_lines(
 fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
     let window_id = editor.selected_window_id();
     let window = editor.windows.get(window_id)?;
-    let buffer = editor.buffers.get(window.buffer)?;
+    let buffer = editor.buffers.get(window.buffer())?;
     let rect = window.text_rect();
-    let point = buffer.point;
+    let point = buffer.point();
     let line = buffer.char_line(point);
-    let start_line = buffer.char_line(window.start);
+    let start_line = buffer.char_line(window.start());
     if line < start_line {
         return None;
     }
@@ -367,10 +372,11 @@ fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
         return None;
     }
     let column = buffer.display_col(point, editor.options.tab_width);
-    if column < window.hscroll {
+    let hscroll = window.hscroll();
+    if column < hscroll {
         return None;
     }
-    let x = rect.x + (column - window.hscroll) as u16;
+    let x = rect.x + (column - hscroll) as u16;
     let y = rect.y + row as u16;
     if x >= rect.x + rect.w || y >= size.1 {
         return None;
@@ -422,7 +428,9 @@ mod tests {
         let mut editor = editor_with("a\tbc\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
         let id = editor.current_buffer_id();
-        editor.buffers[id].overlays.add(2, 4, accent.0);
+        editor.buffers[id]
+            .overlays
+            .add(CharPos::new(2), CharPos::new(4), accent.0);
 
         let frame = build_frame(&editor);
         let line = &frame.windows[0].lines[0];
@@ -444,7 +452,9 @@ mod tests {
         let mut editor = editor_with("你好\n", (20, 6));
         let accent = editor.faces.define("accent", Face::fg(Color::Red));
         let id = editor.current_buffer_id();
-        editor.buffers[id].overlays.add(1, 2, accent.0);
+        editor.buffers[id]
+            .overlays
+            .add(CharPos::new(1), CharPos::new(2), accent.0);
 
         let frame = build_frame(&editor);
         let line = &frame.windows[0].lines[0];
@@ -463,7 +473,7 @@ mod tests {
     fn cursor_follows_point() {
         let mut editor = editor_with("abc\n", (20, 6));
         let id = editor.current_buffer_id();
-        editor.buffers[id].point = 2;
+        editor.buffers[id].set_point(CharPos::new(2));
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor);
         assert_eq!(frame.cursor, Some((2, 0)));
@@ -493,7 +503,7 @@ mod tests {
     fn horizontal_scroll_moves_text() {
         let mut editor = editor_with("0123456789abcdef", (6, 4));
         let id = editor.current_buffer_id();
-        editor.buffers[id].point = 16;
+        editor.buffers[id].set_point(CharPos::new(16));
         editor.ensure_point_visible(editor.selected_window_id());
         let frame = build_frame(&editor);
         let window = &frame.windows[0];

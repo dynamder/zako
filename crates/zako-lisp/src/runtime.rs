@@ -484,7 +484,7 @@ impl Runtime {
                         let len = buffer.len();
                         let start = start.min(len);
                         let end = end.min(len).max(start);
-                        QueryResult::Text(buffer.rope.slice(start..end).to_string())
+                        QueryResult::Text(buffer.rope().slice(start..end).to_string())
                     }
                     None => QueryResult::Error("no such buffer".to_string()),
                 }

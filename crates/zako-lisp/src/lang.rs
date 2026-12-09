@@ -5,11 +5,11 @@
 //! buffer text is small and `zako-lang` only reads a snapshot.
 
 use std::collections::HashMap;
-use std::ops::Range;
 
 use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightLayer;
 use zako_core::ids::BufferId;
+use zako_core::pos::CharRange;
 use zako_core::{Buffer, Editor};
 use zako_lang::Tree;
 use zako_lang::highlight::Highlighter;
@@ -31,20 +31,20 @@ impl LangState {
     pub fn refresh(&mut self, editor: &mut Editor) {
         // Highlighting is viewport-scoped: only what is on screen is queried
         // again, so cost tracks the window instead of the file size.
-        let mut visible: HashMap<BufferId, Range<usize>> = HashMap::new();
+        let mut visible: HashMap<BufferId, CharRange> = HashMap::new();
         for window in editor.windows.values() {
-            let Some(buffer) = editor.buffers.get(window.buffer) else {
+            let Some(buffer) = editor.buffers.get(window.buffer()) else {
                 continue;
             };
             let range = visible_range(buffer, window);
-            let entry = visible.get_mut(&window.buffer);
+            let entry = visible.get_mut(&window.buffer());
             match entry {
                 Some(current) => {
                     current.start = current.start.min(range.start);
                     current.end = current.end.max(range.end);
                 }
                 None => {
-                    visible.insert(window.buffer, range);
+                    visible.insert(window.buffer(), range);
                 }
             }
         }
@@ -52,7 +52,7 @@ impl LangState {
         let Editor { buffers, faces, .. } = editor;
         for (id, buffer) in buffers.iter_mut() {
             match visible.get(&id) {
-                Some(range) => self.refresh_buffer(id, buffer, faces, range.clone()),
+                Some(range) => self.refresh_buffer(id, buffer, faces, *range),
                 None => buffer.highlight = None,
             }
         }
@@ -69,7 +69,7 @@ impl LangState {
         f: impl FnOnce(&Tree, &str) -> T,
     ) -> Option<T> {
         let language = buffer_language(buffer)?;
-        let text = buffer.rope.to_string();
+        let text = buffer.rope().to_string();
         let document = self
             .documents
             .entry(id)
@@ -83,13 +83,13 @@ impl LangState {
         id: BufferId,
         buffer: &mut Buffer,
         faces: &FaceTable,
-        range: Range<usize>,
+        range: CharRange,
     ) {
         let Some(language) = buffer_language(buffer) else {
             buffer.highlight = None;
             return;
         };
-        if buffer.rope.len_chars() > MAX_HIGHLIGHT_CHARS {
+        if buffer.rope().len_chars() > MAX_HIGHLIGHT_CHARS {
             buffer.highlight = None;
             return;
         }
@@ -97,12 +97,12 @@ impl LangState {
         if buffer
             .highlight
             .as_ref()
-            .is_some_and(|layer| layer.is_current(version) && layer.covers(&range))
+            .is_some_and(|layer| layer.is_current(version) && layer.covers(range))
         {
             return;
         }
 
-        let text = buffer.rope.to_string();
+        let text = buffer.rope().to_string();
         let LangState {
             documents,
             highlighters,
@@ -116,7 +116,7 @@ impl LangState {
         let Some(tree) = document.reparse(&text, version) else {
             return;
         };
-        let runs = highlighter.runs(tree, &text, faces, Some(range.clone()));
+        let runs = highlighter.runs(tree, &text, faces, Some(range));
         buffer.highlight = Some(HighlightLayer {
             runs,
             version,
@@ -127,13 +127,13 @@ impl LangState {
 
 /// Char range of the lines the window shows, plus one line of margin so
 /// scrolling by a line does not always trigger a re-query.
-fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> Range<usize> {
-    let start_line = buffer.char_line(window.start);
+fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> CharRange {
+    let start_line = buffer.char_line(window.start());
     let rows = window.text_rows() + 1;
     let end_line = (start_line + rows).min(buffer.line_count().saturating_sub(1));
     let (from, _) = buffer.line_bounds(start_line);
     let (_, to) = buffer.line_bounds(end_line);
-    from..to.max(from)
+    CharRange::new(from, to.max(from))
 }
 
 /// Explicit buffer language wins; otherwise infer from the file extension.

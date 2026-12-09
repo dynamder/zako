@@ -10,6 +10,7 @@ use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::BufferId;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
+use zako_core::pos::CharPos;
 use zako_lisp::Runtime;
 use zako_lisp::native::{core_err, err, n, prim, vector};
 use zako_lisp::task::{DefinitionTarget, TaskResult};
@@ -22,7 +23,7 @@ fn id_of(value: usize) -> BufferId {
 }
 
 /// Params shared by hover and definition requests.
-fn document_params(rt: &Runtime, buffer: usize, position: usize) -> Result<Value, SteelErr> {
+fn document_params(rt: &Runtime, buffer: usize, position: CharPos) -> Result<Value, SteelErr> {
     let editor = rt.editor.lock();
     let buffer = editor
         .buffers
@@ -115,7 +116,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         let state = hover_state.clone();
         move |buffer: usize, position: usize| -> Result<String, SteelErr> {
             let session = state.session().ok_or_else(|| err("no language server"))?;
-            let params = document_params(&rt, buffer, position)?;
+            let params = document_params(&rt, buffer, CharPos::new(position))?;
             let result = session.request("textDocument/hover", params).map_err(err)?;
             Ok(hover_text(&result).unwrap_or_default())
         }
@@ -125,7 +126,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         let state = definition_state.clone();
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let session = state.session().ok_or_else(|| err("no language server"))?;
-            let params = document_params(&rt, buffer, position)?;
+            let params = document_params(&rt, buffer, CharPos::new(position))?;
             let result = session
                 .request("textDocument/definition", params)
                 .map_err(err)?;
@@ -148,8 +149,8 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let end = char_at(buffer, end_line, end_column);
             Ok(vector(vec![
                 n(key_to_u64(buffer_id) as usize),
-                n(start),
-                n(end),
+                n(start.get()),
+                n(end.get()),
             ]))
         }
     });
@@ -163,7 +164,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 "definition" => "textDocument/definition",
                 other => return Err(err(format!("unknown LSP task: {other}"))),
             };
-            let params = document_params(&rt, buffer, position)?;
+            let params = document_params(&rt, buffer, CharPos::new(position))?;
             let (id, _task) = rt.start_task(kind.clone());
             let runtime = rt.clone();
             let spawned = std::thread::Builder::new()
@@ -204,8 +205,8 @@ fn resolve_target(
             let text = zako_core::encoding::read_file(&path).ok()?.text;
             let buffer = zako_core::Buffer::from_text("definition-target", &text);
             (
-                char_at(&buffer, start.0, start.1),
-                char_at(&buffer, end.0, end.1),
+                char_at(&buffer, start.0, start.1).get(),
+                char_at(&buffer, end.0, end.1).get(),
             )
         }
     };
@@ -224,8 +225,8 @@ fn positions_in_editor(
         .values()
         .find(|buffer| buffer.file.as_deref() == Some(path))?;
     Some((
-        char_at(buffer, start.0, start.1),
-        char_at(buffer, end.0, end.1),
+        char_at(buffer, start.0, start.1).get(),
+        char_at(buffer, end.0, end.1).get(),
     ))
 }
 

@@ -95,7 +95,7 @@ impl Extension for LspExtension {
             let Some(window) = editor.windows.get(window_id) else {
                 continue;
             };
-            let Some(buffer) = editor.buffers.get(window.buffer) else {
+            let Some(buffer) = editor.buffers.get(window.buffer()) else {
                 continue;
             };
             let Some(path) = buffer.file.as_ref() else {
@@ -106,7 +106,7 @@ impl Extension for LspExtension {
             };
             let uri = path_to_uri(path);
             session.queue_update(&uri, language.id, buffer.version, || {
-                buffer.rope.to_string()
+                buffer.rope().to_string()
             });
         }
     }

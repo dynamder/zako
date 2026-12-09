@@ -1,11 +1,13 @@
 //! Range overlays: face runs layered over syntax highlighting. Modes add
 //! overlays; the paint order is insertion order.
 
+use crate::pos::CharPos;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Overlay {
     pub id: u32,
-    pub start: usize,
-    pub end: usize,
+    pub start: CharPos,
+    pub end: CharPos,
     pub face: u16,
 }
 
@@ -16,7 +18,7 @@ pub struct OverlaySet {
 }
 
 impl OverlaySet {
-    pub fn add(&mut self, start: usize, end: usize, face: u16) -> u32 {
+    pub fn add(&mut self, start: CharPos, end: CharPos, face: u16) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
         self.items.push(Overlay {
@@ -43,7 +45,7 @@ impl OverlaySet {
     }
 
     /// Overlays overlapping `[start, end)`, in paint order.
-    pub fn overlapping(&self, start: usize, end: usize) -> Vec<Overlay> {
+    pub fn overlapping(&self, start: CharPos, end: CharPos) -> Vec<Overlay> {
         self.items
             .iter()
             .copied()
@@ -51,7 +53,7 @@ impl OverlaySet {
             .collect()
     }
 
-    pub fn after_insert(&mut self, pos: usize, len: usize) {
+    pub fn after_insert(&mut self, pos: CharPos, len: usize) {
         for overlay in &mut self.items {
             if overlay.start >= pos {
                 overlay.start += len;
@@ -62,7 +64,7 @@ impl OverlaySet {
         }
     }
 
-    pub fn after_delete(&mut self, start: usize, end: usize) {
+    pub fn after_delete(&mut self, start: CharPos, end: CharPos) {
         let removed = end - start;
         for overlay in &mut self.items {
             overlay.start = if overlay.start >= end {
@@ -89,13 +91,13 @@ mod tests {
     #[test]
     fn adjust_around_edits() {
         let mut set = OverlaySet::default();
-        let id = set.add(2, 6, 1);
-        set.after_insert(4, 2);
-        assert_eq!(set.items()[0].start, 2);
-        assert_eq!(set.items()[0].end, 8);
-        set.after_delete(1, 3);
+        let id = set.add(CharPos::new(2), CharPos::new(6), 1);
+        set.after_insert(CharPos::new(4), 2);
+        assert_eq!(set.items()[0].start, CharPos::new(2));
+        assert_eq!(set.items()[0].end, CharPos::new(8));
+        set.after_delete(CharPos::new(1), CharPos::new(3));
         let overlay = set.items().iter().find(|o| o.id == id).unwrap();
-        assert_eq!(overlay.start, 1);
-        assert_eq!(overlay.end, 6);
+        assert_eq!(overlay.start, CharPos::new(1));
+        assert_eq!(overlay.end, CharPos::new(6));
     }
 }

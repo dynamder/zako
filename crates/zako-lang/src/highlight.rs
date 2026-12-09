@@ -4,11 +4,10 @@
 //! through the editor's `FaceTable`. Capture names are the only language policy
 //! that lives here; colours stay in Scheme.
 
-use std::ops::Range;
-
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
 use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightRun;
+use zako_core::pos::{CharPos, CharRange};
 
 use crate::Language;
 
@@ -64,16 +63,17 @@ impl Highlighter {
         tree: &tree_sitter::Tree,
         text: &str,
         faces: &FaceTable,
-        range: Option<Range<usize>>,
+        range: Option<CharRange>,
     ) -> Vec<HighlightRun> {
         let mut boundaries: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
         boundaries.push(text.len());
-        let to_char = |byte: usize| boundaries.partition_point(|&boundary| boundary < byte);
+        let to_char =
+            |byte: usize| CharPos::new(boundaries.partition_point(|&boundary| boundary < byte));
 
         let mut cursor = QueryCursor::new();
         if let Some(range) = &range {
-            let from = boundaries[range.start.min(boundaries.len() - 1)];
-            let to = boundaries[range.end.min(boundaries.len() - 1)];
+            let from = boundaries[range.start.get().min(boundaries.len() - 1)];
+            let to = boundaries[range.end.get().min(boundaries.len() - 1)];
             if from < to {
                 cursor.set_byte_range(from..to);
             } else {
@@ -160,12 +160,12 @@ mod tests {
     fn slice<'a>(text: &'a str, run: &HighlightRun) -> &'a str {
         let start = text
             .char_indices()
-            .nth(run.start)
+            .nth(run.start.get())
             .map(|(b, _)| b)
             .unwrap_or(0);
         let end = text
             .char_indices()
-            .nth(run.end)
+            .nth(run.end.get())
             .map(|(b, _)| b)
             .unwrap_or(text.len());
         &text[start..end]

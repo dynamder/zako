@@ -75,7 +75,7 @@ impl Layout {
         match self {
             Layout::Leaf(id) => {
                 if let Some(window) = windows.get_mut(*id) {
-                    window.rect = rect;
+                    window.set_rect(rect);
                 }
             }
             Layout::Split {
@@ -211,8 +211,8 @@ mod tests {
         assert!(frame.root.split(b, c, true));
         assert_eq!(frame.leaves(), vec![a, b, c]);
         frame.root.assign_rects(Rect::new(0, 0, 80, 24), &mut map);
-        assert_eq!(map[a].rect.h, 12);
-        assert_eq!(map[b].rect.w, 40);
+        assert_eq!(map[a].rect().h, 12);
+        assert_eq!(map[b].rect().w, 40);
         assert!(frame.root.remove(c));
         assert_eq!(frame.leaves(), vec![a, b]);
     }

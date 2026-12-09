@@ -5,6 +5,7 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::{key_to_u64, window_from_u64};
+use zako_core::pos::CharPos;
 
 use super::register::prim;
 use super::{core_err, n, vector};
@@ -37,7 +38,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%window-buffer", |rt| {
         move |window: usize| -> Result<usize, SteelErr> {
             let editor = rt.editor.lock();
-            Ok(key_to_u64(editor.window(win_of(window)).map_err(core_err)?.buffer) as usize)
+            Ok(key_to_u64(editor.window(win_of(window)).map_err(core_err)?.buffer()) as usize)
         }
     });
     prim(engine, &rt, "%set-window-buffer!", |rt| {
@@ -58,7 +59,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .windows
                 .get_mut(win_of(window))
                 .ok_or_else(|| super::err(format!("unknown window: {window}")))?;
-            window.modeline_text = text;
+            window.set_modeline_text(text);
             Ok(())
         }
     });
@@ -68,8 +69,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(editor
                 .window(win_of(window))
                 .map_err(core_err)?
-                .modeline_text
-                .clone())
+                .modeline_text()
+                .to_string())
         }
     });
     prim(engine, &rt, "%window-start", |rt| {
@@ -79,20 +80,24 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .window(win_of(window))
                 .map_err(core_err)?
-                .start)
+                .start()
+                .get())
         }
     });
     prim(engine, &rt, "%set-window-start!", |rt| {
         move |window: usize, start: usize| -> Result<(), SteelErr> {
             let mut editor = rt.editor.lock();
-            editor.window_mut(win_of(window)).map_err(core_err)?.start = start;
+            editor
+                .window_mut(win_of(window))
+                .map_err(core_err)?
+                .set_start(CharPos::new(start));
             Ok(())
         }
     });
     prim(engine, &rt, "%window-rect", |rt| {
         move |window: usize| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let rect = editor.window(win_of(window)).map_err(core_err)?.rect;
+            let rect = editor.window(win_of(window)).map_err(core_err)?.rect();
             Ok(vector(vec![
                 n(rect.x as usize),
                 n(rect.y as usize),
@@ -118,7 +123,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .window(win_of(window))
                 .map_err(core_err)?
-                .rect
+                .rect()
                 .w as usize)
         }
     });

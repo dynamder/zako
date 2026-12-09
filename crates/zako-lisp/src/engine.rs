@@ -107,6 +107,7 @@ mod tests {
 
     use parking_lot::Mutex;
     use zako_core::Editor;
+    use zako_core::pos::CharPos;
     use zako_render::RenderSlot;
 
     use crate::runtime::Runtime;
@@ -261,9 +262,9 @@ mod tests {
             let mut editor = runtime.editor.lock();
             editor
                 .current_buffer_mut()
-                .insert(0, "hello\nworld\n")
+                .insert(CharPos::ZERO, "hello\nworld\n")
                 .expect("insert");
-            editor.current_buffer_mut().point = 8;
+            editor.current_buffer_mut().set_point(CharPos::new(8));
             let selected = editor.selected_window_id();
             editor.ensure_point_visible(selected);
         }
@@ -273,8 +274,8 @@ mod tests {
             let editor = runtime.editor.lock();
             (
                 editor.size,
-                editor.current_buffer().point,
-                editor.windows[editor.selected_window_id()].start,
+                editor.current_buffer().point(),
+                editor.windows[editor.selected_window_id()].start(),
             )
         };
         let version = runtime.committed_version();
@@ -287,8 +288,8 @@ mod tests {
             let editor = runtime.editor.lock();
             (
                 editor.size,
-                editor.current_buffer().point,
-                editor.windows[editor.selected_window_id()].start,
+                editor.current_buffer().point(),
+                editor.windows[editor.selected_window_id()].start(),
             )
         };
         assert_eq!(before, after);

@@ -13,6 +13,7 @@ use crate::face::FaceTable;
 use crate::frame::Frame;
 use crate::ids::{BufferId, ClientId, FrameId, WindowId};
 use crate::options::DisplayOptions;
+use crate::pos::{CellPos, CharPos};
 use crate::rect::Rect;
 use crate::window::Window;
 
@@ -70,7 +71,7 @@ impl Editor {
             .map(|(id, window)| {
                 let len = self
                     .buffers
-                    .get(window.buffer)
+                    .get(window.buffer())
                     .map(|buffer| buffer.len())
                     .unwrap_or(0);
                 (id, len)
@@ -78,8 +79,8 @@ impl Editor {
             .collect();
         for (id, len) in max {
             if let Some(window) = self.windows.get_mut(id) {
-                if window.start > len {
-                    window.start = len;
+                if window.start().get() > len {
+                    window.set_start(CharPos::new(len));
                 }
             }
         }
@@ -133,7 +134,7 @@ impl Editor {
     /// The buffer shown in the selected window; the window is the only owner
     /// of this fact.
     pub fn current_buffer_id(&self) -> BufferId {
-        self.selected_window().buffer
+        self.selected_window().buffer()
     }
 
     pub fn current_buffer(&self) -> &Buffer {
@@ -247,7 +248,8 @@ impl Editor {
         }
         let selected = self.selected_window_id();
         if let Some(window) = self.windows.get_mut(selected) {
-            window.buffer = id;
+            window.set_buffer(id);
+            window.reset_view();
         }
         Ok(())
     }
@@ -266,8 +268,9 @@ impl Editor {
             .expect("more than one buffer");
         self.buffers.remove(id);
         for window in self.windows.values_mut() {
-            if window.buffer == id {
-                window.buffer = fallback;
+            if window.buffer() == id {
+                window.set_buffer(fallback);
+                window.reset_view();
             }
         }
         Ok(())
@@ -275,14 +278,14 @@ impl Editor {
 
     pub fn split_window(&mut self, window: WindowId, side_by_side: bool) -> Result<WindowId> {
         let source = self.window(window)?;
-        let buffer = source.buffer;
-        let start = source.start;
-        let hscroll = source.hscroll;
-        let rect = source.rect;
+        let buffer = source.buffer();
+        let start = source.start();
+        let hscroll = source.hscroll();
+        let rect = source.rect();
         let new = self.windows.insert(Window::new(buffer, rect));
         if let Some(window) = self.windows.get_mut(new) {
-            window.start = start;
-            window.hscroll = hscroll;
+            window.set_start(start);
+            window.set_hscroll(hscroll);
         }
         let frame = self.selected_frame_mut();
         if !frame.root.split(window, new, side_by_side) {
@@ -336,9 +339,8 @@ impl Editor {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
         }
         if let Some(w) = self.windows.get_mut(window) {
-            w.buffer = buffer;
-            w.start = 0;
-            w.hscroll = 0;
+            w.set_buffer(buffer);
+            w.reset_view();
         } else {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
@@ -350,17 +352,17 @@ impl Editor {
         let Some(w) = self.windows.get(window) else {
             return;
         };
-        let buffer_id = w.buffer;
-        let rect = w.rect;
-        let start = w.start;
-        let hscroll = w.hscroll;
-        let modeline = w.modeline;
+        let buffer_id = w.buffer();
+        let rect = w.rect();
+        let start = w.start();
+        let hscroll = w.hscroll();
+        let modeline = w.modeline();
         let tab_width = self.options.tab_width;
 
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
-        let point = buffer.point;
+        let point = buffer.point();
         let line = buffer.char_line(point);
         let start_line = buffer.char_line(start);
         let rows = rect.h.saturating_sub(if modeline { 1 } else { 0 }) as usize;
@@ -383,22 +385,28 @@ impl Editor {
                 // Bring point back into view. Reset to the line start whenever
                 // it fits in the first screenful; otherwise centre it, so the
                 // view never stops one glyph after the beginning.
-                new_hscroll = if column < width {
-                    0
+                new_hscroll = if column.get() < width {
+                    CellPos::ZERO
                 } else {
-                    column.saturating_sub(width / 2)
+                    CellPos::new(column.get().saturating_sub(width / 2))
                 };
-            } else if column + point_width > hscroll + width {
-                new_hscroll = column + point_width - width;
+            } else if column.get() + point_width > hscroll.get() + width {
+                new_hscroll = CellPos::new(column.get() + point_width - width);
             }
         }
         if new_hscroll != hscroll {
-            new_hscroll = snap_hscroll(buffer, point, new_hscroll, column, tab_width);
+            new_hscroll = CellPos::new(snap_hscroll(
+                buffer,
+                point,
+                new_hscroll.get(),
+                column.get(),
+                tab_width,
+            ));
         }
 
         if let Some(w) = self.windows.get_mut(window) {
-            w.start = new_start;
-            w.hscroll = new_hscroll;
+            w.set_start(new_start);
+            w.set_hscroll(new_hscroll);
         }
     }
 
@@ -407,7 +415,7 @@ impl Editor {
         let Some(w) = self.windows.get(window) else {
             return;
         };
-        let buffer_id = w.buffer;
+        let buffer_id = w.buffer();
         let rows = w.text_rows();
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
@@ -415,11 +423,11 @@ impl Editor {
         if rows == 0 {
             return;
         }
-        let line = buffer.char_line(buffer.point);
+        let line = buffer.char_line(buffer.point());
         let target = line.saturating_sub(rows / 2);
         let start = buffer.line_bounds(target).0;
         if let Some(w) = self.windows.get_mut(window) {
-            w.start = start;
+            w.set_start(start);
         }
     }
 
@@ -430,9 +438,9 @@ impl Editor {
         let Some(w) = self.windows.get(window) else {
             return false;
         };
-        let buffer_id = w.buffer;
+        let buffer_id = w.buffer();
         let rows = w.text_rows() as i64;
-        let start = w.start;
+        let start = w.start();
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return false;
         };
@@ -443,14 +451,14 @@ impl Editor {
         let step = (rows - context as i64).max(1) * direction.signum();
         let target = (buffer.char_line(start) as i64 + step).clamp(0, last_line as i64) as usize;
         let new_start = buffer.line_bounds(target).0;
-        let point_line = buffer.char_line(buffer.point);
+        let point_line = buffer.char_line(buffer.point());
         let point_moved_off = point_line < target || point_line >= target + rows as usize;
         if let Some(w) = self.windows.get_mut(window) {
-            w.start = new_start;
+            w.set_start(new_start);
         }
         if point_moved_off {
             if let Some(buffer) = self.buffers.get_mut(buffer_id) {
-                buffer.point = new_start;
+                buffer.set_point(new_start);
             }
         }
         true
@@ -484,7 +492,7 @@ impl Editor {
     pub fn window_file_path(&self, window: WindowId) -> Option<PathBuf> {
         self.windows
             .get(window)
-            .and_then(|w| self.buffers.get(w.buffer))
+            .and_then(|w| self.buffers.get(w.buffer()))
             .and_then(|b| b.file.clone())
     }
 }
@@ -495,20 +503,23 @@ fn frame_area(size: (u16, u16)) -> Rect {
 
 /// Display width of the grapheme at `pos`; the cursor at end of line counts as
 /// one cell so the caret stays on screen.
-fn grapheme_width_at(buffer: &Buffer, pos: usize, tab_width: usize) -> usize {
+fn grapheme_width_at(buffer: &Buffer, pos: CharPos, tab_width: usize) -> usize {
     let next = buffer.next_boundary(pos);
     if next <= pos {
         return 1;
     }
-    crate::grapheme::display_width_with_tabs(&buffer.rope.slice(pos..next).to_string(), tab_width)
-        .max(1)
+    crate::grapheme::display_width_with_tabs(
+        &buffer.rope().slice(pos.get()..next.get()).to_string(),
+        tab_width,
+    )
+    .max(1)
 }
 
 /// Move `desired` left to the start of the grapheme containing it, so a wide
 /// glyph is never cut in half at the left edge.
 fn snap_hscroll(
     buffer: &Buffer,
-    point: usize,
+    point: CharPos,
     desired: usize,
     column: usize,
     tab_width: usize,
@@ -528,7 +539,7 @@ fn snap_hscroll(
             break;
         }
         let advance = {
-            let text = buffer.rope.slice(prev..pos).to_string();
+            let text = buffer.rope().slice(prev.get()..pos.get()).to_string();
             if text == "\t" {
                 tab_width
             } else {
@@ -551,7 +562,7 @@ mod tests {
         assert_eq!(editor.buffers.len(), 1);
         assert_eq!(editor.windows.len(), 1);
         assert_eq!(editor.current_buffer().name, "*scratch*");
-        assert_eq!(editor.selected_window().rect.h, 23);
+        assert_eq!(editor.selected_window().rect().h, 23);
     }
 
     #[test]
@@ -575,10 +586,13 @@ mod tests {
         let mut editor = Editor::new((80, 24));
         let other = editor.create_buffer("other");
         editor.focus_buffer(other).unwrap();
-        assert_eq!(editor.selected_window().buffer, other);
+        assert_eq!(editor.selected_window().buffer(), other);
         editor.kill_buffer(other).unwrap();
         assert_eq!(editor.current_buffer().name, "*scratch*");
-        assert_eq!(editor.selected_window().buffer, editor.current_buffer_id());
+        assert_eq!(
+            editor.selected_window().buffer(),
+            editor.current_buffer_id()
+        );
     }
 
     #[test]
@@ -619,15 +633,16 @@ mod tests {
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
         editor.buffers[id].set_text(&text);
-        editor.buffers[id].point = editor.buffers[id].len();
+        let len = editor.buffers[id].len();
+        editor.buffers[id].set_point(CharPos::new(len));
         let window = editor.selected_window_id();
         editor.ensure_point_visible(window);
         let window = editor.window(window).unwrap();
-        let start_line = editor.buffer(id).unwrap().char_line(window.start);
+        let start_line = editor.buffer(id).unwrap().char_line(window.start());
         let point_line = editor
             .buffer(id)
             .unwrap()
-            .char_line(editor.buffers[id].point);
+            .char_line(editor.buffers[id].point());
         assert!(point_line >= start_line);
         assert!(point_line < start_line + 4);
     }
