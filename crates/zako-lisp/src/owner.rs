@@ -7,13 +7,14 @@ use std::sync::atomic::AtomicBool;
 
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
-use zako_core::{Editor, InputEvent};
+use zako_core::Editor;
+use zako_protocol::{ClientEnvelope, ServerEnvelope};
 use zako_render::{FrameDisplay, RenderSlot};
 
 use crate::engine;
 use crate::runtime::Runtime;
 
-pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
+pub use zako_protocol::InterruptFn;
 
 #[derive(Clone, Debug, Default)]
 pub struct OwnerOptions {
@@ -67,8 +68,8 @@ pub struct HeadlessOutcome {
 }
 
 pub struct OwnerChannels {
-    pub input: Receiver<InputEvent>,
-    pub input_tx: Sender<InputEvent>,
+    pub mailbox: Receiver<ClientEnvelope>,
+    pub replies: Sender<ServerEnvelope>,
     pub render: Arc<RenderSlot>,
     pub editor: Arc<Mutex<Editor>>,
     pub waiting: Arc<AtomicBool>,
@@ -97,8 +98,8 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
     let OwnerChannels {
-        input,
-        input_tx: _input_tx,
+        mailbox,
+        replies,
         render,
         editor,
         waiting,
@@ -107,7 +108,8 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     } = channels;
     let runtime = Runtime::new(
         editor,
-        input,
+        mailbox,
+        replies,
         render.clone(),
         waiting,
         quit,
@@ -200,13 +202,16 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
         editor.lock().resize(80, 24);
     }
     let render = RenderSlot::new();
-    let (input_tx, rx) = crossbeam_channel::unbounded();
-    let _keep_input_alive = input_tx;
+    let (mailbox_tx, mailbox) = crossbeam_channel::unbounded();
+    let _keep_mailbox_alive = mailbox_tx;
+    let (replies, reply_rx) = crossbeam_channel::unbounded();
+    let _keep_replies_alive = reply_rx;
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
     let runtime = Runtime::new(
         editor.clone(),
-        rx,
+        mailbox,
+        replies,
         render.clone(),
         waiting,
         quit.clone(),
@@ -292,10 +297,14 @@ pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String>
 pub fn eval_once(source: &str) -> Result<String, String> {
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
     let render = RenderSlot::new();
-    let (_tx, rx) = crossbeam_channel::unbounded();
+    let (mailbox_tx, mailbox) = crossbeam_channel::unbounded();
+    let _keep_mailbox_alive = mailbox_tx;
+    let (replies, reply_rx) = crossbeam_channel::unbounded();
+    let _keep_replies_alive = reply_rx;
     let runtime = Runtime::new(
         editor,
-        rx,
+        mailbox,
+        replies,
         render,
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),

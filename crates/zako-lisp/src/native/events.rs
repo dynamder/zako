@@ -9,6 +9,7 @@ use crossbeam_channel::select;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::event::{InputEvent, KeyKind};
+use zako_protocol::QueryResult;
 
 use super::register::prim;
 use super::{n, s, vector};
@@ -29,6 +30,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 }
                 if let Ok(event) = rt.async_rx.try_recv() {
                     return Ok(event_value(event));
+                }
+                while let Ok(envelope) = rt.mailbox.try_recv() {
+                    if let Some(event) = rt.handle_client(envelope.body) {
+                        if matches!(event, InputEvent::Quit) {
+                            rt.request_quit();
+                        }
+                        return Ok(event_value(event));
+                    }
                 }
                 match rt.next_script() {
                     ScriptStep::Continue => continue,
@@ -70,8 +79,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                             break InputEvent::Quit;
                         }
                     },
-                    recv(rt.input) -> message => match message {
-                        Ok(event) => break event,
+                    recv(rt.mailbox) -> message => match message {
+                        Ok(envelope) => {
+                            if let Some(event) = rt.handle_client(envelope.body) {
+                                break event;
+                            }
+                        }
                         Err(_) => {
                             rt.request_quit();
                             break InputEvent::Quit;
@@ -95,6 +108,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%session-eval-failed!", |rt| {
         move |message: String| {
             rt.session_eval_failed(message);
+        }
+    });
+    prim(engine, &rt, "%client-eval-result!", |rt| {
+        move |text: String| {
+            rt.reply_eval(QueryResult::Text(text));
+        }
+    });
+    prim(engine, &rt, "%client-eval-failed!", |rt| {
+        move |text: String| {
+            rt.reply_eval(QueryResult::Error(text));
         }
     });
 }

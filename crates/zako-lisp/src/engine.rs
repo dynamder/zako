@@ -77,29 +77,41 @@ mod tests {
     use zako_render::RenderSlot;
 
     use crate::runtime::Runtime;
+    use zako_protocol::{ClientEnvelope, ClientMessage, ServerEnvelope, SessionId};
 
     fn test_runtime() -> (
         Arc<Runtime>,
-        crossbeam_channel::Sender<zako_core::InputEvent>,
+        crossbeam_channel::Sender<ClientEnvelope>,
+        crossbeam_channel::Receiver<ServerEnvelope>,
     ) {
         let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
         let render = RenderSlot::new();
-        let (tx, rx) = crossbeam_channel::unbounded();
+        let (request_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, reply_rx) = crossbeam_channel::unbounded();
         let runtime = Runtime::new(
             editor,
-            rx,
+            mailbox,
+            replies,
             render,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             std::env::current_dir().unwrap_or_default(),
         );
-        (runtime, tx)
+        (runtime, request_tx, reply_rx)
+    }
+
+    fn send_key(tx: &crossbeam_channel::Sender<ClientEnvelope>, key: &str) {
+        tx.send(ClientEnvelope {
+            session: SessionId(0),
+            body: ClientMessage::Input(zako_core::InputEvent::Key(zako_core::KeyInput::press(key))),
+        })
+        .expect("queue key");
     }
 
     #[test]
     fn scheme_buffers_get_highlight_runs() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
-        let (runtime, _tx) = test_runtime();
+        let (runtime, _tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
         load_core(&mut engine, None).expect("core from disk");
 
@@ -136,7 +148,7 @@ mod tests {
     #[test]
     fn async_events_reach_the_event_stream() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
-        let (runtime, _tx) = test_runtime();
+        let (runtime, _tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
         load_core(&mut engine, None).expect("core from disk");
 
@@ -155,14 +167,11 @@ mod tests {
     #[test]
     fn input_events_reach_the_event_pump() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
-        let (runtime, tx) = test_runtime();
+        let (runtime, tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
         load_core(&mut engine, None).expect("core from disk");
 
-        tx.send(zako_core::InputEvent::Key(zako_core::KeyInput::press(
-            "C-f",
-        )))
-        .expect("queue key");
+        send_key(&tx, "C-f");
         let value = engine
             .run("(let ((event (%next-event))) (vector-ref event 1))".to_string())
             .expect("key should be delivered")
@@ -177,15 +186,12 @@ mod tests {
     #[test]
     fn async_is_delivered_before_queued_input() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
-        let (runtime, tx) = test_runtime();
+        let (runtime, tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
         load_core(&mut engine, None).expect("core from disk");
 
         runtime.post("test-topic", "payload");
-        tx.send(zako_core::InputEvent::Key(zako_core::KeyInput::press(
-            "C-f",
-        )))
-        .expect("queue key");
+        send_key(&tx, "C-f");
 
         let first = engine
             .run("(vector-ref (%next-event) 0)".to_string())
@@ -203,7 +209,7 @@ mod tests {
 
     #[test]
     fn view_is_pure_and_does_not_move_the_model() {
-        let (runtime, _tx) = test_runtime();
+        let (runtime, _tx, _replies) = test_runtime();
         {
             let mut editor = runtime.editor.lock();
             editor
@@ -244,7 +250,7 @@ mod tests {
     #[test]
     fn core_loads_and_interrupts() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
-        let (runtime, _tx) = test_runtime();
+        let (runtime, _tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
         load_core(&mut engine, None).expect("core from disk");
 

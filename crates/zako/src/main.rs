@@ -1,4 +1,6 @@
-//! zako entry point: terminal UI by default, headless batch modes for tests.
+//! zako entry point: terminal UI by default, CLI and headless modes for tests.
+
+mod cli;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -10,7 +12,8 @@ use std::time::Duration;
 use crossbeam_channel::{Receiver, bounded, unbounded};
 use parking_lot::Mutex;
 use zako_core::Editor;
-use zako_lisp::{HeadlessOptions, InterruptFn, OwnerOptions, SnapshotMode, Source, run_headless};
+use zako_lisp::{HeadlessOptions, OwnerOptions, SnapshotMode, Source, run_headless, spawn};
+use zako_protocol::{Client, LocalClient, SessionId};
 use zako_render::RenderSlot;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -44,6 +47,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
     match options.mode {
         Mode::Tui(tui) => run_interactive(tui, options.core_dir),
+        Mode::Cli(cli) => run_cli(cli, options.core_dir),
         Mode::Batch(batch) => run_batch(options.core_dir, batch),
         Mode::Keys(keys) => run_keys(options.core_dir, keys),
     }
@@ -106,13 +110,18 @@ fn print_outcome(outcome: &zako_lisp::HeadlessOutcome, output: &HeadlessOutput) 
     }
 }
 
-fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
-    if !zako_tui::terminal::stdout_is_tty() {
-        return Err("not a terminal; use --batch or --keys".to_string());
-    }
-    let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
-    let editor = Arc::new(Mutex::new(Editor::new((width, height))));
-    if let Some(path) = options.file {
+struct LocalSession {
+    client: Arc<dyn Client>,
+    handle: std::thread::JoinHandle<Result<(), String>>,
+}
+
+fn start_session(
+    file: Option<PathBuf>,
+    core_dir: Option<PathBuf>,
+    size: (u16, u16),
+) -> Result<LocalSession, String> {
+    let editor = Arc::new(Mutex::new(Editor::new(size)));
+    if let Some(path) = file {
         editor
             .lock()
             .open_file(&path)
@@ -120,15 +129,17 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
     }
 
     let render = RenderSlot::new();
-    let (input_tx, input_rx) = unbounded();
+    let (requests, mailbox) = unbounded();
+    let (replies, reply_rx) = unbounded();
     let waiting = Arc::new(AtomicBool::new(false));
     let quit = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx): (_, Receiver<Result<InterruptFn, String>>) = bounded(1);
+    let (ready_tx, ready_rx): (_, Receiver<Result<zako_protocol::InterruptFn, String>>) =
+        bounded(1);
 
-    let handle = zako_lisp::spawn(
+    let handle = spawn(
         zako_lisp::OwnerChannels {
-            input: input_rx,
-            input_tx: input_tx.clone(),
+            mailbox,
+            replies,
             render: render.clone(),
             editor,
             waiting: waiting.clone(),
@@ -156,30 +167,52 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
         }
     };
 
+    let client = LocalClient::new(
+        SessionId(0),
+        requests,
+        reply_rx,
+        render,
+        waiting,
+        quit,
+        interrupt,
+    );
+    Ok(LocalSession { client, handle })
+}
+
+fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    if !zako_tui::terminal::stdout_is_tty() {
+        return Err("not a terminal; use --cli, --batch or --keys".to_string());
+    }
+    let (width, height) = zako_tui::terminal::terminal_size().unwrap_or((80, 24));
+    let session = start_session(options.file, core_dir, (width, height))?;
+
     let startup = if options.panic_after_start {
         zako_tui::Startup::PanicAfterFirstFrame
     } else {
         zako_tui::Startup::Normal
     };
-    let ui_result = zako_tui::run_ui(
-        zako_tui::UiChannels {
-            render: render.clone(),
-            input: input_tx,
-        },
-        waiting,
-        quit.clone(),
-        interrupt.clone(),
-        startup,
-    );
+    let ui_result = zako_tui::run_ui(session.client.clone(), startup);
     if ui_result.is_err() {
-        quit.store(true, std::sync::atomic::Ordering::SeqCst);
-        interrupt();
+        session.client.quit();
     }
 
-    let owner_result = handle
+    let owner_result = session
+        .handle
         .join()
         .map_err(|_| "owner thread panicked".to_string())?;
     ui_result.map_err(|error| format!("terminal: {error}"))?;
+    owner_result
+}
+
+fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    let session = start_session(options.file, core_dir, (80, 24))?;
+    let result = cli::run(session.client.clone());
+    session.client.quit();
+    let owner_result = session
+        .handle
+        .join()
+        .map_err(|_| "owner thread panicked".to_string())?;
+    result?;
     owner_result
 }
 
@@ -199,6 +232,7 @@ struct Options {
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
     Tui(TuiOptions),
+    Cli(CliOptions),
     Batch(BatchOptions),
     Keys(KeysOptions),
 }
@@ -207,6 +241,11 @@ enum Mode {
 struct TuiOptions {
     file: Option<PathBuf>,
     panic_after_start: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CliOptions {
+    file: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -228,6 +267,7 @@ struct KeysOptions {
 
 struct RawArgs {
     batch: Option<PathBuf>,
+    cli: bool,
     keys: Option<PathBuf>,
     file: Option<PathBuf>,
     core_dir: Option<PathBuf>,
@@ -257,6 +297,7 @@ enum CliError {
     MissingValue(&'static str),
     UnknownOption(String),
     ConflictingModes,
+    CliTakesNoOption(&'static str),
     BatchTakesNoFile,
     PanicNeedsTui,
     SessionOnlyOption(&'static str),
@@ -270,7 +311,8 @@ impl fmt::Display for CliError {
         match self {
             Self::MissingValue(option) => write!(f, "{option} needs a value"),
             Self::UnknownOption(option) => write!(f, "unknown option: {option}"),
-            Self::ConflictingModes => write!(f, "--batch and --keys are mutually exclusive"),
+            Self::ConflictingModes => write!(f, "--batch, --keys and --cli are mutually exclusive"),
+            Self::CliTakesNoOption(option) => write!(f, "{option} does not apply to --cli"),
             Self::BatchTakesNoFile => {
                 write!(f, "--batch runs a script; pass the file to --keys instead")
             }
@@ -300,6 +342,31 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         frame: raw.dump_frame,
         buffer: raw.dump_buffer,
     };
+    if raw.cli {
+        if raw.batch.is_some() || raw.keys.is_some() {
+            return Err(CliError::ConflictingModes);
+        }
+        if raw.panic_after_start {
+            return Err(CliError::PanicNeedsTui);
+        }
+        if raw.bless {
+            return Err(CliError::CliTakesNoOption("--bless"));
+        }
+        if raw.snapshots.is_some() {
+            return Err(CliError::CliTakesNoOption("--snapshots"));
+        }
+        if raw.init.is_some() {
+            return Err(CliError::CliTakesNoOption("--init"));
+        }
+        if output.frame != FrameDump::None || output.buffer {
+            return Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"));
+        }
+        return Ok(Invocation::Run(Options {
+            core_dir: raw.core_dir,
+            mode: Mode::Cli(CliOptions { file: raw.file }),
+        }));
+    }
+
     let mode = match (raw.batch, raw.keys) {
         (Some(_), Some(_)) => return Err(CliError::ConflictingModes),
         (Some(script), None) => {
@@ -363,6 +430,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
 fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
     let mut raw = RawArgs {
         batch: None,
+        cli: false,
         keys: None,
         file: None,
         core_dir: None,
@@ -378,6 +446,7 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
     while index < args.len() {
         match args[index].as_str() {
             "--batch" => raw.batch = Some(path_value(args, &mut index, "--batch")?),
+            "--cli" => raw.cli = true,
             "--keys" => raw.keys = Some(path_value(args, &mut index, "--keys")?),
             "--core" => raw.core_dir = Some(path_value(args, &mut index, "--core")?),
             "--snapshots" => raw.snapshots = Some(path_value(args, &mut index, "--snapshots")?),
@@ -430,10 +499,12 @@ fn print_help() {
     println!("zako {VERSION} — a tiny Scheme-powered editor");
     println!();
     println!("usage: zako [FILE]                 open the TUI");
+    println!("       zako --cli [FILE]           headless REPL on a local session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
     println!("options:");
+    println!("  --cli           REPL: :frame, :version, :keys, :eval, :quit; bare lines eval");
     println!("  --dump-frame[=text|ansi]  headless: print the final frame (plain/colored)");
     println!("  --dump-buffer   headless: print the final buffer contents");
     println!("  --bless         session: write missing snapshots instead of comparing");
@@ -599,6 +670,24 @@ mod tests {
         };
         assert!(keys.bless);
         assert_eq!(keys.snapshots, Some(PathBuf::from("baselines")));
+    }
+
+    #[test]
+    fn cli_is_a_local_session() {
+        assert_eq!(
+            mode(&["--cli", "notes.scm"]),
+            Mode::Cli(CliOptions {
+                file: Some(PathBuf::from("notes.scm")),
+            })
+        );
+        assert_eq!(
+            parse(&["--cli", "--batch", "t.scm"]),
+            Err(CliError::ConflictingModes)
+        );
+        assert_eq!(
+            parse(&["--cli", "--dump-frame"]),
+            Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"))
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ description = "crossterm backend: terminal guard, input mapping, painting"
 [dependencies]
 zako-core = { workspace = true }
 zako-render = { workspace = true }
+zako-protocol = { workspace = true }
 ratatui = { workspace = true }
 crossterm = { workspace = true }
 unicode-width = { workspace = true }
-crossbeam-channel = { workspace = true }

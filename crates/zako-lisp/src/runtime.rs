@@ -9,6 +9,9 @@ use std::time::Instant;
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use zako_core::{Editor, InputEvent};
+use zako_protocol::{
+    ClientEnvelope, ClientMessage, Query, QueryResult, ServerEnvelope, ServerMessage, SessionId,
+};
 
 use crate::lang::LangState;
 use crate::lsp::Session;
@@ -17,8 +20,10 @@ use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
 pub struct Runtime {
     pub editor: Arc<Mutex<Editor>>,
-    /// Real TUI input. Headless sessions do not use it.
-    pub input: Receiver<InputEvent>,
+    /// Client requests. `%next-event` is the only reader.
+    pub(crate) mailbox: Receiver<ClientEnvelope>,
+    /// Replies to in-flight queries and evals.
+    replies: Sender<ServerEnvelope>,
     /// Background events (`%post-async`, LSP, timers). They are delivered
     /// before the next scripted event so tests can observe them in order.
     pub(crate) async_rx: Receiver<InputEvent>,
@@ -33,6 +38,8 @@ pub struct Runtime {
     /// Session working directory. Natives resolve relative paths against this
     /// instead of the process cwd, so sessions can be isolated later.
     pub cwd: PathBuf,
+    /// Client whose eval is running; the reply carries this id.
+    pending_eval: Mutex<Option<u64>>,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
     /// The language server, once started.
@@ -67,7 +74,8 @@ pub enum ScriptStep {
 impl Runtime {
     pub fn new(
         editor: Arc<Mutex<Editor>>,
-        input: Receiver<InputEvent>,
+        mailbox: Receiver<ClientEnvelope>,
+        replies: Sender<ServerEnvelope>,
         render: Arc<RenderSlot>,
         waiting: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
@@ -76,7 +84,8 @@ impl Runtime {
         let (async_tx, async_rx) = crossbeam_channel::unbounded();
         Arc::new(Self {
             editor,
-            input,
+            mailbox,
+            replies,
             async_rx,
             async_tx,
             render,
@@ -84,6 +93,7 @@ impl Runtime {
             quit,
             committed_version: AtomicU64::new(0),
             cwd,
+            pending_eval: Mutex::new(None),
             lang: Mutex::new(LangState::default()),
             lsp: Mutex::new(None),
             lsp_status: Mutex::new("off".to_string()),
@@ -272,6 +282,51 @@ impl Runtime {
 
     pub fn committed_version(&self) -> u64 {
         self.committed_version.load(Ordering::SeqCst)
+    }
+
+    /// Handle one client request. Returns an input event when the request is
+    /// meant for the Scheme command loop; control requests are answered here.
+    pub fn handle_client(&self, message: ClientMessage) -> Option<InputEvent> {
+        match message {
+            ClientMessage::Input(event) => Some(event),
+            ClientMessage::Quit => {
+                self.request_quit();
+                Some(InputEvent::Quit)
+            }
+            ClientMessage::Query { id, query } => {
+                self.answer_query(id, query);
+                None
+            }
+            ClientMessage::Eval { id, source } => {
+                *self.pending_eval.lock() = Some(id);
+                Some(InputEvent::Async {
+                    topic: "zako-client/eval".to_string(),
+                    payload: source,
+                })
+            }
+        }
+    }
+
+    fn answer_query(&self, id: u64, query: Query) {
+        let result = match query {
+            Query::Frame => QueryResult::Frame(Arc::new(self.view())),
+            Query::Version => QueryResult::Text(self.committed_version().to_string()),
+        };
+        self.reply(id, result);
+    }
+
+    fn reply(&self, id: u64, result: QueryResult) {
+        let _ = self.replies.send(ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Reply { id, result },
+        });
+    }
+
+    /// Complete the eval whose id is parked in `pending_eval`.
+    pub fn reply_eval(&self, result: QueryResult) {
+        if let Some(id) = self.pending_eval.lock().take() {
+            self.reply(id, result);
+        }
     }
 
     pub fn request_quit(&self) {

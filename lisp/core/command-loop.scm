@@ -17,7 +17,6 @@
       (cond
         ((running?)
          (run-hooks 'post-command-hook)
-         (%redisplay)
          (loop))
         (else #f)))))
 

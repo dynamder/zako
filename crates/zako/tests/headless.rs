@@ -557,7 +557,7 @@ fn panic_requires_a_real_terminal() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("not a terminal; use --batch or --keys"),
+        stderr.contains("not a terminal; use --cli, --batch or --keys"),
         "stderr: {stderr}"
     );
 }
@@ -641,4 +641,30 @@ fn ansi_dump_emits_sgr() {
     );
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("\u{1b}["), "no SGR in output: {text:?}");
+}
+
+#[test]
+fn cli_queries_and_evals_the_local_session() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = zako()
+        .arg("--cli")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zako --cli");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(stdin, ":version").expect("write");
+        writeln!(stdin, "(+ 1 2)").expect("write");
+        writeln!(stdin, ":quit").expect("write");
+    }
+    let output = child.wait_with_output().expect("wait for cli");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "cli failed:\n{stdout}\n{stderr}");
+    assert!(stdout.contains("zako cli"), "missing banner:\n{stdout}");
+    assert!(stdout.contains('3'), "eval result missing:\n{stdout}");
 }

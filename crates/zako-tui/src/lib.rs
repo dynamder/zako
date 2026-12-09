@@ -1,5 +1,6 @@
-//! zako-tui: crossterm backend. The UI thread owns the terminal, maps input
-//! to canonical keys, and paints immutable snapshots from the owner thread.
+//! zako-tui: crossterm backend. The UI process owns the terminal, decodes
+//! input into client messages, and paints immutable frames from the session.
+//! It has no editor state and no update logic.
 
 pub mod input;
 pub mod paint;
@@ -7,20 +8,14 @@ pub mod terminal;
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::Sender;
 use crossterm::event;
 use zako_core::InputEvent;
-use zako_render::{FrameDisplay, RenderSlot};
+use zako_protocol::{Client, ClientMessage, ServerMessage};
+use zako_render::FrameDisplay;
 
 pub use terminal::{TerminalGuard, cleanup_terminal, install_panic_hook, setup_terminal};
-
-pub struct UiChannels {
-    pub render: Arc<RenderSlot>,
-    pub input: Sender<InputEvent>,
-}
 
 /// Extra diagnostic step run after the first frame, before the event loop.
 ///
@@ -33,18 +28,12 @@ pub enum Startup {
     PanicAfterFirstFrame,
 }
 
-/// Run the UI loop until the owner thread says quit (or its channel closes).
+/// Run the view loop until the session stops publishing.
 ///
-/// `waiting` is true while the owner is blocked in `%next-event`; a C-g in
-/// that state is delivered as a normal key event. Otherwise C-g also calls
-/// `interrupt()` so a runaway Scheme command can be aborted.
-pub fn run_ui(
-    channels: UiChannels,
-    waiting: Arc<AtomicBool>,
-    quit: Arc<AtomicBool>,
-    interrupt: Arc<dyn Fn() + Send + Sync>,
-    startup: Startup,
-) -> io::Result<()> {
+/// The terminal stays owned by this process; `C-g` and the emergency quit keys
+/// are the only policy that lives here, and they go through the client
+/// interface so a socket client can behave the same way.
+pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
     install_panic_hook();
     let _guard = TerminalGuard::new();
     let mut terminal = setup_terminal()?;
@@ -56,16 +45,19 @@ pub fn run_ui(
     if startup == Startup::PanicAfterFirstFrame {
         panic!("intentional panic: terminal restore test");
     }
-    let _ = channels
-        .input
-        .send(InputEvent::Resize(size.width, size.height));
+    client.send(ClientMessage::Input(InputEvent::Resize(
+        size.width,
+        size.height,
+    )));
 
     let mut quit_requested: Option<Instant> = None;
     'outer: loop {
-        if let Some(display) = channels.render.take() {
-            terminal.draw(|frame| paint::paint(frame, &display))?;
+        while let Some(message) = client.recv_timeout(Duration::ZERO) {
+            if let ServerMessage::Frame(display) = message {
+                terminal.draw(|frame| paint::paint(frame, &display))?;
+            }
         }
-        if channels.render.is_quit() {
+        if client.is_stopped() {
             break;
         }
 
@@ -75,29 +67,27 @@ pub fn run_ui(
                 continue;
             };
             if let InputEvent::Key(key) = &input {
-                if key.key == "C-g" && !waiting.load(Ordering::SeqCst) {
-                    // The owner is busy in Scheme; ask the VM safepoint to
-                    // abort the command. The key event stays queued.
-                    interrupt();
+                if key.key == "C-g" {
+                    client.interrupt();
                 }
                 if key.key == "F10" || key.key == "C-q" {
-                    // Emergency quit, independent of the Scheme keymap.
-                    quit.store(true, Ordering::SeqCst);
-                    interrupt();
+                    client.quit();
                     quit_requested = Some(Instant::now());
                 }
             }
-            if channels.input.send(input).is_err() {
+            client.send(ClientMessage::Input(input.clone()));
+            if matches!(input, InputEvent::Quit) {
                 break 'outer;
             }
         }
 
-        if channels.render.is_quit()
-            || quit.load(Ordering::SeqCst) && quit_timed_out(quit_requested)
-        {
+        if client.is_stopped() || quit_timed_out(quit_requested) {
             break;
         }
-        channels.render.wait_timeout(Duration::from_millis(16));
+        if let Some(ServerMessage::Frame(display)) = client.recv_timeout(Duration::from_millis(16))
+        {
+            terminal.draw(|frame| paint::paint(frame, &display))?;
+        }
     }
 
     Ok(())

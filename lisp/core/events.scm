@@ -45,5 +45,13 @@
       (lambda (error) (%session-eval-failed! (value->string error)))
       (eval (read (open-input-string source))))))
 
+;; CLI / AI eval requests. The request id stays in the runtime; the result is
+;; sent back through the transport.
+(on-async 'zako-client/eval
+  (lambda (source)
+    (with-handler
+      (lambda (error) (%client-eval-failed! (value->string error)))
+      (%client-eval-result! (value->string (eval (read (open-input-string source))))))))
+
 (provide
   on-async off-async next-event dispatch-async!)

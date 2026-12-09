@@ -12,6 +12,7 @@ zako-lsp = { workspace = true }
 serde_json = { workspace = true }
 zako-render = { workspace = true }
 zako-platform = { workspace = true }
+zako-protocol = { workspace = true }
 steel-core = { workspace = true }
 parking_lot = { workspace = true }
 crossbeam-channel = { workspace = true }

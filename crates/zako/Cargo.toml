@@ -13,6 +13,7 @@ path = "src/main.rs"
 zako-core = { workspace = true }
 zako-lisp = { workspace = true }
 zako-platform = { workspace = true }
+zako-protocol = { workspace = true }
 zako-render = { workspace = true }
 zako-tui = { workspace = true }
 crossbeam-channel = { workspace = true }
