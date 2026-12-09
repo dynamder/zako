@@ -95,15 +95,15 @@ fn paint_line(
     buffer.set_stringn(x, y, text, width as usize, style);
 
     for run in runs {
-        let Some(part) = text.get(run.bytes.clone()) else {
+        let Some(part) = text.get(run.bytes.start.get()..run.bytes.end.get()) else {
             continue;
         };
-        if part.is_empty() || run.cells.is_empty() || run.cells.start >= width as usize {
+        if part.is_empty() || run.cells.is_empty() || run.cells.start.get() >= width as usize {
             continue;
         }
-        let available = width as usize - run.cells.start;
+        let available = width as usize - run.cells.start.get();
         buffer.set_stringn(
-            x + run.cells.start as u16,
+            x + run.cells.start.get() as u16,
             y,
             part,
             available.min(run.cells.len()),

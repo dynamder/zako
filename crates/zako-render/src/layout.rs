@@ -7,7 +7,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 use zako_core::highlight::HighlightRun;
 use zako_core::overlay::Overlay;
-use zako_core::pos::CharPos;
+use zako_core::pos::{BytePos, ByteRange, CellPos, CellRange, CharPos};
 use zako_core::{Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
@@ -268,16 +268,16 @@ fn face_runs(cells: &[Cell], faces: &[Option<FaceId>]) -> Vec<FaceRun> {
         };
         let continues = current
             .as_ref()
-            .is_some_and(|run| run.face == face && run.cells.end == cell.cells.start);
+            .is_some_and(|run| run.face == face && run.cells.end == CellPos::new(cell.cells.start));
         if continues {
             let run = current.as_mut().expect("checked above");
-            run.bytes.end = cell.bytes.end;
-            run.cells.end = cell.cells.end;
+            run.bytes.end = BytePos::new(cell.bytes.end);
+            run.cells.end = CellPos::new(cell.cells.end);
         } else {
             runs.extend(current.take());
             current = Some(FaceRun {
-                bytes: cell.bytes.clone(),
-                cells: cell.cells.clone(),
+                bytes: ByteRange::new(BytePos::new(cell.bytes.start), BytePos::new(cell.bytes.end)),
+                cells: CellRange::new(CellPos::new(cell.cells.start), CellPos::new(cell.cells.end)),
                 face,
             });
         }
@@ -319,8 +319,11 @@ fn chrome_lines(
             Vec::new()
         } else {
             vec![FaceRun {
-                bytes: 0..prompt_text.len(),
-                cells: 0..UnicodeWidthStr::width(prompt_text.as_str()),
+                bytes: ByteRange::new(BytePos::ZERO, BytePos::new(prompt_text.len())),
+                cells: CellRange::new(
+                    CellPos::ZERO,
+                    CellPos::new(UnicodeWidthStr::width(prompt_text.as_str())),
+                ),
                 face: FaceId::MINIBUFFER_PROMPT,
             }]
         };
@@ -438,8 +441,8 @@ mod tests {
         assert_eq!(
             line.faces,
             vec![FaceRun {
-                bytes: 8..10,
-                cells: 8..10,
+                bytes: ByteRange::new(BytePos::new(8), BytePos::new(10)),
+                cells: CellRange::new(CellPos::new(8), CellPos::new(10)),
                 face: accent,
             }]
         );
@@ -462,8 +465,8 @@ mod tests {
         assert_eq!(
             line.faces,
             vec![FaceRun {
-                bytes: 3..6,
-                cells: 2..4,
+                bytes: ByteRange::new(BytePos::new(3), BytePos::new(6)),
+                cells: CellRange::new(CellPos::new(2), CellPos::new(4)),
                 face: accent,
             }]
         );

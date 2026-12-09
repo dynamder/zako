@@ -153,7 +153,7 @@ pub fn snapshot(frame: &FrameDisplay, editor: &Editor) -> String {
                 out.push_str(&format!(
                     "face {} {} {} {}\n",
                     index + 1,
-                    start + run.cells.start + 1,
+                    start + run.cells.start.get() + 1,
                     run.cells.len(),
                     face_name(frame, run.face)
                 ));

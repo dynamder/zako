@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use zako_core::Rect as CoreRect;
 
 use zako_core::face::{FaceId, FaceTable};
+use zako_core::pos::{ByteRange, CellPos, CellRange};
 
 pub type Rect = CoreRect;
 
@@ -122,7 +123,7 @@ impl FrameDisplay {
                 }
                 let cell = col - left;
                 for run in &line.faces {
-                    if run.cells.contains(&cell) {
+                    if run.cells.contains(CellPos::new(cell)) {
                         return self.faces.name(run.face);
                     }
                 }
@@ -135,7 +136,7 @@ impl FrameDisplay {
             {
                 let cell = col - left;
                 for run in &modeline.runs {
-                    if run.cells.contains(&cell) {
+                    if run.cells.contains(CellPos::new(cell)) {
                         return self.faces.name(run.face);
                     }
                 }
@@ -145,7 +146,7 @@ impl FrameDisplay {
         if self.size.1 as usize > 0 && row == self.size.1 as usize - 1 {
             if let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref()) {
                 for run in &line.runs {
-                    if run.cells.contains(&col) {
+                    if run.cells.contains(CellPos::new(col)) {
                         return self.faces.name(run.face);
                     }
                 }
@@ -191,9 +192,9 @@ pub struct LineDisplay {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaceRun {
     /// Byte range in the rendered text.
-    pub bytes: std::ops::Range<usize>,
+    pub bytes: ByteRange,
     /// Display-cell range in the rendered text, starting at 0.
-    pub cells: std::ops::Range<usize>,
+    pub cells: CellRange,
     pub face: FaceId,
 }
 
