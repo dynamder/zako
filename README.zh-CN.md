@@ -93,7 +93,7 @@ cargo xtask ci
   UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
 - **搜索**——字面量与 regexp 增量搜索（`C-s` / `C-r`、`C-M-s` / `C-M-r`），支持
   smart-case、回绕、失败/非法模式提示，并高亮可见范围内全部匹配（当前匹配更亮，
-  其余暗一档）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
+  其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
 - **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
   键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
 - **窗口**——分屏、minibuffer、mode line、major/minor mode、hook、buffer-local 变量，

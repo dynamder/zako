@@ -271,7 +271,7 @@ overlay id 列表放在一个 box 里，供 `isearch-run` 的异常清理读取�
 
 - face：
   - `isearch`：当前匹配，`light-yellow` 背景 + 黑色前景。
-  - `isearch-lazy`：可见范围内的其他匹配，`yellow` 背景（比 active 暗一档）。
+  - `isearch-lazy`：可见范围内的其他匹配，`gray` 背景（灰与亮黄在常见终端主题下也能区分）。
   - `isearch-fail`：失败时保留的最后匹配，`light-red` 背景。
 - 查询非空且合法时，每次按键：
   1. 取 `%window-visible-range`；
@@ -332,7 +332,7 @@ query-replace 的捕获组测试）：
 - `tui_isearch_finds_and_accepts`：`C-s` + 输入 + Enter；光标落在匹配 start；
   重复 `C-s` 前进。
 - `tui_isearch_highlights_visible_matches`：输入后 active 背景亮黄、其他可见匹配
-  普通黄；Enter 后都恢复默认；失败时 lazy 清除，最后成功匹配保留红底。
+  灰色；Enter 后都恢复默认；失败时 lazy 清除，最后成功匹配保留红底。
 - `tui_isearch_lazy_highlights_follow_scrolling`：重复 `C-s` 滚到远处匹配后，
   新视口里的 active/lazy 底色正确，旧视口不残留。
 - `tui_isearch_cancels_with_c_g`：搜索中光标跟随匹配，`C-g` 回到起点。
@@ -353,7 +353,7 @@ target\debug\zako.exe lisp\tests\fixtures\cjk.txt
 # C-M-s 输入 [0-9]+ 或 ( ，观察命中 / Invalid regexp 恢复
 
 target\debug\zako.exe lisp\tests\fixtures\lines-100.txt
-# C-s 输入 line：可见行全部高亮，当前项亮黄、其余黄；重复 C-s 滚动时高亮跟着视口换；
+# C-s 输入 line：可见行全部高亮，当前项亮黄、其余灰；重复 C-s 滚动时高亮跟着视口换；
 # Enter/C-g 清空；再输入失败查询，观察 lazy 清空、最后匹配保留红底
 ```
 

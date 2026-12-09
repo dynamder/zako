@@ -222,7 +222,7 @@ fn tui_isearch_highlights_visible_matches() {
     tui.send(b"\x13beta");
     tui.wait_for("I-search: beta");
     tui.wait_for_cell_bg(0, 6, vt100::Color::Idx(11));
-    tui.wait_for_cell_bg(0, 17, vt100::Color::Idx(3));
+    tui.wait_for_cell_bg(0, 17, vt100::Color::Idx(7));
 
     tui.send(b"\r");
     tui.wait_for_absent("I-search:");
@@ -273,7 +273,7 @@ fn tui_isearch_lazy_highlights_follow_scrolling() {
 
     tui.send(b"\x13");
     tui.wait_for_cell_bg(21, 0, vt100::Color::Idx(11));
-    tui.wait_for_cell_bg(20, 0, vt100::Color::Idx(3));
+    tui.wait_for_cell_bg(20, 0, vt100::Color::Idx(7));
 
     tui.send(b"\r");
     tui.wait_for_absent("I-search:");

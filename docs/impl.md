@@ -260,7 +260,7 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
 - smart-case 用 `(not (string=? query (string-downcase query)))` 判定；大小写折叠
   由 `regex = 1.13.2` 负责。字面量与 regexp 各自保存上次查询。
   `C-s`/`C-r`、`C-M-s`/`C-M-r` 绑定在 `init.scm`，face 在 `faces.scm`
-  （`isearch` 亮黄、`isearch-lazy` 普通黄、`isearch-fail` 红底）。
+  （`isearch` 亮黄、`isearch-lazy` 灰底、`isearch-fail` 红底）。
 - 零宽匹配：向前重复从匹配位置的下一个字符继续；backward 原语忽略正好落在
   `START` 上的零宽匹配；零宽匹配不绘制 overlay。
 - 业务函数 `search-forward` / `search-backward` / `search-forward-regexp` /

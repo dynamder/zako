@@ -50,7 +50,7 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 | isearch 匹配推进 | 可命中重叠匹配 | 非重叠；重复 `C-s`/`C-r` 从上次匹配边界继续 | 状态机简单、可预测；需要重叠时只改 `isearch-run-query` 的推进参数 |
 | isearch 其他键 | 执行对应命令 | 忽略并提示 `Key ignored` | v1 没有 `unread-command-events`，避免吞键或半执行 |
 | isearch Esc | Meta 前缀 | 取消搜索 | 终端没有统一的 Meta 报键；Esc 作取消更直观 |
-| isearch 高亮 | lazy highlight 所有可见匹配 | 可见行内全部匹配：active 亮黄、其余黄一档 | 视口由 `%window-visible-range` 读取；Rust 不存搜索状态，颜色仍由 Scheme 决定 |
+| isearch 高亮 | lazy highlight 所有可见匹配 | 可见行内全部匹配：active 亮黄、其余灰底 | 视口由 `%window-visible-range` 读取；Rust 不存搜索状态，颜色仍由 Scheme 决定 |
 | regexp 语法 | Emacs regexp | Rust `regex`；不支持反向引用/lookaround | 复用已有 `regex` 依赖，行为可测试、错误可展示 |
 | regexp 零宽匹配 | 可停在零宽位置 | 可命中但不绘制高亮；向前重复前进一个字符，向后忽略起点零宽 | 避免重复搜索原地打转，同时保留 `^`/`$`/`\b` 的可用性 |
 | query-replace 范围 | region、反向、delimited | 只做 point 到 buffer 末尾的向前替换 | 先固定最小可用闭环 |

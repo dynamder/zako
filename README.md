@@ -99,7 +99,7 @@ Add `--offline` to any xtask command when building without network access.
   undo, markers/overlays, UTF-8/UTF-16/GBK detection with CRLF/BOM preserved.
 - **Search** — incremental literal and regexp isearch (`C-s` / `C-r`,
   `C-M-s` / `C-M-r`) with smart-case, wrapping, failure/invalid-pattern feedback, and
-  visible matches highlighted (the active match brighter, the rest dimmer);
+  visible matches highlighted (the active match brighter, the rest in gray);
   Scheme owns the interaction and colors, Rust only finds matches and reports the
   current viewport.
 - **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
