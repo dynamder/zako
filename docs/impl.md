@@ -58,7 +58,7 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
 | `zako-protocol` | `ClientMessage` / `ServerMessage` / `Query`、`Client` trait、`LocalClient` |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs`；纯客户端 |
-| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`lang.rs`、`lsp.rs` |
+| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`lsp.rs` |
 | `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
 | `zako-platform` | `STEEL_HOME`/配置目录、剪贴板 |
 | `zako` | CLI：TUI、`--batch`、`--keys`、`--dump-frame[=ansi]/buffer`、`--bless`、`--snapshots`、`--init`、`--core` |
@@ -162,6 +162,18 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
 - 异步 task 原语（`%task-spawn` / await）推迟到下一阶段：`next-event` 现在会吞掉
   async 事件，正确的 await 需要 `unread-event` 队列和 wake 事件，单独设计。
 
+### 6.4 P2.5 异步任务（2026-12-09）
+
+- 新增 `task.rs`：task 表 + per-task `Condvar`，worker 线程只存 RHS 结果，不碰 Scheme 值。
+- Rust 原语：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、
+  `%task-take-result`、`%task-cancel`、`%task-list`。
+- `%task-await` 参考 Emacs `accept-process-output`：只等目标任务，不读取键盘，
+  输入留在队列里；每 10ms 检查 interrupt，C-g 可中止等待并把任务标记为 cancelled。
+- 任务完成额外投递 `zako-task/done` async 事件；`tasks.scm` 处理未 await 的任务。
+- `lsp-goto-definition` / `lsp-hover` 改成“spawn + await”：语义与之前同步一致，
+  但 server 慢时 C-g 能生效，任务也出现在 `%task-list` 里。
+- 新增 task 单元测试（完成、取消、中断）和 core-test 的 sleep/await 断言。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。
@@ -207,8 +219,9 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
     硬性技术边界；debug 构建大约再慢 3–4 倍。后续两条路：`Parser::set_included_ranges`
     只解析可视区（需要一套降级模式，此时结构导航/缩进不可用），或把解析挪到后台线程。
     等 L2 落地、有大文件真实用例后再评估，见 [`language.md`](language.md) 6.4。
-12. **LSP 请求等待会阻塞 owner**：`M-.` / hover 在 native 里同步等响应（3 s 超时），
-    期间 C-g 不生效。server 正常时毫秒级；设计里的「事件泵」尚未实现。
+12. **LSP 请求等待会阻塞 owner，但可被 C-g 中止**：`M-.` / hover 现在跑在 task 线程上，
+    owner 用 `%task-await` 等待（3 s 超时）；等待期间仍不处理键盘输入，但 C-g 会打断。
+    真正的非阻塞 UI 需要“spawn 后立即返回 + 完成事件更新界面”，留到需要时再做。
 13. **LSP 启动会先等 server 索引工作区**（steel-language-server 在 initialize 之前
     遍历 cwd 下所有 `.scm`），大仓库启动慢；超时 15 s。默认不自动启动，`M-x lsp-start`。
 14. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能

@@ -116,7 +116,16 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
   在下一个让出点回答。长命令期间返回 `busy/stale`，不阻塞写者。
 - 查询永不触发 IO，也不推进版本。
 
-### 3.3 尺寸
+### 3.3 任务
+
+耗时工作（LSP 请求、未来的 IO）跑在 Rust 线程上，Scheme 只拿 id：
+
+- `%task-await` 是 Emacs `accept-process-output` 语义：只等目标任务，不读键盘，
+  输入留在队列里；C-g 可中止。
+- 完成也会投递 `zako-task/done`，未 await 的任务由 Scheme 的 async handler 处理。
+- 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
+
+### 3.4 尺寸
 
 canonical frame size 是会话属性，由写租约持有者设置，供 finalize 的
 `ensure_point_visible` 使用。任何 client 都可以请求 `view(size)` 用自己的终端
@@ -189,7 +198,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 完成 |
 | P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
-| P2.5 | 异步 task 原语 + `unread-event`/wake 驱动的 await；LSP hover/definition 异步化 | 未开始 |
+| P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 走同一客户端 | 未开始 |
 | P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |
 | P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
@@ -207,6 +216,6 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 
 - 多 frame（每 client 一个 frame）与 per-window point。
 - `recursive-edit`、isearch 等需要真正状态机的交互。
-- 异步 task 与 await：需要事件回放（`unread-event`）和 wake 事件，避免 `next-event` 吞掉完成通知。
+- `unread-command-events` 式的输入回放：isearch / 复杂 modal 交互需要；task await 不需要，因为它不消费输入。
 - 确定性重放（消息日志 + 副作用录制）。
 - daemon 崩溃后的会话恢复 / autosave。
