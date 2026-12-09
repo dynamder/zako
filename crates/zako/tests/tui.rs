@@ -90,6 +90,12 @@ impl TestEnv {
     }
 }
 
+/// One session daemon per test.
+///
+/// `eval` takes `&mut self`, so a test can have only one CLI eval in flight.
+/// The owner thread serializes evals from different clients, but their arrival
+/// order is not a test contract: sharing a daemon between tests makes the TUI
+/// frame nondeterministic.
 struct Daemon {
     env: TestEnv,
     child: Child,
@@ -130,7 +136,8 @@ impl Daemon {
         }
     }
 
-    fn eval(&self, source: &str) -> String {
+    /// Runs one CLI eval and waits for the CLI process to receive the reply.
+    fn eval(&mut self, source: &str) -> String {
         let output = self
             .env
             .command_with_args(["--eval", source, "--connect"])
@@ -412,7 +419,7 @@ fn tui_shows_the_session_startup() {
 
 #[test]
 fn cli_eval_updates_the_tui_frame() {
-    let daemon = Daemon::start();
+    let mut daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 

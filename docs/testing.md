@@ -163,6 +163,10 @@ daemon 和 TUI 的 `APPDATA` / `XDG_CONFIG_HOME` / `LOCALAPPDATA` /
 `XDG_DATA_HOME` / `STEEL_HOME` 都指向 `target/tui-env-<port>`，避免用户 init
 和共享 Steel 缓存影响快照。等待一律是带超时的轮询，不用固定 sleep。
 
+一个测试独占一个 daemon；`Daemon::eval` 取 `&mut self`，所以同一测试不会并发
+发起 eval。owner 线程会把多个 client 的 eval 串行执行，但到达顺序不是测试契约：
+不要让两个测试共享 daemon，也不要在同一个 daemon 上并发 eval 后再断言 TUI 帧。
+
 ## 5. 手工验收
 
 ```powershell
