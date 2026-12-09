@@ -1,4 +1,5 @@
-//! Blocking local transport: Unix domain socket or Windows named pipe.
+//! Blocking local transport: Unix domain socket, Windows named pipe, or an
+//! explicit loopback TCP endpoint for tests and restricted sandboxes.
 //!
 //! Frames are a little-endian `u32` length followed by JSON. The transport is
 //! intentionally tiny; reconnect, authentication and multi-session routing live
@@ -34,88 +35,166 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T>
 }
 
 #[cfg(unix)]
-mod platform {
-    use std::fs;
-    use std::io;
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::{Path, PathBuf};
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::path::PathBuf;
 
-    pub struct Listener {
-        inner: UnixListener,
+pub enum Listener {
+    Tcp(std::net::TcpListener),
+    #[cfg(unix)]
+    Unix {
+        listener: UnixListener,
         path: PathBuf,
-    }
+    },
+    #[cfg(windows)]
+    Pipe {
+        name: Vec<u16>,
+    },
+}
 
-    pub struct Connection {
-        inner: UnixStream,
-    }
+pub enum Connection {
+    Tcp(std::net::TcpStream),
+    #[cfg(unix)]
+    Unix(UnixStream),
+    #[cfg(windows)]
+    Pipe(PipeHandle),
+}
 
-    impl Listener {
-        pub fn bind(path: &str) -> io::Result<Self> {
-            let path = PathBuf::from(path);
+impl Listener {
+    pub fn bind(endpoint: &str) -> io::Result<Self> {
+        if let Some(address) = endpoint.strip_prefix("tcp://") {
+            return Ok(Self::Tcp(std::net::TcpListener::bind(address)?));
+        }
+        #[cfg(unix)]
+        {
+            let path = PathBuf::from(endpoint);
             if path.exists() {
-                let _ = fs::remove_file(&path);
+                let _ = std::fs::remove_file(&path);
             }
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
+                std::fs::create_dir_all(parent)?;
             }
-            let inner = UnixListener::bind(&path)?;
-            Ok(Self { inner, path })
+            return Ok(Self::Unix {
+                listener: UnixListener::bind(&path)?,
+                path,
+            });
         }
-
-        pub fn accept(&self) -> io::Result<Connection> {
-            let (inner, _) = self.inner.accept()?;
-            Ok(Connection { inner })
-        }
-    }
-
-    impl Drop for Listener {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-
-    pub fn connect(path: &str) -> io::Result<Connection> {
-        Ok(Connection {
-            inner: UnixStream::connect(Path::new(path))?,
-        })
-    }
-
-    impl Connection {
-        pub fn try_clone(&self) -> io::Result<Self> {
-            Ok(Self {
-                inner: self.inner.try_clone()?,
+        #[cfg(windows)]
+        {
+            Ok(Self::Pipe {
+                name: pipe_name(endpoint),
             })
         }
     }
 
-    impl std::io::Read for Connection {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.inner.read(buf)
+    pub fn accept(&self) -> io::Result<Connection> {
+        match self {
+            Self::Tcp(listener) => {
+                let (stream, _) = listener.accept()?;
+                Ok(Connection::Tcp(stream))
+            }
+            #[cfg(unix)]
+            Self::Unix { listener, .. } => {
+                let (stream, _) = listener.accept()?;
+                Ok(Connection::Unix(stream))
+            }
+            #[cfg(windows)]
+            Self::Pipe { name } => Ok(Connection::Pipe(PipeHandle::accept(name)?)),
+        }
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Self::Unix { path, .. } = self {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+pub fn connect(endpoint: &str) -> io::Result<Connection> {
+    if let Some(address) = endpoint.strip_prefix("tcp://") {
+        return Ok(Connection::Tcp(std::net::TcpStream::connect(address)?));
+    }
+    #[cfg(unix)]
+    {
+        return Ok(Connection::Unix(UnixStream::connect(endpoint)?));
+    }
+    #[cfg(windows)]
+    {
+        Ok(Connection::Pipe(PipeHandle::connect(endpoint)?))
+    }
+}
+
+impl Connection {
+    pub fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Tcp(stream) => Ok(Self::Tcp(stream.try_clone()?)),
+            #[cfg(unix)]
+            Self::Unix(stream) => Ok(Self::Unix(stream.try_clone()?)),
+            #[cfg(windows)]
+            Self::Pipe(pipe) => Ok(Self::Pipe(pipe.try_clone()?)),
+        }
+    }
+}
+
+impl Read for Connection {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.read(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.read(buf),
+            #[cfg(windows)]
+            Self::Pipe(pipe) => pipe.read_bytes(buf),
+        }
+    }
+}
+
+impl Write for Connection {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(stream) => stream.write(buf),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.write(buf),
+            #[cfg(windows)]
+            Self::Pipe(pipe) => pipe.write_bytes(buf),
         }
     }
 
-    impl std::io::Write for Connection {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.inner.write(buf)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.inner.flush()
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.flush(),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.flush(),
+            #[cfg(windows)]
+            Self::Pipe(pipe) => pipe.flush_handle(),
         }
     }
 }
 
 #[cfg(windows)]
-mod platform {
+fn pipe_name(name: &str) -> Vec<u16> {
     use std::ffi::OsStr;
-    use std::io;
     use std::os::windows::ffi::OsStrExt;
+    OsStr::new(name).encode_wide().chain(Some(0)).collect()
+}
+
+#[cfg(windows)]
+pub struct PipeHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for PipeHandle {}
+
+#[cfg(windows)]
+mod windows_pipe {
+    use std::io;
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED,
         ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        GetLastError, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
@@ -126,33 +205,17 @@ mod platform {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    fn wide(value: &str) -> Vec<u16> {
-        OsStr::new(value).encode_wide().chain(Some(0)).collect()
-    }
+    use super::PipeHandle;
 
     fn last_error() -> io::Error {
         io::Error::from_raw_os_error(unsafe { GetLastError() } as i32)
     }
 
-    pub struct Listener {
-        name: Vec<u16>,
-    }
-
-    pub struct Connection {
-        handle: HANDLE,
-    }
-
-    unsafe impl Send for Connection {}
-
-    impl Listener {
-        pub fn bind(name: &str) -> io::Result<Self> {
-            Ok(Self { name: wide(name) })
-        }
-
-        pub fn accept(&self) -> io::Result<Connection> {
+    impl PipeHandle {
+        pub(super) fn accept(name: &[u16]) -> io::Result<Self> {
             let handle = unsafe {
                 CreateNamedPipeW(
-                    self.name.as_ptr(),
+                    name.as_ptr(),
                     PIPE_ACCESS_DUPLEX,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                     PIPE_UNLIMITED_INSTANCES,
@@ -172,53 +235,53 @@ mod platform {
                     return Err(io::Error::from_raw_os_error(error as i32));
                 }
             }
-            Ok(Connection { handle })
+            Ok(Self(handle))
         }
-    }
 
-    pub fn connect(name: &str) -> io::Result<Connection> {
-        let name = wide(name);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let handle = unsafe {
-                CreateFileW(
-                    name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
-                    0,
-                    ptr::null(),
-                    OPEN_EXISTING,
-                    0,
-                    ptr::null_mut(),
-                )
-            };
-            if handle != INVALID_HANDLE_VALUE {
-                return Ok(Connection { handle });
-            }
-            let error = unsafe { GetLastError() };
-            if error == ERROR_FILE_NOT_FOUND || error == ERROR_ACCESS_DENIED {
-                if std::time::Instant::now() >= deadline {
+        pub(super) fn connect(name: &str) -> io::Result<Self> {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            let name: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let handle = unsafe {
+                    CreateFileW(
+                        name.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        ptr::null(),
+                        OPEN_EXISTING,
+                        0,
+                        ptr::null_mut(),
+                    )
+                };
+                if handle != INVALID_HANDLE_VALUE {
+                    return Ok(Self(handle));
+                }
+                let error = unsafe { GetLastError() };
+                if error == ERROR_FILE_NOT_FOUND || error == ERROR_ACCESS_DENIED {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(io::Error::from_raw_os_error(error as i32));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+                if error != ERROR_PIPE_BUSY {
                     return Err(io::Error::from_raw_os_error(error as i32));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                continue;
-            }
-            if error != ERROR_PIPE_BUSY {
-                return Err(io::Error::from_raw_os_error(error as i32));
-            }
-            if unsafe { WaitNamedPipeW(name.as_ptr(), 5_000) } == 0 {
-                return Err(last_error());
+                if unsafe { WaitNamedPipeW(name.as_ptr(), 5_000) } == 0 {
+                    return Err(last_error());
+                }
             }
         }
-    }
 
-    impl Connection {
-        pub fn try_clone(&self) -> io::Result<Self> {
+        pub(super) fn try_clone(&self) -> io::Result<Self> {
             let process = unsafe { GetCurrentProcess() };
             let mut duplicate = INVALID_HANDLE_VALUE;
             let ok = unsafe {
                 DuplicateHandle(
                     process,
-                    self.handle,
+                    self.0,
                     process,
                     &mut duplicate,
                     0,
@@ -229,22 +292,14 @@ mod platform {
             if ok == 0 {
                 return Err(last_error());
             }
-            Ok(Self { handle: duplicate })
+            Ok(Self(duplicate))
         }
-    }
 
-    impl Drop for Connection {
-        fn drop(&mut self) {
-            unsafe { CloseHandle(self.handle) };
-        }
-    }
-
-    impl std::io::Read for Connection {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        pub(super) fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut read = 0u32;
             let ok = unsafe {
                 ReadFile(
-                    self.handle,
+                    self.0,
                     buf.as_mut_ptr(),
                     buf.len() as u32,
                     &mut read,
@@ -256,14 +311,12 @@ mod platform {
             }
             Ok(read as usize)
         }
-    }
 
-    impl std::io::Write for Connection {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        pub(super) fn write_bytes(&mut self, buf: &[u8]) -> io::Result<usize> {
             let mut written = 0u32;
             let ok = unsafe {
                 WriteFile(
-                    self.handle,
+                    self.0,
                     buf.as_ptr(),
                     buf.len() as u32,
                     &mut written,
@@ -276,16 +329,20 @@ mod platform {
             Ok(written as usize)
         }
 
-        fn flush(&mut self) -> io::Result<()> {
-            if unsafe { FlushFileBuffers(self.handle) } == 0 {
+        pub(super) fn flush_handle(&mut self) -> io::Result<()> {
+            if unsafe { FlushFileBuffers(self.0) } == 0 {
                 return Err(last_error());
             }
             Ok(())
         }
     }
-}
 
-pub use platform::{Connection, Listener, connect};
+    impl Drop for PipeHandle {
+        fn drop(&mut self) {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -335,6 +392,26 @@ mod tests {
             write_frame(&mut connection, &value).expect("write");
         });
 
+        let mut client = connect(&endpoint).expect("connect");
+        write_frame(&mut client, &"ping".to_string()).expect("write");
+        let value: String = read_frame(&mut client).expect("read");
+        assert_eq!(value, "ping");
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn tcp_transport_round_trip() {
+        let listener = Listener::bind("tcp://127.0.0.1:0").expect("bind");
+        let address = match &listener {
+            Listener::Tcp(listener) => listener.local_addr().expect("addr"),
+            _ => unreachable!(),
+        };
+        let endpoint = format!("tcp://{address}");
+        let server = std::thread::spawn(move || {
+            let mut connection = listener.accept().expect("accept");
+            let value: String = read_frame(&mut connection).expect("read");
+            write_frame(&mut connection, &value).expect("write");
+        });
         let mut client = connect(&endpoint).expect("connect");
         write_frame(&mut client, &"ping".to_string()).expect("write");
         let value: String = read_frame(&mut client).expect("read");

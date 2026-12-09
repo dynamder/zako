@@ -1,0 +1,23 @@
+;;; D1/B5: word movement and vertical movement keep the expected column.
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "abc def\nsecond line\nthird")
+(goto-char 0)
+
+(press "M-f")
+(check-point "first word" 1 4)
+(press "M-f")
+(check-point "second word" 1 8)
+(press "M-b")
+(check-point "back word" 1 5)
+(press "C-n")
+(check-point "next line" 2 5)
+(press "C-n")
+(check-point "third line" 3 5)
+(press "C-p")
+(check-point "previous line" 2 5)
+(press "M-<")
+(check-point "beginning of buffer" 1 1)
+(press "M->")
+(check-point "end of buffer" 3 6)

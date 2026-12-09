@@ -313,6 +313,23 @@ fn one_shot_result(
                 source: source.clone(),
             },
         ),
+        OneShotAction::Load(paths) => {
+            let mut source = String::new();
+            for path in paths {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                source.push_str(&text);
+                source.push('\n');
+            }
+            cli::exchange(
+                client,
+                1,
+                ClientMessage::Eval {
+                    id: 1,
+                    source: format!("(begin {source})"),
+                },
+            )
+        }
     }
 }
 
@@ -448,6 +465,7 @@ struct OneShotOptions {
 enum OneShotAction {
     Query(String),
     Eval(String),
+    Load(Vec<PathBuf>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -474,6 +492,7 @@ struct RawArgs {
     cli: bool,
     query: Option<String>,
     eval: Option<String>,
+    load: Vec<PathBuf>,
     size: Option<(u16, u16)>,
     json: bool,
     keys: Option<PathBuf>,
@@ -576,8 +595,11 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             mode: Mode::Daemon,
         }));
     }
-    if raw.query.is_some() || raw.eval.is_some() {
-        if raw.query.is_some() && raw.eval.is_some() {
+    if raw.query.is_some() || raw.eval.is_some() || !raw.load.is_empty() {
+        let actions = raw.query.is_some() as usize
+            + raw.eval.is_some() as usize
+            + (!raw.load.is_empty()) as usize;
+        if actions > 1 {
             return Err(CliError::QueryAndEval);
         }
         if raw.cli || raw.batch.is_some() || raw.keys.is_some() {
@@ -598,9 +620,10 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
         if output.frame != FrameDump::None || output.buffer {
             return Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"));
         }
-        let action = match (raw.query, raw.eval) {
-            (Some(query), None) => OneShotAction::Query(query),
-            (None, Some(eval)) => OneShotAction::Eval(eval),
+        let action = match (raw.query, raw.eval, raw.load.is_empty()) {
+            (Some(query), None, true) => OneShotAction::Query(query),
+            (None, Some(eval), true) => OneShotAction::Eval(eval),
+            (None, None, false) => OneShotAction::Load(raw.load),
             _ => return Err(CliError::QueryAndEval),
         };
         return Ok(Invocation::Run(Options {
@@ -718,6 +741,7 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
         cli: false,
         query: None,
         eval: None,
+        load: Vec::new(),
         size: None,
         json: false,
         keys: None,
@@ -740,6 +764,7 @@ fn collect_args(args: &[String]) -> Result<RawArgs, CliError> {
             "--cli" => raw.cli = true,
             "--query" => raw.query = Some(value(args, &mut index, "--query")?),
             "--eval" => raw.eval = Some(value(args, &mut index, "--eval")?),
+            "--load" => raw.load.push(path_value(args, &mut index, "--load")?),
             "--size" => raw.size = Some(size_value(&value(args, &mut index, "--size")?)?),
             "--json" => raw.json = true,
             "--keys" => raw.keys = Some(path_value(args, &mut index, "--keys")?),
@@ -816,6 +841,7 @@ fn print_help() {
     println!("       zako --cli --connect        REPL against the running daemon");
     println!("       zako --query PATH [opts]    one-shot state query");
     println!("       zako --eval SRC [opts]      one-shot eval in a fresh session");
+    println!("       zako --load FILE [opts]     one-shot eval of FILE in a fresh session");
     println!("       zako --batch FILE           load the core and a Scheme test file");
     println!("       zako --keys FILE [opts]     replay a session script headlessly");
     println!();
@@ -827,6 +853,7 @@ fn print_help() {
     println!("  --cli           REPL: :frame, :version, :eval, :quit; a bare line is eval");
     println!("  --query PATH    state, buffers, windows, tasks, frame, version, buffer/ID/text");
     println!("  --eval SRC      evaluate one expression, print its value");
+    println!("  --load FILE     evaluate Scheme file(s) as one (begin ...) form; repeatable");
     println!("  --size WxH      session frame size (default 80x24)");
     println!("  --json          compact JSON for --query");
     println!("  --dump-frame[=text|ansi]  headless: print the final frame (plain/colored)");

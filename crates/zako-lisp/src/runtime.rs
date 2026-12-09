@@ -613,7 +613,8 @@ impl Runtime {
     /// Change the eval context's buffer; outside an eval this focuses the
     /// editor's selected window.
     pub fn focus_buffer(&self, id: BufferId) -> zako_core::Result<()> {
-        if let Some(context) = *self.eval_context.lock() {
+        let active = *self.eval_context.lock();
+        if let Some(context) = active {
             if !self
                 .editor
                 .lock()
@@ -714,7 +715,11 @@ impl Runtime {
     /// Complete the eval whose id is parked in `pending_eval`.
     pub fn reply_eval(&self, result: QueryResult) {
         let id = self.pending_eval.lock().take();
-        let client = self.pending_eval_client.lock().take();
+        let client = self
+            .eval_context
+            .lock()
+            .map(|context| context.client)
+            .or_else(|| self.pending_eval_client.lock().take());
         if let Some(id) = id {
             self.reply(client, id, result);
         }

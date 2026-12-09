@@ -750,3 +750,131 @@ fn cli_eval_uses_a_private_context_buffer() {
         "CLI eval wrote into the visited file buffer"
     );
 }
+
+#[test]
+fn daemon_serves_private_context_to_remote_clients() {
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use zako_protocol::{
+        Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
+    };
+
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .expect("bind ephemeral")
+            .local_addr()
+            .expect("local addr")
+            .port()
+    }
+
+    fn connect(endpoint: &str) -> Arc<RemoteClient> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match RemoteClient::connect(
+                endpoint,
+                ClientRole::Cli,
+                root(),
+                "test".to_string(),
+                Arc::new(|| {}),
+            ) {
+                Ok(client) => return client,
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        panic!("connect {endpoint}: {error}");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    fn eval(client: &Arc<RemoteClient>, id: u64, source: &str) -> String {
+        client.send(ClientMessage::Eval {
+            id,
+            source: source.to_string(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for eval {id}");
+            }
+            match client.recv_timeout(Duration::from_millis(50)) {
+                Some(ServerMessage::Reply {
+                    id: reply_id,
+                    result: QueryResult::Text(text),
+                }) if reply_id == id => return text,
+                Some(ServerMessage::Reply {
+                    id: reply_id,
+                    result: QueryResult::Error(error),
+                }) if reply_id == id => panic!("eval error: {error}"),
+                Some(_) | None => {}
+            }
+        }
+    }
+
+    let port = free_port();
+    let endpoint = format!("tcp://127.0.0.1:{port}");
+    let mut child = Command::new(zako_binary())
+        .arg("--daemon")
+        .env("ZAKO_ENDPOINT", &endpoint)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn daemon");
+
+    let first = connect(&endpoint);
+    assert_eq!(
+        eval(&first, 1, "(buffer-name (current-buffer))"),
+        " *client-1*"
+    );
+    assert!(eval(&first, 2, "(insert \"AI\")").contains('2'));
+    assert_eq!(eval(&first, 5, "(buffer-text (current-buffer))"), "AI");
+
+    let second = connect(&endpoint);
+    let visible = eval(&second, 3, "(map buffer-name (buffer-list))");
+    assert!(visible.contains(" *client-2*"), "second context: {visible}");
+    assert!(!visible.contains(" *client-1*"), "private leak: {visible}");
+
+    first.send(ClientMessage::Detach);
+    assert_eq!(eval(&second, 4, "(buffer-text (current-buffer))"), "");
+
+    child.kill().expect("stop daemon");
+    let _ = child.wait();
+}
+
+#[test]
+fn collab_scheme_tests_pass() {
+    let dir = root().join("lisp/tests/collab");
+    let mut scripts: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("collab test dir")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            (path.extension().and_then(|ext| ext.to_str()) == Some("scm")
+                && path.file_name().and_then(|name| name.to_str()) != Some("harness.scm"))
+            .then_some(path)
+        })
+        .collect();
+    scripts.sort();
+    assert!(!scripts.is_empty(), "no collab tests");
+    for script in scripts {
+        let output = zako()
+            .args([
+                "--load",
+                "lisp/tests/collab/harness.scm",
+                "--load",
+                script.to_str().expect("utf8 script"),
+            ])
+            .output()
+            .expect("run collab script");
+        assert!(
+            output.status.success(),
+            "{} failed:\n{}{}",
+            script.display(),
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

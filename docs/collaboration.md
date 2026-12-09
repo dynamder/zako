@@ -24,17 +24,22 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - daemon 骨架：`--daemon`、listener、reader/writer、frame publisher；
 - 本地传输：Unix socket / Windows named pipe，u32 长度前缀 JSON；
 - `RemoteClient`、`--cli --connect`、`--eval --connect`、TUI `--connect`；
-- `--eval` 的 remote 版本已接；`--load` 仍未实现。
+- `--eval` / `--load` 的 remote 版本；
+- `--load` 可重复，按顺序拼成一个 `(begin ...)`；
+- `lisp/tests/collab/harness.scm`：Scheme 断言 + `handle-key` 输入；
+- 首批迁移：`editing-basic`、`undo`、`undo-redo`、`movement`；
+- `collab_scheme_tests_pass` 在 CI 中跑这些脚本。
 
 未完成：
 
-- `--load`；
-- zkeys 迁移与删除。
+- zkeys 全量迁移与删除；
+- frame/face/window/snapshot 的 Scheme 测试 API；
+- TUI 端到端 daemon 测试（需要 tty）。
 
 已知环境问题：Windows named-pipe transport 测试在当前 DSH 沙箱下被
 `CreateFileW` 拒绝（access denied），`local_transport_round_trip` 标为 ignored；
-需要在非沙箱环境复测。daemon 的 accept 循环在沙箱下也会持续报 access denied，
-同样属于环境限制。
+daemon 的 accept 循环在沙箱下也会持续报 access denied。daemon 的端到端测试因此
+使用 `tcp://` loopback 端点；需要在非沙箱环境复测 named pipe。
 
 ## 1. 目标与非目标
 
@@ -239,7 +244,8 @@ v1 支持：
 - Unix domain socket；
 - Windows named pipe。
 
-不做 TCP。认证依赖：
+另外提供显式的 `tcp://127.0.0.1:PORT` 端点，仅用于测试/受限沙箱验证；默认
+endpoint 仍是本地 socket / named pipe。认证依赖：
 
 - socket 目录 0700；
 - named pipe 默认 ACL；
