@@ -44,6 +44,41 @@ pub fn find_backward(
     Ok(matched.map(|matched| to_char_range(text, matched.start(), matched.end())))
 }
 
+/// Capture groups for the match that starts exactly at `start` and ends at
+/// `end`. Returns `None` when the pattern no longer matches that exact range.
+pub fn groups_at(
+    text: &str,
+    start: usize,
+    end: usize,
+    pattern: &str,
+    case_sensitive: bool,
+) -> Result<Option<Vec<String>>, regex::Error> {
+    let Some(regex) = compile(pattern, case_sensitive, SearchMode::Regexp)? else {
+        return Ok(None);
+    };
+    let start_byte = char_to_byte(text, start);
+    let end_byte = char_to_byte(text, end);
+    let Some(captures) = regex.captures_at(text, start_byte) else {
+        return Ok(None);
+    };
+    let Some(full) = captures.get(0) else {
+        return Ok(None);
+    };
+    if full.start() != start_byte || full.end() != end_byte {
+        return Ok(None);
+    }
+    Ok(Some(
+        (0..captures.len())
+            .map(|index| {
+                captures
+                    .get(index)
+                    .map(|matched| matched.as_str().to_string())
+                    .unwrap_or_default()
+            })
+            .collect(),
+    ))
+}
+
 fn compile(
     pattern: &str,
     case_sensitive: bool,
@@ -191,6 +226,33 @@ mod tests {
         let text = "ab\ncd";
         assert_eq!(regexp(text, 0, "(?m)^", true), range(0, 0));
         assert_eq!(regexp(text, 1, "(?m)^", true), range(3, 3));
+    }
+
+    #[test]
+    fn captures_groups_at_an_exact_match() {
+        let text = "a1 b2";
+        assert_eq!(
+            groups_at(text, 0, 2, "([a-z])([0-9])", true).unwrap(),
+            Some(vec!["a1".to_string(), "a".to_string(), "1".to_string()])
+        );
+        assert_eq!(
+            groups_at(text, 3, 5, "([a-z])([0-9])", true).unwrap(),
+            Some(vec!["b2".to_string(), "b".to_string(), "2".to_string()])
+        );
+        assert_eq!(groups_at(text, 1, 2, "([a-z])([0-9])", true).unwrap(), None);
+    }
+
+    #[test]
+    fn captures_leave_unmatched_optional_groups_empty() {
+        assert_eq!(
+            groups_at("a", 0, 1, "(a)(b)?", true).unwrap(),
+            Some(vec!["a".to_string(), "a".to_string(), String::new()])
+        );
+    }
+
+    #[test]
+    fn captures_report_invalid_regexp() {
+        assert!(groups_at("a", 0, 1, "(", true).is_err());
     }
 
     #[test]

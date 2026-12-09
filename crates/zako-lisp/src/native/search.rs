@@ -8,7 +8,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
 
 use super::register::prim;
-use super::{core_err, err, n, vector};
+use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
 use crate::search::{self, SearchMode};
 
@@ -85,6 +85,26 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 SearchMode::Regexp,
                 Direction::Backward,
             )
+        }
+    });
+    prim(engine, &rt, "%buffer-regexp-groups", |rt| {
+        move |buffer: usize,
+              start: usize,
+              end: usize,
+              query: String,
+              case_sensitive: bool|
+              -> Result<SteelVal, SteelErr> {
+            let text = rt
+                .editor
+                .lock()
+                .buffer(buffer_from_u64(buffer as u64))
+                .map_err(core_err)?
+                .text();
+            match search::groups_at(&text, start, end, &query, case_sensitive) {
+                Ok(Some(groups)) => Ok(vector(groups.into_iter().map(s).collect())),
+                Ok(None) => Ok(vector(Vec::new())),
+                Err(error) => Err(err(invalid_regexp_message(error))),
+            }
         }
     });
 }
