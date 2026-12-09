@@ -335,6 +335,126 @@ fn tui_isearch_regexp_binding_starts_regexp_mode() {
 }
 
 #[test]
+fn tui_query_replace_asks_and_undoes_one_replacement() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-query-replace.txt");
+    fs::write(&fixture, "foo FOO Foo\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-query-replace.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("foo FOO Foo");
+
+    tui.send(b"\x1b%");
+    tui.wait_for("Query replace:");
+    tui.send(b"foo\r");
+    tui.wait_for("Query replace foo with:");
+    tui.send(b"bar\r");
+    tui.wait_for("Query replacing foo with bar:");
+
+    tui.send(b"y");
+    tui.wait_for_cursor(0, 7);
+    tui.send(b"y");
+    tui.wait_for_cursor(0, 11);
+    tui.send(b"q");
+    tui.wait_for("Replaced 2 occurrences");
+
+    assert_eq!(
+        daemon
+            .eval("(buffer-text (find-buffer \"tui-query-replace.txt\"))")
+            .trim(),
+        "bar BAR Foo"
+    );
+
+    tui.send(b"\x18u");
+    tui.wait_for("Undo");
+    assert_eq!(
+        daemon
+            .eval("(buffer-text (find-buffer \"tui-query-replace.txt\"))")
+            .trim(),
+        "bar FOO Foo",
+        "each interactive replacement is its own undo group"
+    );
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_query_replace_skips_and_exits_on_dot() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-query-replace-skip.txt");
+    fs::write(&fixture, "foo foo\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-query-replace-skip.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("foo foo");
+
+    tui.send(b"\x1b%");
+    tui.wait_for("Query replace:");
+    tui.send(b"foo\r");
+    tui.wait_for("Query replace foo with:");
+    tui.send(b"bar\r");
+    tui.wait_for("Query replacing foo with bar:");
+
+    tui.send(b"n");
+    tui.wait_for_cursor(0, 7);
+    tui.send(b".");
+    tui.wait_for("Replaced 1 occurrence");
+
+    assert_eq!(
+        daemon
+            .eval("(buffer-text (find-buffer \"tui-query-replace-skip.txt\"))")
+            .trim(),
+        "foo bar"
+    );
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_query_replace_regexp_expands_groups() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-query-replace-regexp.txt");
+    fs::write(&fixture, "a1 b2\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-query-replace-regexp.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("a1 b2");
+
+    tui.send(b"\x1bxquery-replace-regexp\r");
+    tui.wait_for("Query replace regexp:");
+    tui.send(b"([a-z])([0-9])\r");
+    tui.wait_for("Query replace regexp ([a-z])([0-9]) with:");
+    tui.send(b"\\2\\1\r");
+    tui.wait_for("Query replacing regexp");
+    tui.send(b"!");
+    tui.wait_for("Replaced 2 occurrences");
+
+    assert_eq!(
+        daemon
+            .eval("(buffer-text (find-buffer \"tui-query-replace-regexp.txt\"))")
+            .trim(),
+        "1a 2b"
+    );
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
 fn tui_quit_restores_the_terminal() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

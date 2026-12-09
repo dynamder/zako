@@ -15,6 +15,7 @@
 (require "minibuffer.scm")
 (require "commands.scm")
 (require "isearch.scm")
+(require "query-replace.scm")
 (require "tasks.scm")
 (require "state.scm")
 (require "scm.scm")
@@ -83,6 +84,8 @@
   (define-key global-map (kbd "C-r") 'isearch-backward)
   (define-key global-map (kbd "C-M-s") 'isearch-forward-regexp)
   (define-key global-map (kbd "C-M-r") 'isearch-backward-regexp)
+  (define-key global-map (kbd "M-%") 'query-replace)
+  (define-key global-map (kbd "C-M-%") 'query-replace-regexp)
 
   ;; Misc
   (define-key global-map (kbd "M-x") 'execute-extended-command)
