@@ -59,8 +59,9 @@ Scheme core 已在同一日期落地；2026-12-09 的架构重构（P0–P4）�
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
 | `zako-protocol` | `ClientMessage` / `ServerMessage` / `Query`、`Client` trait、`LocalClient`、`RemoteClient`、本地传输 |
 | `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs`；纯客户端 |
-| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`lsp.rs`、`frame_text.rs` |
+| `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`task.rs`、`lang.rs`、`frame_text.rs`、`extension.rs`（扩展宿主） |
 | `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
+| `zako-lsp-host` | LSP 扩展：会话、文档同步、诊断、`%lsp-*` 原语；由 `zako-lisp` 的 `Extension` 装载 |
 | `zako-platform` | `paths.rs`：`STEEL_HOME`、配置目录、daemon endpoint |
 | `zako` | CLI：TUI、`--cli`、`--daemon`、`--connect`、`--batch`、`--query`、`--eval`/`--load`、`--dump-frame[=ansi]/buffer`、`--init`、`--core`；`daemon.rs` 是单会话 daemon |
 | `xtask` | `build` / `run` / `test` / `smoke` / `lsp-smoke` / `check` / `ci` / `fmt` / `doctor` |
@@ -91,8 +92,9 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 
 `lisp/core` 按 `init.scm` 的 `require` 顺序加载：`util → faces → vars → messages →
 events → hooks → keymap → buffer → window → undo → files → modes → minibuffer →
-commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本身由 Rust `load`
-进全局环境。
+commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Rust `load`
+进全局环境。`lsp.scm` 不在这个 require 图里：它由 `zako-lsp-host` 扩展在 core
+加载之后用 `Extension::load` 装载；扩展缺失时只是没有 LSP 命令，core 仍能启动。
 
 - 命令表存 `(symbol doc function)`，`command-lookup` 优先返回闭包，缺函数时才回退到
   `(eval symbol)`；`define-command` 宏展开成 `(define (name) ...)` +
@@ -123,7 +125,8 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
    这是原型范围（Emacs 是 per-window point）。
 6. **kill ring 只有一条**（`*kill-ring*` 字符串），不是 ring；M4 再做。
 7. **补全只做公共前缀**，没有 `*Completions*` buffer。
-8. **face 主题硬编码**，没有 `faces.scm` / `%set-face!`；等 font-lock 一起做。
+8. **face 主题仍写在 `faces.scm` 里**，没有 `%set-face!` 这类运行时主题接口；
+   等 font-lock 一起做。
 9. **STEEL_HOME 初始化**：`zako` 在 `main` 里、任何线程启动前调用一次
    `init_steel_home`；`prepare_steel_home` 只负责建目录，不再改进程环境。
    候选顺序是 `STEEL_HOME`、`ZAKO_STEEL_HOME`、`%LOCALAPPDATA%\zako\steel`、
@@ -165,8 +168,8 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
   Rust 只查 `DisplayOptions::diagnostic_faces`，不再出现 `"error"/"warning"/"info"`
   字符串分支。
 - LSP 的 drain / 文档同步从 `finalize` 移到事件泵：`%next-event` 在 commit 前
-  `poll_lsp`，`%redisplay` 也显式 poll；`view` / `commit` 不再有 I/O。
-  新增 `(%lsp-poll)` 供脚本显式泵。
+  `poll_extensions`，`%redisplay` 也显式 poll；`view` / `commit` 不再有 I/O。
+  LSP 本身现在是 `zako-lsp-host` 里的 `Extension`，宿主不再认识 `%lsp-*`。
 - 新增 `(%check-interrupt)`：前端 interrupt 时 Runtime 置位，原生长循环可自查；
   owner 捕获 `Interrupted by user` 后清除。
 - 异步 task 原语（`%task-spawn` / await）推迟到下一阶段：`next-event` 现在会吞掉
@@ -266,15 +269,17 @@ commands → lsp → tasks → state → scm → command-loop`；`init.scm` 本�
     硬性技术边界；debug 构建大约再慢 3–4 倍。后续两条路：`Parser::set_included_ranges`
     只解析可视区（需要一套降级模式，此时结构导航/缩进不可用），或把解析挪到后台线程。
     等 L2 落地、有大文件真实用例后再评估，见 [`language.md`](language.md) 6.4。
-12. **LSP 请求等待会阻塞 owner，但可被 C-g 中止**：`M-.` / hover 现在跑在 task 线程上，
+12. **LSP 请求等待会阻塞 owner，但可被 C-g 中止**：LSP 扩展里的 `M-.` / hover 跑在 task 线程上，
     owner 用 `%task-await` 等待（3 s 超时）；等待期间仍不处理键盘输入，但 C-g 会打断。
     真正的非阻塞 UI 需要“spawn 后立即返回 + 完成事件更新界面”，留到需要时再做。
 13. **LSP 启动会先等 server 索引工作区**（steel-language-server 在 initialize 之前
     遍历 cwd 下所有 `.scm`），大仓库启动慢；超时 15 s。默认不自动启动，`M-x lsp-start`。
 14. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能
-    不受影响；`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
-15. **同一时刻只有一个 client eval 在途**：`Runtime` 只存一个 `pending_eval` id。
-    单个 CLI 串行发送没有问题；多个 CLI 并发 eval 需要队列或每请求一个 id，尚未做。
+    不受影响；LSP 扩展缺失或 `lisp/core/lsp.scm` 加载失败只会在 echo area 报错，
+    核心编辑器仍可用。`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
+15. **多 client eval 串行排队**：`Runtime` 用 FIFO 队列保存 `pending_eval`，
+    每个请求在 `begin_client_eval` 时绑定自己的 client/context；没有并发执行，
+    但不会再覆盖前一个请求。
 16. **查询在 owner 忙碌时被推迟**：`Query` 只在 `%next-event` 的让出点被读取，
     长命令执行期间 CLI 查询会等待；`busy/stale` 标注尚未实现。
 17. **`--query` 的 stdout 是结果本身**：如果用户 init 里 `displayln`，会污染 JSON。

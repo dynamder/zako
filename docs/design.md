@@ -178,7 +178,6 @@ pub struct Buffer {
     pub rope: Rope,
     pub point: usize,
     pub mark: Option<usize>,
-    pub narrow: Option<Range<usize>>,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
     pub undo: UndoLog,
@@ -502,5 +501,7 @@ lisp/
 
 ## 10. 非目标（v1）
 
-GUI、soft wrap、variable-pitch、tree-sitter、LSP、包管理器、多 frame、indirect buffer、
+GUI、soft wrap、variable-pitch、包管理器、多 frame、indirect buffer、
 text properties、Elisp 兼容层、Windows 以外的深度终端矩阵。
+
+tree-sitter 与 LSP 原本列在这里；M6 之后已纳入 v0.1，见 `language.md`。
