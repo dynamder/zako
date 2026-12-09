@@ -1,0 +1,17 @@
+;;; P3: a mark over wide characters copies whole graphemes and yanks at point.
+
+(%resize-frame! 40 12)
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "你好ab 你好")
+(press "C-a")
+(press "C-@")
+(check-echo "mark set" "Mark set")
+(press "C-f")
+(press "C-f")
+(check-point "after two graphemes" 1 3)
+(press "M-w")
+(check-echo "saved region" "Saved region")
+(press "M->")
+(press "C-y")
+(check-buffer "yank wide region" "你好ab 你好你好")

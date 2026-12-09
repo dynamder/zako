@@ -27,6 +27,7 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - `--eval` / `--load` 的 remote 版本；
 - `--load` 可重复，按顺序拼成一个 `(begin ...)`；
 - `lisp/tests/collab/harness.scm`：Scheme 断言 + `handle-key` 输入；
+- `%queue-key!`：测试专用的 key queue，让 `M-x`/prompt 循环可以在一次 eval 内被驱动；
 - 首批迁移：`editing-basic`、`undo`、`undo-redo`、`movement`；
 - `collab_scheme_tests_pass` 在 CI 中跑这些脚本。
 

@@ -28,6 +28,44 @@
 (define (check-echo name text)
   (check name text (current-message)))
 
+(define (check-frame-row name row text)
+  (check name text (%frame-row row)))
+
+(define (check-face name row col face)
+  (check name face (%frame-face row col)))
+
+(define (check-cursor name col row)
+  (let ((cursor (%frame-cursor)))
+    (check name
+           (list col row)
+           (if cursor
+               (list (vector-ref cursor 0) (vector-ref cursor 1))
+               #f))))
+
+(define (check-mode-line name text)
+  (check name text (%window-modeline (selected-window))))
+
+(define (check-window name index x y width height buffer selected)
+  (let* ((windows (window-list))
+         (window (list-ref windows (- index 1)))
+         (rect (%window-rect window)))
+    (check name
+           (list x y width height buffer selected)
+           (list (+ 1 (vector-ref rect 0))
+                 (+ 1 (vector-ref rect 1))
+                 (vector-ref rect 2)
+                 (vector-ref rect 3)
+                 (buffer-name (window-buffer window))
+                 (if (= window (selected-window)) "selected" "unselected")))))
+
+(define (check-minibuffer name text)
+  (let ((state (%minibuffer-state)))
+    (check name
+           text
+           (if state
+               (string-append (vector-ref state 0) (vector-ref state 1))
+               ""))))
+
 (define (press spec)
   (for-each handle-key (kbd spec)))
 
@@ -38,10 +76,16 @@
           (handle-key (string (string-ref text index)))
           (loop (+ index 1))))))
 
+(define (paste text)
+  (%queue-paste! text)
+  (handle-event (next-event)))
+
 (define (reset-buffer! text)
   (set-buffer (find-buffer "*scratch*"))
   (delete-region 0 (point-max))
   (insert text)
   (goto-char 0))
 
-(provide check check-buffer check-line check-point check-echo press type reset-buffer!)
+(provide check check-buffer check-line check-point check-echo check-frame-row
+         check-face check-cursor check-mode-line check-minibuffer check-window
+         press type paste reset-buffer!)

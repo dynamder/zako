@@ -73,6 +73,84 @@ pub struct FrameDisplay {
 }
 
 impl FrameDisplay {
+    /// Plain text of one zero-based screen row, as seen by the renderer.
+    pub fn row_text(&self, row: usize) -> String {
+        for window in &self.windows {
+            for line in &window.lines {
+                if line.row as usize == row {
+                    return line.text.clone();
+                }
+            }
+            if let Some(modeline) = &window.modeline
+                && window.rect.y as usize + window.rect.h as usize - 1 == row
+            {
+                return modeline.text.clone();
+            }
+        }
+        if self.size.1 as usize > 0 && row == self.size.1 as usize - 1 {
+            if let Some(line) = &self.minibuffer {
+                return line.text.clone();
+            }
+            if let Some(line) = &self.echo {
+                return line.text.clone();
+            }
+        }
+        String::new()
+    }
+
+    /// Whole frame as plain text, one line per screen row.
+    pub fn frame_text(&self) -> String {
+        (0..self.size.1 as usize)
+            .map(|row| self.row_text(row))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Face name at a zero-based screen cell, if the row carries one.
+    pub fn face_at(&self, row: usize, col: usize) -> Option<&str> {
+        for window in &self.windows {
+            let left = window.rect.x as usize;
+            let right = left + window.rect.w as usize;
+            if !(left..right).contains(&col) {
+                continue;
+            }
+            for line in &window.lines {
+                if line.row as usize != row {
+                    continue;
+                }
+                let cell = col - left;
+                for run in &line.faces {
+                    if run.cells.contains(&cell) {
+                        return self.faces.name(run.face);
+                    }
+                }
+                return self.faces.name(zako_core::face::FaceId::DEFAULT);
+            }
+            if let Some(modeline) = &window.modeline
+                && window.rect.y as usize + window.rect.h as usize - 1 == row
+            {
+                let cell = col - left;
+                for run in &modeline.runs {
+                    if run.cells.contains(&cell) {
+                        return self.faces.name(run.face);
+                    }
+                }
+                return self.faces.name(modeline.face);
+            }
+        }
+        if self.size.1 as usize > 0 && row == self.size.1 as usize - 1 {
+            if let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref()) {
+                for run in &line.runs {
+                    if run.cells.contains(&col) {
+                        return self.faces.name(run.face);
+                    }
+                }
+                return self.faces.name(line.face);
+            }
+        }
+        None
+    }
+
     pub fn empty(size: (u16, u16)) -> Self {
         Self {
             size,

@@ -1,0 +1,18 @@
+;;; C-x b can create and switch to a new buffer.
+
+(set-buffer (find-buffer "*scratch*"))
+(%queue-key! "n")
+(%queue-key! "e")
+(%queue-key! "w")
+(%queue-key! "-")
+(%queue-key! "f")
+(%queue-key! "i")
+(%queue-key! "l")
+(%queue-key! "e")
+(%queue-key! ".")
+(%queue-key! "s")
+(%queue-key! "c")
+(%queue-key! "m")
+(%queue-key! "Enter")
+(press "C-x b")
+(check "current buffer" "new-file.scm" (buffer-name (current-buffer)))

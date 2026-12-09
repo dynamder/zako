@@ -100,6 +100,28 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             rt.set_echo(Some(message), error);
         }
     });
+    prim(engine, &rt, "%frame-text", |rt| {
+        move || -> String { rt.view().frame_text() }
+    });
+    prim(engine, &rt, "%frame-row", |rt| {
+        move |row: usize| -> String { rt.view().row_text(row.saturating_sub(1)) }
+    });
+    prim(engine, &rt, "%frame-face", |rt| {
+        move |row: usize, col: usize| -> String {
+            rt.view()
+                .face_at(row.saturating_sub(1), col.saturating_sub(1))
+                .unwrap_or("")
+                .to_string()
+        }
+    });
+    prim(engine, &rt, "%frame-cursor", |rt| {
+        move || -> SteelVal {
+            match rt.view().cursor {
+                Some((col, row)) => vector(vec![n(col as usize + 1), n(row as usize + 1)]),
+                None => SteelVal::BoolV(false),
+            }
+        }
+    });
     prim(engine, &rt, "%frame-size", |rt| {
         move || -> SteelVal {
             let size = rt.editor.lock().size;

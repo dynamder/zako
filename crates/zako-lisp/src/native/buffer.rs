@@ -60,6 +60,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%focus-buffer", |rt| {
         move |id: usize| -> Result<(), SteelErr> { rt.focus_buffer(id_of(id)).map_err(core_err) }
     });
+    prim(engine, &rt, "%session-focus-buffer!", |rt| {
+        move |id: usize| -> Result<(), SteelErr> {
+            rt.editor.lock().focus_buffer(id_of(id)).map_err(core_err)
+        }
+    });
     prim(engine, &rt, "%buffer-list", |rt| {
         move || -> SteelVal {
             let ids: Vec<SteelVal> = rt

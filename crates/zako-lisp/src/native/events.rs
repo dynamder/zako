@@ -25,6 +25,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             // Async events are dispatched before the next scripted step, so a
             // check always observes background work that has already arrived.
             loop {
+                if let Some(event) = rt.take_test_input() {
+                    return Ok(event_value(event));
+                }
                 if rt.session_failed() {
                     rt.request_quit();
                     return Ok(event_value(InputEvent::Quit));
@@ -99,6 +102,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 rt.request_quit();
             }
             Ok(event_value(event))
+        }
+    });
+    prim(engine, &rt, "%queue-key!", |rt| {
+        move |key: String| {
+            rt.queue_test_key(&key);
+        }
+    });
+    prim(engine, &rt, "%queue-paste!", |rt| {
+        move |text: String| {
+            rt.queue_test_paste(text);
         }
     });
     prim(engine, &rt, "%check-interrupt", |rt| {

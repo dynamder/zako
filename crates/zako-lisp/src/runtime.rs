@@ -1,7 +1,7 @@
 //! Shared owner-thread state. Natives capture `Arc<Runtime>` so they can lock
 //! the editor, read input and publish frames.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -79,6 +79,8 @@ pub struct Runtime {
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
+    /// Test-only key queue used by Scheme scripts to drive prompt loops.
+    test_input: Mutex<VecDeque<InputEvent>>,
     /// Async work owned by the session. Handles stay here until awaited or
     /// taken, so Scheme only ever sees ids.
     tasks: Mutex<HashMap<u64, Arc<Task>>>,
@@ -149,6 +151,7 @@ impl Runtime {
             pending_state_client: Mutex::new(None),
             pending_state_previous: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
+            test_input: Mutex::new(VecDeque::new()),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
@@ -342,6 +345,20 @@ impl Runtime {
 
     pub fn committed_version(&self) -> u64 {
         self.committed_version.load(Ordering::SeqCst)
+    }
+
+    pub fn queue_test_key(&self, key: &str) {
+        self.test_input
+            .lock()
+            .push_back(InputEvent::Key(zako_core::KeyInput::press(key)));
+    }
+
+    pub fn queue_test_paste(&self, text: String) {
+        self.test_input.lock().push_back(InputEvent::Paste(text));
+    }
+
+    pub fn take_test_input(&self) -> Option<InputEvent> {
+        self.test_input.lock().pop_front()
     }
 
     pub fn request_interrupt(&self) {
