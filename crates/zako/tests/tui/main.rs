@@ -206,6 +206,85 @@ fn tui_isearch_finds_and_accepts() {
 }
 
 #[test]
+fn tui_isearch_highlights_visible_matches() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-lazy.txt");
+    fs::write(&fixture, "alpha beta gamma beta\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-lazy.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("alpha beta gamma beta");
+
+    tui.send(b"\x13beta");
+    tui.wait_for("I-search: beta");
+    tui.wait_for_cell_bg(0, 6, vt100::Color::Idx(11));
+    tui.wait_for_cell_bg(0, 17, vt100::Color::Idx(3));
+
+    tui.send(b"\r");
+    tui.wait_for_absent("I-search:");
+    tui.wait_for_cell_bg(0, 6, vt100::Color::Default);
+    tui.wait_for_cell_bg(0, 17, vt100::Color::Default);
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search: beta");
+    tui.send(b"\x13");
+    tui.wait_for_cursor(0, 17);
+    tui.send(b"zzz");
+    tui.wait_for("Failing I-search: betazzz");
+    tui.wait_for_cell_bg(0, 6, vt100::Color::Default);
+    tui.wait_for_cell_bg(0, 17, vt100::Color::Idx(9));
+
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
+fn tui_isearch_lazy_highlights_follow_scrolling() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-scroll.txt");
+    let mut text = String::from("beta first\n");
+    for index in 0..58 {
+        text.push_str(&format!("filler {index}\n"));
+    }
+    text.push_str("beta second\nbeta third\n");
+    fs::write(&fixture, text).expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-scroll.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("beta first");
+
+    tui.send(b"\x13beta");
+    tui.wait_for("I-search: beta");
+    tui.wait_for_cell_bg(0, 0, vt100::Color::Idx(11));
+
+    tui.send(b"\x13");
+    tui.wait_for_cursor(21, 0);
+    tui.wait_for_cell_bg(21, 0, vt100::Color::Idx(11));
+
+    tui.send(b"\x13");
+    tui.wait_for_cell_bg(21, 0, vt100::Color::Idx(11));
+    tui.wait_for_cell_bg(20, 0, vt100::Color::Idx(3));
+
+    tui.send(b"\r");
+    tui.wait_for_absent("I-search:");
+    tui.wait_for_cell_bg(20, 0, vt100::Color::Default);
+    tui.wait_for_cell_bg(21, 0, vt100::Color::Default);
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
 fn tui_isearch_cancels_with_c_g() {
     let mut daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

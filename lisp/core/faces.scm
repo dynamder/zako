@@ -20,8 +20,10 @@
 (%define-face "info" "light-blue" "" #f #f #t #f)
 
 ;; Search highlights carry the signal in the background so the underlying
-;; syntax colour still reads through.
+;; syntax colour still reads through. `isearch-lazy` is one step dimmer than
+;; the active match.
 (%define-face "isearch" "black" "light-yellow" #f #f #f #f)
+(%define-face "isearch-lazy" "black" "yellow" #f #f #f #f)
 (%define-face "isearch-fail" "black" "light-red" #f #f #f #f)
 
 ;; Severity → face policy. Rust renders diagnostics through this table instead

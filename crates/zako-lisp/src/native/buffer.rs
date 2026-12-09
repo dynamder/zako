@@ -200,8 +200,16 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-buffer-point!", |rt| {
         move |id: usize, pos: usize| -> Result<usize, SteelErr> {
             let mut editor = rt.editor.lock();
-            let buffer = editor.buffer_mut(id_of(id)).map_err(core_err)?;
-            Ok(buffer.set_point(CharPos::new(pos)).get())
+            let buffer = id_of(id);
+            let point = editor
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .set_point(CharPos::new(pos));
+            let selected = editor.selected_window_id();
+            if matches!(editor.window(selected), Ok(window) if window.buffer() == buffer) {
+                editor.follow_point(selected);
+            }
+            Ok(point.get())
         }
     });
     prim(engine, &rt, "%buffer-mark", |rt| {

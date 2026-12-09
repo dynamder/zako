@@ -204,6 +204,26 @@
        (vector)
        (%buffer-search-forward (current-buffer) 0 "" #t))
 
+(%set-window-buffer! (selected-window) (current-buffer))
+(let ((range (%window-visible-range (selected-window))))
+  (check "visible-range has two ends" 2 (vector-length range))
+  (check "visible-range starts at the first line" 0 (vector-ref range 0))
+  (check-true "visible-range covers the buffer"
+              (>= (vector-ref range 1) (buffer-size (current-buffer)))))
+
+(check "search-all returns every match in range"
+       (vector (vector 0 2) (vector 7 9))
+       (%buffer-search-all (current-buffer) 0 9 "你好" #t 100))
+(check "search-all clips to its range"
+       (vector (vector 7 9))
+       (%buffer-search-all (current-buffer) 3 9 "你好" #t 100))
+(check "search-all respects the limit"
+       (vector (vector 0 2))
+       (%buffer-search-all (current-buffer) 0 9 "你好" #t 1))
+(check "regexp search-all skips zero-width matches"
+       (vector)
+       (%buffer-search-regexp-all (current-buffer) 0 9 "(?m)^" #t 100))
+
 ;; --- async events ----------------------------------------------------------
 
 (let ((seen ""))

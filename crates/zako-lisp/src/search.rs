@@ -44,6 +44,64 @@ pub fn find_backward(
     Ok(matched.map(|matched| to_char_range(text, matched.start(), matched.end())))
 }
 
+/// Non-overlapping, paint-sized matches starting in `[start, end)`.
+///
+/// Zero-width matches are skipped because callers draw ranges, but the first
+/// `limit` matches (empty or not) are still examined so a pathological empty
+/// pattern cannot scan a whole long line. A match may extend past `end`; it is
+/// clipped by the renderer.
+pub fn find_all_in(
+    text: &str,
+    start: usize,
+    end: usize,
+    pattern: &str,
+    case_sensitive: bool,
+    mode: SearchMode,
+    limit: usize,
+) -> Result<Vec<CharRange>, regex::Error> {
+    let Some(regex) = compile(pattern, case_sensitive, mode)? else {
+        return Ok(Vec::new());
+    };
+    if limit == 0 || start >= end {
+        return Ok(Vec::new());
+    }
+    let start_byte = char_to_byte(text, start);
+    let end_byte = char_to_byte(text, end);
+    let mut ranges = Vec::new();
+    let mut search_byte = start_byte;
+    let mut counted_byte = start_byte;
+    let mut counted_char = start;
+    let mut examined = 0;
+    while examined < limit {
+        let Some(matched) = regex.find_at(text, search_byte) else {
+            break;
+        };
+        if matched.start() >= end_byte {
+            break;
+        }
+        examined += 1;
+        let match_start = counted_char + text[counted_byte..matched.start()].chars().count();
+        let match_end = match_start + text[matched.start()..matched.end()].chars().count();
+        counted_byte = matched.end();
+        counted_char = match_end;
+        if matched.start() != matched.end() {
+            ranges.push(CharRange::new(
+                CharPos::new(match_start),
+                CharPos::new(match_end),
+            ));
+        }
+        if matched.end() > matched.start() {
+            search_byte = matched.end();
+        } else {
+            let Some(character) = text[matched.end()..].chars().next() else {
+                break;
+            };
+            search_byte = matched.end() + character.len_utf8();
+        }
+    }
+    Ok(ranges)
+}
+
 /// Capture groups for the match that starts exactly at `start` and ends at
 /// `end`. Returns `None` when the pattern no longer matches that exact range.
 pub fn groups_at(
@@ -260,5 +318,80 @@ mod tests {
         let text = "ab\ncd";
         assert_eq!(backward(text, 3, "(?m)^", SearchMode::Regexp), range(0, 0));
         assert_eq!(backward(text, 0, "(?m)^", SearchMode::Regexp), None);
+    }
+
+    fn all(
+        text: &str,
+        start: usize,
+        end: usize,
+        pattern: &str,
+        mode: SearchMode,
+        limit: usize,
+    ) -> Vec<CharRange> {
+        find_all_in(text, start, end, pattern, true, mode, limit).unwrap()
+    }
+
+    fn expected(items: &[(usize, usize)]) -> Vec<CharRange> {
+        items
+            .iter()
+            .map(|&(start, end)| CharRange::new(CharPos::new(start), CharPos::new(end)))
+            .collect()
+    }
+
+    #[test]
+    fn all_matches_are_non_overlapping() {
+        assert_eq!(
+            all("aaaa", 0, 4, "aa", SearchMode::Literal, 10),
+            expected(&[(0, 2), (2, 4)])
+        );
+    }
+
+    #[test]
+    fn all_matches_start_inside_the_range_and_may_cross_its_end() {
+        assert_eq!(
+            all("xxxx aa aa", 5, 8, "aa", SearchMode::Literal, 10),
+            expected(&[(5, 7)])
+        );
+        assert_eq!(
+            all("hello", 0, 3, "llo", SearchMode::Literal, 10),
+            expected(&[(2, 5)])
+        );
+    }
+
+    #[test]
+    fn all_matches_keep_char_offsets() {
+        assert_eq!(
+            all("A你好B你好", 0, 6, "你好", SearchMode::Literal, 10),
+            expected(&[(1, 3), (4, 6)])
+        );
+        assert_eq!(
+            all("a😀b😀", 0, 4, "😀", SearchMode::Literal, 10),
+            expected(&[(1, 2), (3, 4)])
+        );
+    }
+
+    #[test]
+    fn all_matches_respect_the_limit() {
+        assert_eq!(
+            all("aaaa", 0, 4, "a", SearchMode::Literal, 2),
+            expected(&[(0, 1), (1, 2)])
+        );
+        assert!(all("aaaa", 0, 4, "a", SearchMode::Literal, 0).is_empty());
+    }
+
+    #[test]
+    fn all_matches_skip_zero_width_results() {
+        assert!(all("ab\ncd", 0, 5, "(?m)^", SearchMode::Regexp, 10).is_empty());
+        assert_eq!(
+            all("baaa", 0, 4, "a*", SearchMode::Regexp, 10),
+            expected(&[(1, 4)])
+        );
+    }
+
+    #[test]
+    fn all_matches_handle_empty_queries_and_invalid_regexp() {
+        assert!(all("abc", 0, 3, "", SearchMode::Literal, 10).is_empty());
+        assert!(all("abc", 2, 2, "a", SearchMode::Literal, 10).is_empty());
+        assert!(find_all_in("a", 0, 1, "(", true, SearchMode::Regexp, 10).is_err());
     }
 }

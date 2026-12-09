@@ -87,6 +87,44 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             )
         }
     });
+    prim(engine, &rt, "%buffer-search-all", |rt| {
+        move |buffer: usize,
+              start: usize,
+              end: usize,
+              query: String,
+              case_sensitive: bool,
+              limit: usize|
+              -> Result<SteelVal, SteelErr> {
+            search_all(
+                &rt,
+                buffer,
+                start..end,
+                &query,
+                case_sensitive,
+                SearchMode::Literal,
+                limit,
+            )
+        }
+    });
+    prim(engine, &rt, "%buffer-search-regexp-all", |rt| {
+        move |buffer: usize,
+              start: usize,
+              end: usize,
+              query: String,
+              case_sensitive: bool,
+              limit: usize|
+              -> Result<SteelVal, SteelErr> {
+            search_all(
+                &rt,
+                buffer,
+                start..end,
+                &query,
+                case_sensitive,
+                SearchMode::Regexp,
+                limit,
+            )
+        }
+    });
     prim(engine, &rt, "%buffer-regexp-groups", |rt| {
         move |buffer: usize,
               start: usize,
@@ -133,6 +171,42 @@ fn search(
         Ok(None) => Ok(vector(Vec::new())),
         Err(error) => Err(err(invalid_regexp_message(error))),
     }
+}
+
+fn search_all(
+    rt: &Runtime,
+    buffer: usize,
+    range: std::ops::Range<usize>,
+    query: &str,
+    case_sensitive: bool,
+    mode: SearchMode,
+    limit: usize,
+) -> Result<SteelVal, SteelErr> {
+    let id = buffer_from_u64(buffer as u64);
+    let (length, text) = {
+        let editor = rt.editor.lock();
+        let target = editor.buffer(id).map_err(core_err)?;
+        (target.len(), target.text())
+    };
+    if range.start > range.end || range.end > length {
+        return Err(err("bad search range"));
+    }
+    let ranges = search::find_all_in(
+        &text,
+        range.start,
+        range.end,
+        query,
+        case_sensitive,
+        mode,
+        limit,
+    )
+    .map_err(|error| err(invalid_regexp_message(error)))?;
+    Ok(vector(
+        ranges
+            .into_iter()
+            .map(|range| vector(vec![n(range.start.get()), n(range.end.get())]))
+            .collect(),
+    ))
 }
 
 fn invalid_regexp_message(error: regex::Error) -> String {

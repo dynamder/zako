@@ -35,6 +35,7 @@
 
 (define *isearch-literal-string* (box ""))
 (define *isearch-regexp-string* (box ""))
+(define *isearch-highlight-limit* 1000)
 
 (define (isearch-last-string mode)
   (unbox (if (eq? mode 'regexp) *isearch-regexp-string* *isearch-literal-string*)))
@@ -191,115 +192,164 @@
        (isearch-state-query state)
        (if (isearch-state-wrapped state) " [Wrapped]" ""))))
 
-(define (isearch-hide-overlay! buffer overlay)
-  (if overlay
-      (begin (%overlay-remove buffer overlay) #f)
-      #f))
+(define (isearch-hide-overlays! buffer overlays)
+  (for-each (lambda (overlay) (%overlay-remove buffer overlay)) overlays)
+  '())
 
-(define (isearch-show-match! buffer overlay match face)
-  (let ((overlay (isearch-hide-overlay! buffer overlay)))
-    (%overlay-add buffer (isearch-match-start match) (isearch-match-end match) face)))
+(define (isearch-visible-range buffer)
+  (let ((window (selected-window)))
+    (if (= (window-buffer window) buffer)
+        (%window-visible-range window)
+        (vector 0 0))))
 
-;; Applies one state to the editor and returns the current overlay id.
-(define (isearch-apply! buffer overlay state note)
-  (cond
-    ((eq? (isearch-state-status state) 'accepted)
-     (if (and (not (string=? (isearch-state-query state) ""))
-              (not (isearch-state-error state)))
-         (isearch-set-last-string! (isearch-state-mode state)
-                                   (isearch-state-query state))
-         #f)
-     (isearch-hide-overlay! buffer overlay)
-     (%set-echo! "" #f)
-     #f)
-    ((eq? (isearch-state-status state) 'cancelled)
-     (isearch-hide-overlay! buffer overlay)
-     (goto-char (isearch-state-origin state))
-     (%set-echo! "" #f)
-     #f)
-    (else
-     (let* ((match (isearch-state-match state))
-            (overlay (if (and match (not (isearch-match-empty? match)))
-                         (isearch-show-match!
-                          buffer overlay match
-                          (if (isearch-state-failing state) "isearch-fail" "isearch"))
-                         (isearch-hide-overlay! buffer overlay))))
-       (cond
-         ((not match)
-          (if (string=? (isearch-state-query state) "")
-              (goto-char (isearch-state-origin state))
-              #f))
-         ((isearch-state-failing state) #f)
-         ((eq? (isearch-state-direction state) 'forward)
-          (goto-char (isearch-match-start match)))
-         (else (goto-char (isearch-match-end match))))
-       (%set-echo! (if note note (isearch-prompt state)) #f)
-       (refresh-modelines)
-       overlay))))
+(define (isearch-search-all mode buffer start end query case-sensitive)
+  (if (eq? mode 'regexp)
+      (%buffer-search-regexp-all
+       buffer start end query case-sensitive *isearch-highlight-limit*)
+      (%buffer-search-all
+       buffer start end query case-sensitive *isearch-highlight-limit*)))
+
+(define (isearch-lazy-overlays buffer matches)
+  (let loop ((rest (vector->list matches)) (overlays '()))
+    (if (null? rest)
+        (reverse overlays)
+        (let ((match (car rest)))
+          (loop (cdr rest)
+                (if (isearch-match-empty? match)
+                    overlays
+                    (cons (%overlay-add buffer
+                                        (isearch-match-start match)
+                                        (isearch-match-end match)
+                                        "isearch-lazy")
+                          overlays)))))))
+
+(define (isearch-show-highlights! buffer state)
+  (let ((match (isearch-state-match state)))
+    (cond
+      ((or (isearch-state-error state) (isearch-state-failing state))
+       (if (and match (not (isearch-match-empty? match)))
+           (list (%overlay-add buffer
+                               (isearch-match-start match)
+                               (isearch-match-end match)
+                               "isearch-fail"))
+           '()))
+      ((or (not match) (string=? (isearch-state-query state) ""))
+       '())
+      (else
+       (let* ((range (isearch-visible-range buffer))
+              (matches (isearch-search-all
+                        (isearch-state-mode state)
+                        buffer
+                        (vector-ref range 0)
+                        (vector-ref range 1)
+                        (isearch-state-query state)
+                        (isearch-case-sensitive? (isearch-state-query state))))
+              (overlays (isearch-lazy-overlays buffer matches)))
+         (if (isearch-match-empty? match)
+             overlays
+             (append overlays
+                     (list (%overlay-add buffer
+                                         (isearch-match-start match)
+                                         (isearch-match-end match)
+                                         "isearch")))))))))
+
+;; Applies one state to the editor and returns the current overlay ids.
+(define (isearch-apply! buffer overlays state note)
+  (let ((overlays (isearch-hide-overlays! buffer overlays)))
+    (cond
+      ((eq? (isearch-state-status state) 'accepted)
+       (if (and (not (string=? (isearch-state-query state) ""))
+                (not (isearch-state-error state)))
+           (isearch-set-last-string! (isearch-state-mode state)
+                                     (isearch-state-query state))
+           #f)
+       (%set-echo! "" #f)
+       '())
+      ((eq? (isearch-state-status state) 'cancelled)
+       (goto-char (isearch-state-origin state))
+       (%set-echo! "" #f)
+       '())
+      (else
+       (let ((match (isearch-state-match state)))
+         (cond
+           ((not match)
+            (if (string=? (isearch-state-query state) "")
+                (goto-char (isearch-state-origin state))
+                #f))
+           ((isearch-state-failing state) #f)
+           ((eq? (isearch-state-direction state) 'forward)
+            (goto-char (isearch-match-start match)))
+           (else (goto-char (isearch-match-end match))))
+         (let ((overlays (isearch-show-highlights! buffer state)))
+           (%set-echo! (if note note (isearch-prompt state)) #f)
+           (refresh-modelines)
+           overlays))))))
 
 (define (isearch-restore-origin buffer origin)
   (if (= (current-buffer) buffer)
       (with-handler (lambda (error) #f) (goto-char origin))
       #f))
 
-(define (isearch-cancel! buffer overlay origin)
-  (isearch-hide-overlay! buffer overlay)
+(define (isearch-cancel! buffer overlays origin)
+  (isearch-hide-overlays! buffer overlays)
   (isearch-restore-origin buffer origin)
   (%set-echo! "" #f))
 
-(define (isearch-safe-cleanup! buffer overlay origin)
+(define (isearch-safe-cleanup! buffer overlays origin)
   (with-handler
     (lambda (error) #f)
     (begin
-      (isearch-hide-overlay! buffer overlay)
+      (isearch-hide-overlays! buffer overlays)
       (isearch-restore-origin buffer origin)
       (%set-echo! "" #f))))
 
-(define (isearch-loop buffer origin overlay-box state)
-  (let ((initial-overlay (isearch-apply! buffer #f state #f)))
-    (set-box! overlay-box initial-overlay)
-    (let loop ((state state) (overlay initial-overlay))
+(define (isearch-loop buffer origin overlays-box state)
+  (let ((initial-overlays (isearch-apply! buffer '() state #f)))
+    (set-box! overlays-box initial-overlays)
+    (let loop ((state state) (overlays initial-overlays))
       (if (not (eq? (isearch-state-status state) 'active))
           (isearch-state-status state)
           (let ((event (next-event)))
             (cond
               ((not (= (current-buffer) buffer))
-               (isearch-safe-cleanup! buffer overlay origin)
+               (isearch-safe-cleanup! buffer overlays origin)
                'aborted)
               ((string=? (vector-ref event 0) "key")
                (let* ((key (vector-ref event 1))
                       (next (isearch-transition state key))
                       (ignored? (eq? next state))
                       (next (if ignored? state next))
-                      (overlay (isearch-apply!
-                                buffer overlay next
-                                (if ignored? "Key ignored" #f))))
-                 (set-box! overlay-box overlay)
-                 (loop next overlay)))
+                      (overlays (isearch-apply!
+                                 buffer overlays next
+                                 (if ignored? "Key ignored" #f))))
+                 (set-box! overlays-box overlays)
+                 (loop next overlays)))
               ((string=? (vector-ref event 0) "paste")
                (let* ((next (isearch-insert-text state (vector-ref event 1)))
-                      (overlay (isearch-apply! buffer overlay next #f)))
-                 (set-box! overlay-box overlay)
-                 (loop next overlay)))
+                      (overlays (isearch-apply! buffer overlays next #f)))
+                 (set-box! overlays-box overlays)
+                 (loop next overlays)))
               ((string=? (vector-ref event 0) "resize")
                (%resize-frame! (vector-ref event 1) (vector-ref event 2))
-               (loop state overlay))
+               (let ((overlays (isearch-apply! buffer overlays state #f)))
+                 (set-box! overlays-box overlays)
+                 (loop state overlays)))
               ((string=? (vector-ref event 0) "quit")
-               (isearch-cancel! buffer overlay origin)
+               (isearch-cancel! buffer overlays origin)
                'cancelled)
-              (else (loop state overlay))))))))
+              (else (loop state overlays))))))))
 
 (define (isearch-run mode direction)
   (let* ((buffer (current-buffer))
          (origin (point))
-         (overlay (box #f))
+         (overlays (box '()))
          (state (isearch-initial-state mode direction origin))
          (outcome
           (with-handler
             (lambda (error)
-              (isearch-safe-cleanup! buffer (unbox overlay) origin)
+              (isearch-safe-cleanup! buffer (unbox overlays) origin)
               (error (value->string error)))
-            (isearch-loop buffer origin overlay state))))
+            (isearch-loop buffer origin overlays state))))
     (cond
       ((eq? outcome 'cancelled) (error "Quit"))
       ((eq? outcome 'aborted) (error "Search aborted: buffer changed"))

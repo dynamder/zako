@@ -132,6 +132,8 @@ impl Editor {
                 }
             }
         }
+        let selected = self.selected_window_id();
+        self.follow_point(selected);
     }
 
     pub fn buffer(&self, id: BufferId) -> Result<&Buffer> {
@@ -419,20 +421,10 @@ impl Editor {
             return;
         };
         let point = buffer.point();
-        let line = buffer.char_line(point);
-        let start_line = buffer.char_line(start);
         let rows = rect.h.saturating_sub(if modeline { 1 } else { 0 }) as usize;
         let width = rect.w as usize;
 
-        let mut new_start = start;
-        if rows > 0 {
-            if line < start_line {
-                new_start = buffer.line_bounds(line).0;
-            } else if line >= start_line + rows {
-                new_start = buffer.line_bounds(line + 1 - rows).0;
-            }
-        }
-
+        let new_start = vertical_start(buffer, start, point, rows);
         let column = buffer.display_col(point, tab_width);
         let point_width = grapheme_width_at(buffer, point, tab_width);
         let mut new_hscroll = hscroll;
@@ -464,6 +456,45 @@ impl Editor {
             w.set_start(new_start);
             w.set_hscroll(new_hscroll);
         }
+    }
+
+    /// Keep the window's vertical start on the point without touching hscroll.
+    pub fn follow_point(&mut self, window: WindowId) {
+        let Some(w) = self.windows.get(window) else {
+            return;
+        };
+        let buffer_id = w.buffer();
+        let start = w.start();
+        let rows = w.text_rows();
+        let Some(buffer) = self.buffers.get(buffer_id) else {
+            return;
+        };
+        let new_start = vertical_start(buffer, start, buffer.point(), rows);
+        if new_start != start {
+            if let Some(w) = self.windows.get_mut(window) {
+                w.set_start(new_start);
+            }
+        }
+    }
+
+    /// Line-aligned char range currently shown by `window`, including the
+    /// trailing newline of the last visible line.
+    pub fn visible_range(&self, window: WindowId) -> Result<(CharPos, CharPos)> {
+        let w = self.window(window)?;
+        let buffer = self.buffer(w.buffer())?;
+        let rows = w.text_rows();
+        if rows == 0 {
+            return Ok((w.start(), w.start()));
+        }
+        let start_line = buffer.char_line(w.start());
+        let last_line = (start_line + rows - 1).min(buffer.line_count().saturating_sub(1));
+        let start = buffer.line_bounds(start_line).0;
+        let end = if last_line + 1 < buffer.line_count() {
+            buffer.line_bounds(last_line + 1).0
+        } else {
+            CharPos::new(buffer.len())
+        };
+        Ok((start, end))
     }
 
     /// Put the point line at the vertical centre of the window.
@@ -555,6 +586,21 @@ impl Editor {
 
 fn frame_area(size: (u16, u16)) -> Rect {
     Rect::new(0, 0, size.0, size.1.saturating_sub(1))
+}
+
+fn vertical_start(buffer: &Buffer, start: CharPos, point: CharPos, rows: usize) -> CharPos {
+    if rows == 0 {
+        return start;
+    }
+    let start_line = buffer.char_line(start);
+    let line = buffer.char_line(point);
+    if line < start_line {
+        buffer.line_bounds(line).0
+    } else if line >= start_line + rows {
+        buffer.line_bounds(line + 1 - rows).0
+    } else {
+        start
+    }
 }
 
 /// Display width of the grapheme at `pos`; the cursor at end of line counts as
@@ -714,5 +760,41 @@ mod tests {
             .char_line(editor.buffers[id].point());
         assert!(point_line >= start_line);
         assert!(point_line < start_line + 4);
+    }
+
+    #[test]
+    fn follow_point_moves_only_the_vertical_start() {
+        let mut editor = Editor::new((20, 6));
+        let id = editor.current_buffer_id();
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        editor.buffers[id].set_text(&text);
+        let len = editor.buffers[id].len();
+        editor.buffers[id].set_point(CharPos::new(len));
+        let window = editor.selected_window_id();
+        editor.follow_point(window);
+        let start_line = editor
+            .buffer(id)
+            .unwrap()
+            .char_line(editor.buffer(id).unwrap().point());
+        let window_start = editor.window(window).unwrap().start();
+        assert_eq!(
+            editor.buffer(id).unwrap().char_line(window_start),
+            start_line - 3
+        );
+        assert_eq!(editor.window(window).unwrap().hscroll(), CellPos::ZERO);
+    }
+
+    #[test]
+    fn visible_range_covers_the_window_lines() {
+        let mut editor = Editor::new((20, 6));
+        let id = editor.current_buffer_id();
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        editor.buffers[id].set_text(&text);
+        let window = editor.selected_window_id();
+        let start = editor.buffer(id).unwrap().line_bounds(10).0;
+        editor.set_window_start(window, start).unwrap();
+        let (range_start, range_end) = editor.visible_range(window).unwrap();
+        assert_eq!(range_start, start);
+        assert_eq!(range_end, editor.buffer(id).unwrap().line_bounds(14).0);
     }
 }

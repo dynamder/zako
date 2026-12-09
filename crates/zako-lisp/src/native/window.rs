@@ -114,6 +114,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .text_rows())
         }
     });
+    prim(engine, &rt, "%window-visible-range", |rt| {
+        move |window: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let (start, end) = editor.visible_range(win_of(window)).map_err(core_err)?;
+            Ok(vector(vec![n(start.get()), n(end.get())]))
+        }
+    });
     prim(engine, &rt, "%window-width", |rt| {
         move |window: usize| -> Result<usize, SteelErr> {
             Ok(rt

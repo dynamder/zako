@@ -46,7 +46,8 @@ impl TestEnv {
     fn configure(&self, command: &mut Command) {
         command
             .current_dir(root())
-            .env("ZAKO_ENDPOINT", &self.endpoint);
+            .env("ZAKO_ENDPOINT", &self.endpoint)
+            .env_remove("NO_COLOR");
         for (key, value) in self.isolated_paths() {
             command.env(key, value);
         }
@@ -55,6 +56,7 @@ impl TestEnv {
     fn configure_pty(&self, command: &mut CommandBuilder) {
         command.cwd(root());
         command.env("ZAKO_ENDPOINT", &self.endpoint);
+        command.env_remove("NO_COLOR");
         for (key, value) in self.isolated_paths() {
             command.env(key, value);
         }
@@ -251,6 +253,17 @@ impl Tui {
     pub fn cursor(&self) -> (u16, u16) {
         let parser = self.screen.lock().expect("screen lock");
         parser.screen().cursor_position()
+    }
+
+    pub fn cell_bg(&self, row: u16, col: u16) -> Option<vt100::Color> {
+        let parser = self.screen.lock().expect("screen lock");
+        parser.screen().cell(row, col).map(|cell| cell.bgcolor())
+    }
+
+    pub fn wait_for_cell_bg(&self, row: u16, col: u16, expected: vt100::Color) {
+        self.wait_until(&format!("cell ({row},{col}) bg {expected:?}"), |_| {
+            self.cell_bg(row, col) == Some(expected)
+        });
     }
 
     pub fn wait_for_cursor(&self, row: u16, col: u16) {
