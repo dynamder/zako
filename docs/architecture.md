@@ -106,6 +106,9 @@ TUI 与 CLI 都是 client：
 TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使用同一套消息，
 进程内只是换 transport 实现。
 
+**状态**：P1 已完成。`zako-protocol` 定义消息与 `Client` trait，`LocalClient` 是
+进程内实现，`zako-tui` 只依赖该 trait，`zako --cli` 是同一会话的另一个客户端。
+
 ### 3.2 查询
 
 - `frame`：Rust 从已提交状态纯构建，可按 client 请求的尺寸构建，不改 model。
@@ -184,7 +187,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 完成 |
-| P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 未开始 |
+| P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
 | P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt`；异步 task 原语 | 未开始 |
 | P3 | `(zako-state)` + 查询路径 + 一次性 CLI；`.zkeys` 走同一客户端 | 未开始 |
 | P4 | daemon + SocketTransport + 租约仲裁 + 单会话注册表 | 未开始 |

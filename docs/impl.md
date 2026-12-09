@@ -26,23 +26,28 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 
 ## 2. 线程与渲染
 
-- 主线程 = UI：crossterm 事件循环 + `TerminalGuard` + `ratatui` 绘制。
+- 主线程 = 客户端：crossterm 事件循环 + `TerminalGuard` + `ratatui` 绘制；只依赖
+  `zako_protocol::Client`，不接触 `Editor`。
 - owner 线程 = Steel `Engine` + `Editor`：创建 engine、注册 native、加载 Scheme core、
   跑 `(command-loop)`。
 - `Editor` 放在 `Arc<parking_lot::Mutex<Editor>>`；只有 owner 线程 lock。
+- 输入、查询、求值统一走 `ClientMessage`；`%next-event` 是唯一读取点和唯一阻塞点。
+  TUI 与 `--cli` 共用同一套 message，进程内由 `LocalClient` 实现 transport。
 - 快照走 `zako_render::RenderSlot`（`Mutex<Option<Arc<FrameDisplay>>> + Condvar`），
-  latest-wins；owner 的 `publish` 永不阻塞。
+  latest-wins；owner 的 `publish` 永不阻塞。`LocalClient` 把帧转成
+  `ServerMessage::Frame`。
 - `build_frame(&Editor)` 是纯函数；`Chrome`（minibuffer/echo）存在 `Editor` 里，
-  不再有第二个锁。`%next-event` 在阻塞前执行 finalize + publish，`%redisplay` 是
-  强制立即 finalize + publish（P1 会把它从命令循环里移除）。
-- 输入走 crossbeam unbounded channel；`%next-event` 是唯一阻塞点。
+  不再有第二个锁。`%next-event` 在阻塞前执行 finalize + publish；命令循环和
+  minibuffer 已不再显式调 `%redisplay`（它只留给“长命令中途强制刷新”）。
 - 终端清理：`TerminalGuard` + panic hook，严格按 design 5.2：
   `disable_raw_mode` → `LeaveAlternateScreen`（单独）→ `Show` → 分别关 mouse/paste/focus
   → `PopKeyboardEnhancementFlags` → 现代 ANSI 补 raw 序列 → 仅 WT `MoveTo`。
-- `F10` / `Ctrl-Q` 是 UI 层兜底退出：设置共享 quit、`ThreadStateController::interrupt()`、
-  发 `InputEvent::Quit`，owner 卡住时 2 秒后 UI 也会拆终端。
-- `C-g`：UI 在 owner 空闲（不在 `%next-event`）时调用 `interrupt()`；否则只发 `C-g` 键事件。
-  owner 顶层捕获 `Interrupted by user` 后 `resume()` 并重进命令循环。
+- `F10` / `Ctrl-Q` 是客户端兜底退出：`Client::quit()` 设置共享 quit、
+  `ThreadStateController::interrupt()`、发送 `ClientMessage::Quit`；owner 卡住时 2 秒后
+  客户端也会拆终端。
+- `C-g`：客户端调用 `Client::interrupt()`，由 transport 判断 owner 是否空闲
+  （空闲则不打断，只让 `C-g` 键事件走正常 keymap）；owner 顶层捕获
+  `Interrupted by user` 后 `resume()` 并重进命令循环。
 
 ## 3. Crate 映射
 
@@ -51,7 +56,8 @@ Scheme core 已在同一日期落地，当前功能状态与命令以 [`README.m
 | `zako-core` | `buffer.rs` `chrome.rs` `grapheme.rs` `undo.rs` `marker.rs` `overlay.rs` `encoding.rs` `editor.rs` `window.rs` `frame.rs` `key.rs` `event.rs` `face.rs` `highlight.rs` `diagnostics.rs` |
 | `zako-lang` | `scheme.rs` grammar、`parse.rs`、`highlight.rs`、`indent.rs`、`nav.rs`、`sexp.rs`（tree-sitter 之上的 sexp 原语） |
 | `zako-render` | `FrameDisplay` / `LineDisplay` / `TextLine`、`FaceTable`、`build_frame`、`RenderSlot` |
-| `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs` |
+| `zako-protocol` | `ClientMessage` / `ServerMessage` / `Query`、`Client` trait、`LocalClient` |
+| `zako-tui` | `terminal.rs`（cleanup 契约）、`input.rs`（crossterm → canonical key）、`paint.rs`；纯客户端 |
 | `zako-lisp` | `engine.rs`（core 装载）、`native/*`（100+ 个 primitive）、`runtime.rs`、`owner.rs`、`lang.rs`、`lsp.rs` |
 | `zako-lsp` | stdio 传输、JSON-RPC framing、请求关联 |
 | `zako-platform` | `STEEL_HOME`/配置目录、剪贴板 |
@@ -125,6 +131,21 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
   留出了 daemon 按会话指定工作目录的入口。
 - 新增不变量测试：帧幂等、尺寸往返、`view` 不改 model、不推进版本。
 
+### 6.2 P1 重构（2026-12-09）
+
+- 新增 `zako-protocol`：`ClientMessage` / `ServerMessage` / `Query`、`Client` trait、
+  `LocalClient`。消息带 `session` 信封且全部 `serde` 可往返，进程内不真正序列化。
+- `zako-tui` 变成纯客户端：只做终端、输入解码、绘制；不再持有 `RenderSlot`、
+  `waiting`、`quit` 或 `interrupt`，C-g / F10 通过 `Client` trait 下发。
+- `Runtime` 的 `input: Receiver<InputEvent>` 换成 `mailbox: Receiver<ClientEnvelope>`；
+  `%next-event` 是唯一读取点，`Query::Frame` / `Query::Version` 在 owner 线程直接回答，
+  `Eval` 变成 `zako-client/eval` async 事件并由 Scheme 执行。
+- 新增 `zako --cli`：本地会话的 REPL，支持 `:frame`、`:version`、`:keys`、`:eval`、
+  `:quit`，裸行按 `eval` 处理；与 TUI 共用同一个 `LocalClient`。
+- 命令循环与 minibuffer 不再显式调用 `%redisplay`，渲染只由 `%next-event` 的
+  finalize + publish 驱动；`%redisplay` 保留给长命令中途强制刷新。
+- 集成测试新增 `cli_queries_and_evals_the_local_session`。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + 按键回放。
@@ -176,8 +197,10 @@ commands → lsp → scm → command-loop`；`init.scm` 本身由 Rust `load` �
     遍历 cwd 下所有 `.scm`），大仓库启动慢；超时 15 s。默认不自动启动，`M-x lsp-start`。
 14. **LSP 二进制可选**：没装 `steel-language-server` 时 `lsp-start` 报错，其余功能
     不受影响；`ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` / `ZAKO_LSP_HOME` 可覆盖。
-15. **P0 暂时双发布**：命令循环还保留显式 `%redisplay`，`%next-event` 又会 commit，
-    同一条命令会发布两次。P1 把 `%redisplay` 从 core 循环里移除后消失。
+15. **同一时刻只有一个 client eval 在途**：`Runtime` 只存一个 `pending_eval` id。
+    CLI 串行发送没有问题；daemon 的多客户端 eval 需要队列或每请求一个 id（P4）。
+16. **查询在 owner 忙碌时被推迟**：`Query` 只在 `%next-event` 的让出点被读取，
+    长命令执行期间 CLI 查询会等待；这是 P1 的既定语义，`busy/stale` 字段留给 P3/P4。
 
 ## 8.1 构建注意（Windows / tree-sitter）
 

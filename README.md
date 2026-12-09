@@ -49,6 +49,11 @@ cargo xtask build --release
 target\release\zako.exe
 target\release\zako.exe path\to\file.scm
 
+# Headless CLI attached to a local session (TUI and CLI share one session model)
+target\release\zako.exe --cli
+target\release\zako.exe --cli path\to\file.scm
+# :frame, :version, :keys C-x C-s, :eval (+ 1 2), :quit; a bare line is eval
+
 # Terminal recovery check: panic inside the alternate screen; the shell must survive
 target\release\zako.exe --panic
 
@@ -84,8 +89,9 @@ Add `--offline` to any xtask command when building without network access.
 - **LSP** — stdio JSON-RPC client with diagnostics, go-to-definition, and hover.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, paste, focus, resize), tuned for Windows terminals.
-- **Headless** — `--batch`, `--keys`, colored frame dumps, cursor/window/face assertions,
-  and committed `.frame` snapshots with `--bless` for scripted UI tests without a TTY.
+- **Headless** — `--cli` REPL, `--batch`, `--keys`, colored frame dumps, cursor/window/face
+  assertions, and committed `.frame` snapshots with `--bless` for scripted UI tests
+  without a TTY.
 
 ## Configuration
 
@@ -171,6 +177,7 @@ crates/zako-lang      tree-sitter grammar, parsing, highlighting, indent, naviga
 crates/zako-lisp      Steel facade, native primitives, owner thread, LSP session
 crates/zako-lsp       LSP stdio transport, JSON-RPC, request correlation
 crates/zako-render    FrameDisplay snapshots and builder
+crates/zako-protocol  client/server messages, queries and the Client trait
 crates/zako-tui       crossterm terminal guard, key normalization, drawing
 crates/zako-platform  STEEL_HOME, config dirs, clipboard
 crates/zako           CLI entry point
@@ -183,6 +190,7 @@ lisp/tests            Scheme assertions, key scripts, fake LSP server
 ## Documentation
 
 - [Design](docs/design.md)
+- [Architecture and boundaries](docs/architecture.md)
 - [Implementation notes](docs/impl.md)
 - [scm-mode](docs/scheme-mode.md)
 - [Language support and LSP](docs/language.md)
