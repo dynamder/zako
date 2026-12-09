@@ -28,13 +28,15 @@ capability，信任模型是“同一用户下的协作双方会沟通”。
 - `--load` 可重复，按顺序拼成一个 `(begin ...)`；
 - `lisp/tests/collab/harness.scm`：Scheme 断言 + `handle-key` 输入；
 - `%queue-key!`：测试专用的 key queue，让 `M-x`/prompt 循环可以在一次 eval 内被驱动；
-- 首批迁移：`editing-basic`、`undo`、`undo-redo`、`movement`；
-- `collab_scheme_tests_pass` 在 CI 中跑这些脚本。
+- 已迁移的大部分编辑/按键/窗口/face 回归到 `lisp/tests/collab/`；
+- frame/face/cursor/mode-line/window/minibuffer 的 Scheme 断言；
+- `%queue-key!` / `%queue-paste!` 让 prompt 循环可在一次 eval 内驱动；
+- `collab_scheme_tests_pass` 在 CI 中跑全部 collab 脚本。
 
 未完成：
 
-- zkeys 全量迁移与删除；
-- frame/face/window/snapshot 的 Scheme 测试 API；
+- 剩余 30 个 `.zkeys`（quit 提示、文件 IO、mouse、snapshot、LSP/编码/init 的重复覆盖）；
+- snapshot 比较的 Scheme/Rust 统一入口；
 - TUI 端到端 daemon 测试（需要 tty）。
 
 已知环境问题：Windows named-pipe transport 测试在当前 DSH 沙箱下被
