@@ -250,6 +250,19 @@
            "hello"
            (vector-ref (vector-ref injections 0) 0))))
 
+(define-language "heir" "heir" "scheme" '("heir")
+  '(("highlights" . "; inherits: canary\n((list) @function)"))
+  '()
+  '())
+
+(let ((buffer (get-buffer-create "heir.heir")))
+  (set-buffer buffer)
+  (insert "(hello world)")
+  (%set-buffer-language! buffer "heir")
+  (check "inherited query keeps parent matches"
+         3
+         (vector-length (%query-run buffer "highlights" "" -1 -1))))
+
 (define-language "broken" "broken" "scheme" '("broken")
   '(("highlights" . "((symbol"))
   '()

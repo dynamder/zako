@@ -139,6 +139,72 @@ impl LanguageRegistry {
         }
     }
 
+    /// Resolve query inheritance against the profiles registered so far.
+    ///
+    /// Resolution is deliberately cold: profiles store flattened query text,
+    /// so the query engine and every consumer stay unaware of inheritance.
+    /// Register parents first; re-register a child after its parent changes.
+    pub fn resolve_profile(
+        &self,
+        mut profile: LanguageProfile,
+    ) -> Result<LanguageProfile, LanguageError> {
+        let mut queries = HashMap::with_capacity(profile.queries.len());
+        for (name, source) in &profile.queries {
+            queries.insert(
+                name.clone(),
+                self.resolve_query_source(&profile.id, name, source)?,
+            );
+        }
+        profile.queries = queries;
+        Ok(profile)
+    }
+
+    /// Resolve an ad-hoc query source against the registered profiles.
+    pub fn resolve_query_source(
+        &self,
+        profile_id: &str,
+        name: &str,
+        source: &str,
+    ) -> Result<String, LanguageError> {
+        let directives = crate::query::directives(source)?;
+        if directives.inherits.is_empty() && !directives.extends {
+            return Ok(source.to_string());
+        }
+
+        let mut parts = Vec::new();
+        if directives.extends {
+            let previous = self
+                .by_id(profile_id)
+                .and_then(|profile| profile.query(name).map(str::to_string))
+                .ok_or_else(|| {
+                    LanguageError::new(format!(
+                        "language `{profile_id}` query `{name}` uses `; extends` but has no previous query"
+                    ))
+                })?;
+            parts.push(previous);
+        }
+        for parent_id in directives.inherits {
+            if parent_id == profile_id {
+                return Err(LanguageError::new(format!(
+                    "language `{profile_id}` query `{name}` inherits itself"
+                )));
+            }
+            let parent = self.by_id(&parent_id).ok_or_else(|| {
+                LanguageError::new(format!(
+                    "language `{profile_id}` query `{name}` inherits unknown language `{parent_id}`"
+                ))
+            })?;
+            let parent_source = parent.query(name).ok_or_else(|| {
+                LanguageError::new(format!(
+                    "language `{profile_id}` query `{name}` inherits `{parent_id}`, which has no `{name}` query"
+                ))
+            })?;
+            parts.push(parent_source.to_string());
+        }
+        parts.push(source.to_string());
+        Ok(parts.join("\n"))
+    }
+
     pub fn by_id(&self, id: &str) -> Option<std::sync::Arc<LanguageProfile>> {
         self.profiles.iter().find(|entry| entry.id == id).cloned()
     }
@@ -178,6 +244,16 @@ impl std::error::Error for LanguageError {}
 mod tests {
     use super::*;
 
+    fn profile(id: &str, highlights: &str) -> LanguageProfile {
+        let mut profile = crate::scheme::profile();
+        profile.id = id.to_string();
+        profile.queries.clear();
+        profile
+            .queries
+            .insert("highlights".to_string(), highlights.to_string());
+        profile
+    }
+
     #[test]
     fn file_types_accept_extensions_and_exact_names() {
         let mut profile = crate::scheme::profile();
@@ -203,5 +279,64 @@ mod tests {
         );
         assert!(registry.by_path("x.canary").is_none());
         assert!(registry.by_path("x.scm").is_some());
+    }
+
+    #[test]
+    fn inherited_query_runs_before_the_child_query() {
+        let mut registry = LanguageRegistry::with_builtins();
+        registry.register(profile("base", "(symbol) @parent"));
+
+        let child = registry
+            .resolve_profile(profile("child", "; inherits: base\n(list) @child"))
+            .expect("resolved profile");
+        let source = child.query("highlights").expect("highlights");
+        let parent_at = source.find("(symbol) @parent").expect("parent query");
+        let child_at = source.find("(list) @child").expect("child query");
+        assert!(parent_at < child_at);
+    }
+
+    #[test]
+    fn a_query_can_extend_the_previous_profile_with_the_same_id() {
+        let mut registry = LanguageRegistry::with_builtins();
+        registry.register(profile("base", "(symbol) @parent"));
+
+        let extended = registry
+            .resolve_profile(profile("base", "; extends\n(list) @child"))
+            .expect("extended profile");
+        let source = extended.query("highlights").expect("highlights");
+        assert!(source.contains("(symbol) @parent"));
+        assert!(source.contains("(list) @child"));
+    }
+
+    #[test]
+    fn inheritance_errors_are_visible() {
+        let mut registry = LanguageRegistry::with_builtins();
+
+        let unknown = registry
+            .resolve_profile(profile("child", "; inherits: nope\n(list) @child"))
+            .expect_err("unknown parent");
+        assert!(unknown.to_string().contains("unknown language `nope`"));
+
+        let itself = registry
+            .resolve_profile(profile("child", "; inherits: child\n(list) @child"))
+            .expect_err("self inheritance");
+        assert!(itself.to_string().contains("inherits itself"));
+
+        let no_previous = registry
+            .resolve_profile(profile("fresh", "; extends\n(list) @child"))
+            .expect_err("extends without a previous query");
+        assert!(no_previous.to_string().contains("no previous query"));
+
+        registry.register(profile("base", "(symbol) @parent"));
+        let mut missing = profile("child", "(list) @child");
+        missing.queries.clear();
+        missing.queries.insert(
+            "folds".to_string(),
+            "; inherits: base\n(list) @fold".to_string(),
+        );
+        let no_query = registry
+            .resolve_profile(missing)
+            .expect_err("parent has no folds query");
+        assert!(no_query.to_string().contains("has no `folds` query"));
     }
 }

@@ -264,6 +264,12 @@ pub struct Capture {
 - query 来源可以是：
   - `queries/<lang>/<name>.scm`（推荐，便于复用/继承）；
   - Scheme 字符串/s-expression（适合内联小 query）。
+- query 文件首部注释支持继承：
+  - `; inherits: a, b`：按顺序把 `a`、`b` 的同名 query 放在本 query 之前；只取同名 query，不跨 query set。
+  - `; extends`：把本 profile 上一次注册的同名 query 放在前面；没有旧 query 时报错。
+  - 指令只在第一个 pattern 之前的注释块里生效；继承在 profile 注册时展开一次，运行时引擎只看到扁平文本；`%query-run` 的 ad-hoc 文本在执行前按同一规则展开。
+  - 父语言必须先注册；未知语言、自继承、父语言缺少同名 query、`; extends` 无旧 query 都返回带语言/query 名的错误。
+  - 继承只复制 query 文本；`capture_faces`、servers 等策略仍由子 profile 自己声明。
 - query 编译以 `(language_id, name, text)` 为键缓存；失败返回 `Result`，错误带行列。
 - query 执行支持 range 限制；highlight 只查视口，indent/textobject 按需查。
 
@@ -409,6 +415,7 @@ pub struct Capture {
 
 - `capture-faces` 是 highlight consumer 的配置，不是 query 本身。
 - `queries` 的值可以是文件路径，也可以是 s-expression/字符串；以 `.scm` 结尾的路径相对会话目录读取。
+- query 源可以以 `; inherits: parent` 复用父语言的同名 query，或以 `; extends` 追加到本语言上一次注册的同名 query；父语言需先注册。
 - `servers` 是列表；一个语言可以多个 server。settings/initializationOptions 以 JSON 字符串传入。
 - 缩进函数仍属于 mode（`indent-line-function`），它消费 `IndentContext`，不塞进 profile。
 - profile 是 Rust 侧数据；它不要求可序列化，也不保存语法树或进程。
@@ -681,7 +688,7 @@ pub struct Capture {
 6. injection consumer + 子 LanguageTree；indent consumer（保留 context 模型）。
 7. textobject/fold/symbol consumer（按需）。
 8. 通用 `%lsp-request` + Scheme 命令；多 server 的诊断/高亮合并策略。
-9. query 继承/覆盖（`; inherits`/`; extends` 或等价机制）。
+9. query 继承/覆盖（`; inherits`/`; extends` 或等价机制）。（已完成）
 10. `language-health` 与错误可见性。
 
 **P2：扩展与性能**
@@ -710,6 +717,7 @@ pub struct Capture {
 | LanguageProfile / Registry | `zako-lang::profile`；builtin Scheme + Scheme 端 `define-language` / `%register-language` |
 | 动态 grammar | `Grammar::Builtin/Dynamic`；`libloading` 加载 `.so/.dll/.dylib`，文件名推导符号或 `path|symbol`，ABI 范围校验；库句柄随 profile 存活 |
 | 通用 query 引擎 | `zako-lang::query::QueryEngine`，cache key 为 `(language, name, source hash)`；`QueryMatch` 保留 match 分组与 directive metadata |
+| query 继承 | 文件首部 `; inherits: a, b` 按顺序展开父语言同名 query；`; extends` 追加本语言上一版同名 query；注册时展开，未知父/自继承/缺同名 query 均报错 |
 | Highlight consumer | `Highlighter` 只做 capture→face→runs；capture 表来自 profile |
 | Document 语言失效 | `Document` 记录 language id；buffer 切换语言时重建 parser/tree |
 | 错误传播 | parse/query 返回 `LanguageError`；`language-health` 暴露 `language:consumer` 错误；无生产路径 `expect` |
@@ -731,7 +739,6 @@ pub struct Capture {
 
 - 嵌套注入（子语言自己的 injections）与注入语言别名；当前只做单层，且 language 必须是已注册 profile id。
 - LSP 的 foldingRange/documentSymbol 尚未接入 typed consumer；当前只消费 tree-sitter query。
-- query `; inherits` / `; extends`。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 

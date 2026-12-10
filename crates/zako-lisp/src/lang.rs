@@ -70,6 +70,7 @@ impl LangState {
     /// reported to the caller; the previous profile stays untouched on error.
     pub fn register_language(&mut self, profile: LanguageProfile) -> Result<(), LanguageError> {
         Document::new(profile.grammar.language(), profile.id.clone())?;
+        let profile = self.registry.resolve_profile(profile)?;
         let id = profile.id.clone();
         // Drop parsers/trees while the old profile (and, for dynamic grammars,
         // its library handle) is still alive.
@@ -194,10 +195,25 @@ impl LangState {
         };
         let text = buffer.rope().to_string();
         let query_text = match source {
-            Some(source) => source,
-            None => profile.query(name).ok_or_else(|| {
-                LanguageError::new(format!("language `{}` has no `{name}` query", profile.id))
-            })?,
+            Some(source) => {
+                match self
+                    .registry
+                    .resolve_query_source(&profile.id, name, source)
+                {
+                    Ok(source) => source,
+                    Err(error) => {
+                        self.errors
+                            .insert(format!("{}:{name}", profile.id), error.to_string());
+                        return Err(error);
+                    }
+                }
+            }
+            None => profile
+                .query(name)
+                .ok_or_else(|| {
+                    LanguageError::new(format!("language `{}` has no `{name}` query", profile.id))
+                })?
+                .to_string(),
         };
         let LangState {
             documents,
@@ -207,7 +223,7 @@ impl LangState {
         } = self;
         let document = document_for(documents, id, &profile, &text, buffer.version)?;
         let tree = tree_of(document)?;
-        let result = query.run(&profile, name, query_text, tree, &text, range);
+        let result = query.run(&profile, name, &query_text, tree, &text, range);
         if let Err(error) = &result {
             errors.insert(format!("{}:{name}", profile.id), error.to_string());
         }
@@ -753,6 +769,71 @@ mod tests {
             .run_query(id, &buffer, "probe", None, None)
             .expect("canary query");
         assert!(!matches.is_empty());
+    }
+
+    #[test]
+    fn inherited_queries_are_resolved_at_registration() {
+        let mut state = LangState::new();
+
+        let mut base = zako_lang::scheme::profile();
+        base.id = "base".to_string();
+        base.queries.clear();
+        base.queries
+            .insert("highlights".to_string(), "(list) @parent".to_string());
+        state.register_language(base).unwrap();
+
+        let mut child = zako_lang::scheme::profile();
+        child.id = "child".to_string();
+        child.queries.clear();
+        child.queries.insert(
+            "highlights".to_string(),
+            "; inherits: base\n(symbol) @child".to_string(),
+        );
+        state.register_language(child).unwrap();
+
+        let mut buffer = buffer("(a)");
+        buffer.language = Some("child".to_string());
+        buffer.version = 1;
+        let matches = state
+            .run_query(
+                zako_core::ids::buffer_from_u64(4),
+                &buffer,
+                "highlights",
+                None,
+                None,
+            )
+            .unwrap();
+        let names: Vec<&str> = matches
+            .iter()
+            .flat_map(|found| found.captures.iter().map(|capture| capture.name.as_str()))
+            .collect();
+        assert!(names.contains(&"parent"));
+        assert!(names.contains(&"child"));
+
+        let ad_hoc = state
+            .run_query(
+                zako_core::ids::buffer_from_u64(4),
+                &buffer,
+                "highlights",
+                Some("; inherits: base\n(symbol) @probe"),
+                None,
+            )
+            .unwrap();
+        assert!(
+            ad_hoc
+                .iter()
+                .any(|found| found.captures.iter().any(|capture| capture.name == "probe"))
+        );
+
+        let mut broken = zako_lang::scheme::profile();
+        broken.id = "child".to_string();
+        broken.queries.clear();
+        broken.queries.insert(
+            "highlights".to_string(),
+            "; inherits: missing\n(symbol) @child".to_string(),
+        );
+        assert!(state.register_language(broken).is_err());
+        assert!(state.profile("child").is_some(), "old profile stays active");
     }
 
     #[test]

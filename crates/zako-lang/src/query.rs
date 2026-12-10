@@ -37,6 +37,52 @@ pub struct QueryMatch {
     pub metadata: QueryMetadata,
 }
 
+/// Leading-comment directives of a query source.
+///
+/// `inherits` pulls the same named query from other language profiles;
+/// `extends` appends to the previously registered query of this profile. Both
+/// are resolved once, when the profile is registered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueryDirectives {
+    pub inherits: Vec<String>,
+    pub extends: bool,
+}
+
+/// Parse `; inherits: a, b` and `; extends` from the comment block before the
+/// first pattern. A directive after the first pattern is ordinary commentary.
+pub fn directives(source: &str) -> Result<QueryDirectives, LanguageError> {
+    let mut found = QueryDirectives::default();
+    for line in source.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(comment) = line.strip_prefix(';') else {
+            break;
+        };
+        let comment = comment.trim();
+        if comment == "extends" {
+            found.extends = true;
+            continue;
+        }
+        let Some(languages) = comment.strip_prefix("inherits:") else {
+            continue;
+        };
+        for language in languages.split(',') {
+            let language = language.trim();
+            if language.is_empty() {
+                return Err(LanguageError::new(
+                    "query `inherits:` directive has an empty language",
+                ));
+            }
+            if !found.inherits.iter().any(|known| known == language) {
+                found.inherits.push(language.to_string());
+            }
+        }
+    }
+    Ok(found)
+}
+
 #[derive(Default)]
 pub struct QueryEngine {
     cache: HashMap<QueryKey, Query>,
@@ -189,6 +235,62 @@ impl<'a> TextPositions<'a> {
 mod tests {
     use super::*;
     use crate::parse::Document;
+
+    #[test]
+    fn directives_are_read_from_the_leading_comment_block() {
+        let parsed = directives(
+            "; inherits: scheme, lisp\n;; a note\n; extends\n(list) @list\n; inherits: ignored\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.inherits, vec!["scheme", "lisp"]);
+        assert!(parsed.extends);
+
+        assert!(directives("; inherits:\n(list) @list").is_err());
+        assert_eq!(
+            directives("(list) @list\n; inherits: late"),
+            Ok(Default::default())
+        );
+    }
+
+    #[test]
+    fn inherited_query_compiles_and_keeps_both_captures() {
+        let mut base = crate::scheme::profile();
+        base.id = "base".to_string();
+        base.queries.clear();
+        base.queries
+            .insert("highlights".to_string(), "(list) @parent".to_string());
+
+        let mut child = crate::scheme::profile();
+        child.id = "child".to_string();
+        child.queries.clear();
+        child.queries.insert(
+            "highlights".to_string(),
+            "; inherits: base\n(symbol) @child".to_string(),
+        );
+
+        let mut registry = crate::profile::LanguageRegistry::with_builtins();
+        registry.register(base);
+        let child = registry.resolve_profile(child).unwrap();
+        let source = child.query("highlights").expect("highlights");
+
+        let mut document = Document::new(child.grammar.language(), child.id.clone()).unwrap();
+        let text = "(a)";
+        let tree = document.reparse(text, 1).unwrap();
+        let mut engine = QueryEngine::default();
+        let matches = engine
+            .run(&child, "highlights", source, tree, text, None)
+            .unwrap();
+        assert!(
+            matches
+                .iter()
+                .any(|found| found.captures.iter().any(|c| c.name == "parent"))
+        );
+        assert!(
+            matches
+                .iter()
+                .any(|found| found.captures.iter().any(|c| c.name == "child"))
+        );
+    }
 
     #[test]
     fn matches_keep_captures_grouped() {
