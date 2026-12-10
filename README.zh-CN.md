@@ -143,7 +143,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
 | `M-d` | 杀到下一个词尾 |
 | `M-Backspace` | 向前杀到上一个词首 |
-| `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
+| `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | 执行命令（支持前缀补全） |
 | `C-x C-e` | eval-last-sexp |

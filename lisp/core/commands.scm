@@ -278,6 +278,10 @@
   (kill-store text direction)
   (set-box! *this-command* 'kill-region))
 
+(define (append-next-kill)
+  (set-box! *this-command* 'kill-region)
+  (message "If the next command is a kill, it will append"))
+
 (define (kill-region)
   (let ((bounds (region)))
     (if bounds
@@ -701,6 +705,9 @@
 (register-command! 'newline-and-indent "Insert a newline and indent." newline-and-indent)
 (register-command! 'indent-for-tab-command "Indent the current line." indent-for-tab-command)
 (register-command! 'set-mark-command "Set the mark at point." set-mark-command)
+(register-command! 'append-next-kill
+                   "Make the next kill append to the previous one."
+                   append-next-kill)
 (register-command! 'kill-region "Kill the active region." kill-region)
 (register-command! 'copy-region "Copy the active region." copy-region)
 (register-command! 'yank "Insert the last killed text." yank)
@@ -732,7 +739,8 @@
 (register-command! 'view-messages "Show the *messages* log." view-messages)
 
 (provide
-  backward-char backward-kill-word backward-word beginning-of-buffer beginning-of-line
+  append-next-kill backward-char backward-kill-word backward-word
+  beginning-of-buffer beginning-of-line
   copy-region delete-backward-char delete-char
   delete-other-windows eval-last-sexp execute-extended-command find-file
   backward-node describe-node forward-char forward-node forward-word

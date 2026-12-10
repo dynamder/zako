@@ -108,6 +108,36 @@
 (run-command 'backward-kill-word)
 (check-echo "backward-kill-word at start" "Beginning of buffer")
 
+;; C-M-w lets the next kill append even after a non-kill command.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha beta")
+(goto-char 0)
+(record-command! 'test-setup)
+(run-command 'kill-word)
+(run-command 'forward-word)
+(run-command 'move-beginning-of-buffer)
+(run-command 'append-next-kill)
+(check-echo "append-next-kill message"
+            "If the next command is a kill, it will append")
+(run-command 'kill-word)
+(check "C-M-w appends next kill" "alpha beta" (kill-ring-ref 0))
+(check-buffer "C-M-w removed rest" "")
+
+;; If the next command is not a kill, C-M-w has no effect.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha beta")
+(goto-char 0)
+(record-command! 'test-setup)
+(run-command 'kill-word)
+(run-command 'set-mark-command)
+(run-command 'append-next-kill)
+(run-command 'set-mark-command)
+(run-command 'kill-word)
+(check "C-M-w ignored by non-kill" " beta" (kill-ring-ref 0))
+(check "kill before C-M-w stays separate" "alpha" (kill-ring-ref 1))
+
 ;; A backward kill-region prepends to the previous kill.
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
@@ -242,3 +272,17 @@
 (handle-key "M-Backspace")
 (check-buffer "M-Backspace key binding" "one ")
 (check "M-Backspace ring entry" "two" (kill-ring-ref 0))
+
+;; C-M-w is bound through the same dispatcher.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha beta")
+(goto-char 0)
+(record-command! 'test-setup)
+(handle-key "M-d")
+(handle-key "C-f")
+(handle-key "C-M-w")
+(check-echo "C-M-w key binding"
+            "If the next command is a kill, it will append")
+(handle-key "M-d")
+(check "C-M-w key binding appends" "alphabeta" (kill-ring-ref 0))

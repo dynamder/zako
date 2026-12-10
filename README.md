@@ -156,7 +156,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `C-d` / `Backspace` (`C-h`) / `C-k` | delete / kill to end of line |
 | `M-d` | kill to end of the next word |
 | `M-Backspace` | kill back to the start of the previous word |
-| `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
+| `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | run command (prefix completion) |
 | `C-x C-e` | eval-last-sexp |

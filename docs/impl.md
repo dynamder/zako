@@ -310,7 +310,9 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
   `kill-region`，下一条命令只看 `last-command = kill-region`，因此**任意**两条相邻
   kill 命令都会 append（`C-k` 接 `M-d`、`M-d` 接 `C-M-k` 等），方向由 mark/point
   决定前插还是后接。`kill-store` 是不改写命令历史的底层写入，`copy-region` 用它：
-  `M-w` 在前一条是 kill 时接上，但自身不延续链。
+  `M-w` 在前一条是 kill 时接上，但自身不延续链。`C-M-w`（`append-next-kill`）只把
+  `this-command` 设成 `kill-region`，所以下一条 kill 一定会接上；下一条不是 kill 时
+  自然失效。
 - `kill-region` 用 `(mark)` 与 point 的先后决定方向；`kill-line` / `kill-word` /
   `kill-sexp` 固定向前，`backward-kill-word` 固定向后。`kill-word` /
   `backward-kill-word` 分别复用 `forward-word` / `backward-word`，中间的空白一并
@@ -325,9 +327,9 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
 - undo：`run-command` 对 `yank-pop` 跳过 `undo-boundary`，使 `C-y M-y` 属于同一组；
   其他 kill 命令仍各自一组。M-x 调用的 `yank-pop` 会被外层 boundary 切开，已知边界。
 - 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、连续 C-k、C-k 接 M-d、M-d 连杀、
-  M-Backspace 前插与跨命令合并、M-w 链、反向前插、重复项 option、上限、行尾空白
-  C-k、回绕、失效、单次 undo、跨 buffer、键位路径）、`kill-line.scm`（行尾换行可
-  yank）。
+  M-Backspace 前插与跨命令合并、M-w 链、`C-M-w` 强制合并与非 kill 后失效、反向前插、
+  重复项 option、上限、行尾空白 C-k、回绕、失效、单次 undo、跨 buffer、键位路径）、
+  `kill-line.scm`（行尾换行可 yank）。
 
 ## 7. 实测
 

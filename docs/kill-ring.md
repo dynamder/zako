@@ -50,6 +50,7 @@
 | `M-d` | `kill-word` | 向前杀到下一个词尾；前导空白一并杀掉；buffer 尾报 `End of buffer` |
 | `M-Backspace` | `backward-kill-word` | 向后杀到上一个词首；中间的空白一并杀掉；buffer 头报 `Beginning of buffer` |
 | `M-w` | `copy-region` | 前一条命令是 kill 时接在环上，否则新起一条；自身不延续 kill 链 |
+| `C-M-w` | `append-next-kill` | 让下一条命令（即使是 `M-w`）接在前一条 kill 上；下一条不是 kill 则无效果 |
 | `C-y` | `yank` | 插入队首；mark 设在插入起点，point 在终点；空 ring 报 `Kill ring is empty` |
 | `M-y` | `yank-pop` | 把上一次 yank 替换成更旧的一项，末尾回绕 |
 | `C-M-k` | `kill-sexp` | scm-mode 下向前杀一个 sexp，走同一套 kill 链规则 |
@@ -66,6 +67,8 @@
 - `M-w`（`kill-ring-save`）在前一条是 kill 时也会接上，但它**不**把
   `this-command` 改成 `kill-region`，所以它后面的命令会新起一条（Emacs 注释里明确
   这样设计，避免误按 M-w 后 C-w 产生两条副本）；
+- `C-M-w`（`append-next-kill`）只把 `this-command` 设成 `kill-region`，因此下一条
+  命令（包括 `M-w`）会接上；如果下一条不是 kill，它照常执行并打断链；
 - `self-insert` / paste / 移动等命令都会刷新 `last-command`，自然打断合并；
 - 空字符串 kill 忽略，不入 ring。
 
@@ -98,7 +101,7 @@
 - `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令。
 - `buffer.scm`：新增 `(mark)` 包装 `%buffer-mark`（无 mark 返回 `#f`），用于判断 kill 方向。
 - `scm.scm`：`kill-sexp` 调用 `kill-text`，与其他 kill 命令共用合并规则。
-- `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d`。
+- `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d` / `M-Backspace` / `C-M-w`。
 
 加载顺序：`minibuffer → kill-ring → commands → … → scm`。
 
@@ -106,10 +109,10 @@
 
 `lisp/tests/collab/kill-ring.scm` 覆盖：空 ring、ring 顺序、连续 `C-k` 合并（含换行）、
 `C-k` 接 `M-d` 的跨命令合并、连续 `M-d`、`M-Backspace` 前插与跨命令合并、前导空白、
-反向 `C-w` 前插、`M-w` 接前一条 kill 但不延续链、重复项与去重 option、上限截断、
-行尾只剩空白时的 `C-k`、`M-y` 替换与回绕、编辑后失效、`yank + yank-pop` 单次 undo、
-跨 buffer 共享、`M-y` / `M-d` / `M-Backspace` 键位路径。`kill-line.scm` 额外验证行尾
-换行可 yank。
+反向 `C-w` 前插、`M-w` 接前一条 kill 但不延续链、`C-M-w` 强制合并与非 kill 后失效、
+重复项与去重 option、上限截断、行尾只剩空白时的 `C-k`、`M-y` 替换与回绕、编辑后失效、
+`yank + yank-pop` 单次 undo、跨 buffer 共享、`M-y` / `M-d` / `M-Backspace` / `C-M-w`
+键位路径。`kill-line.scm` 额外验证行尾换行可 yank。
 
 命令历史敏感的用例必须用 `(run-command 'kill-line)` / `(handle-key "M-d")` 驱动，
 直接调用命令函数不会更新 `last-command`。测试里直接改 buffer 的 setup 也不会更新
@@ -121,12 +124,12 @@
    `alpha\nbeta`；
 2. 输入 `one` 换行 `two`，开头 `C-k` 后再按 `M-d`，`C-y` 应一次取回 `one\ntwo`；
 3. 输入 `alpha beta`，在末尾连按两次 `M-Backspace`，`C-y` 应取回 `alpha beta`；
-4. 按 `M-y` 循环到更旧的 kill，`C-/` 一次撤销整个 yank。
+4. 杀掉一段、随便移动后按 `C-M-w` 再杀一段，`C-y` 应一次取回两段拼接结果；
+5. 按 `M-y` 循环到更旧的 kill，`C-/` 一次撤销整个 yank。
 
 ## 7. 与 Emacs 的差异
 
 - 没有 text properties / `yank-handler`，因此 yank 后不恢复字体、只恢复文本。
-- 没有 `C-M-w`（`append-next-kill`）。
 - `yank-pop` 的有效性由 yank 会话（位置、文本、ring 版本）判断，而不是只比较
   `last-command = yank`；效果更严格，也便于直接调用命令函数的测试。
 - 空字符串 kill 会被忽略；Emacs 31 在 buffer 尾按 `M-d` 会往 ring 里放一个空串。

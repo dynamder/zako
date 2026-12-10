@@ -245,12 +245,14 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 
 - [ ] **D3 kill / yank 与 region 显示**
   
-  - 操作：`C-k` 行尾；在词上按 `M-d`、在词尾按 `M-Backspace`；`Ctrl+Space`（送
-    `C-@`）设 mark，移动后 `C-w` kill、`M-w` copy、`C-y` yank，再按 `M-y` 循环。
+  - 操作：`C-k` 行尾；在词上按 `M-d`、在词尾按 `M-Backspace`；移动后按 `C-M-w`
+    再 kill；`Ctrl+Space`（送 `C-@`）设 mark，移动后 `C-w` kill、`M-w` copy、`C-y`
+    yank，再按 `M-y` 循环。
   - 期望：kill 内容进共享 kill ring；任意相邻 kill 命令都合并（连续 `C-k`、连续
-    `M-d`、`C-k` 后接 `M-d`、`M-Backspace` 反向接上）；`M-w` 在前一条是 kill 时会
-    接上，但自身不延续链；`C-w` 反向选择或 `M-Backspace` 时前插；`C-y` 取最新，
-    `M-y` 依次取更旧并回绕；`C-y M-y C-/` 一次撤掉整段。
+    `M-d`、`C-k` 后接 `M-d`、`M-Backspace` 反向接上）；`C-M-w` 能让下一条 kill 越过
+    中间的非 kill 命令强制接上；`M-w` 在前一条是 kill 时会接上，但自身不延续链；
+    `C-w` 反向选择或 `M-Backspace` 时前插；`C-y` 取最新，`M-y` 依次取更旧并回绕；
+    `C-y M-y C-/` 一次撤掉整段。
     **region 目前没有高亮**（渲染层未接 mark）。若没有高亮无法确认选区，记 ⚠️。
   - 实测：
   - 结论：难以完成测试，但设mark的两个快捷键都不会有Mark Set，手动调用set-mark-command会有

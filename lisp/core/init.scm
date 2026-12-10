@@ -60,6 +60,7 @@
   (define-key global-map (kbd "C-k") 'kill-line)
   (define-key global-map (kbd "M-d") 'kill-word)
   (define-key global-map (kbd "C-@") 'set-mark-command)
+  (define-key global-map (kbd "C-M-w") 'append-next-kill)
   (define-key global-map (kbd "C-w") 'kill-region)
   (define-key global-map (kbd "M-w") 'copy-region)
   (define-key global-map (kbd "C-y") 'yank)
