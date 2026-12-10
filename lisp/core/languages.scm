@@ -14,8 +14,9 @@
 ;;; Queries are a list of `(name . source)` pairs. A source ending in `.scm` is
 ;;; read relative to the session directory; anything else is inline query text.
 ;;; Servers are vectors:
-;;;   #(name command args root-markers language-id [auto-start timeout
-;;;     settings-json initialization-options-json])
+;;;   #(name command args language-id [auto-start timeout settings-json
+;;;     initialization-options-json])
+;;; Workspace roots are global: the session cwd, or its enclosing git root.
 ;;;
 ;;; `grammar` is either a builtin name ("scheme") or a dynamic library path:
 ;;;   "/path/libtree-sitter-json.so"          symbol derived from the file name

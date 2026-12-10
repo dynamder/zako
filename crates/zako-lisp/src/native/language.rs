@@ -26,6 +26,7 @@ fn items(value: &SteelVal) -> Result<Vec<SteelVal>, SteelErr> {
     match value {
         SteelVal::ListV(list) => Ok(list.iter().cloned().collect()),
         SteelVal::VectorV(values) => Ok(values.iter().cloned().collect()),
+        SteelVal::MutableVector(values) => Ok(values.get()),
         SteelVal::Void | SteelVal::BoolV(false) => Ok(Vec::new()),
         _ => Err(err("expected a list or vector")),
     }
@@ -96,7 +97,8 @@ fn parse_capture_faces(
 }
 
 /// A server is a positional vector:
-/// `#(name command args root-markers language-id [auto-start timeout])`.
+/// `#(name command args language-id [auto-start timeout settings-json
+///   initialization-options-json])`.
 fn parse_servers(value: &SteelVal) -> Result<Vec<ServerSpec>, SteelErr> {
     let mut servers = Vec::new();
     for entry in items(value)? {
@@ -111,33 +113,30 @@ fn parse_servers(value: &SteelVal) -> Result<Vec<ServerSpec>, SteelErr> {
         if let Some(args) = fields.get(2) {
             server.args = strings(args)?;
         }
-        if let Some(markers) = fields.get(3) {
-            server.root_markers = strings(markers)?;
-        }
-        if let Some(language_id) = fields.get(4) {
+        if let Some(language_id) = fields.get(3) {
             let language_id = string(language_id)?;
             if !language_id.is_empty() {
                 server.language_id = Some(language_id);
             }
         }
-        if let Some(auto_start) = fields.get(5) {
+        if let Some(auto_start) = fields.get(4) {
             server.auto_start = match auto_start {
                 SteelVal::BoolV(value) => *value,
                 _ => true,
             };
         }
-        if let Some(timeout) = fields.get(6)
+        if let Some(timeout) = fields.get(5)
             && let Some(timeout) = timeout.as_usize()
         {
             server.timeout_ms = timeout as u64;
         }
-        if let Some(settings) = fields.get(7).and_then(text)
+        if let Some(settings) = fields.get(6).and_then(text)
             && !settings.is_empty()
         {
             server.settings = serde_json::from_str(settings)
                 .map_err(|error| err(format!("invalid server settings JSON: {error}")))?;
         }
-        if let Some(options) = fields.get(8).and_then(text)
+        if let Some(options) = fields.get(7).and_then(text)
             && !options.is_empty()
         {
             server.initialization_options = serde_json::from_str(options)

@@ -4,12 +4,22 @@
 (if (string=? (%getenv "ZAKO_LSP_COMMAND") "")
     #t
     (begin
+      (define-language
+        "lsp-test" "scheme" "scheme" '("scm") '() '()
+        (list (vector "lsp-test" (%getenv "ZAKO_LSP_COMMAND")
+                      '("lisp/tests/fake-lsp.py") "scheme" #t 3000
+                      "{\"steel\":{\"diagnostics\":true}}" "null")))
       (set-buffer (visit-file "target/lsp-work/sample.scm"))
+      (%set-buffer-language! (current-buffer) "lsp-test")
       (lsp-start)
       (check-echo "running" "LSP: running")
       (lsp-capabilities)
       (check-echo "capabilities"
                   "LSP: encoding=utf-16 save=yes hover=yes definition=yes symbols=yes folding=yes")
+      (check "lsp configuration" "{\"diagnostics\":true}"
+             (lsp-configuration "steel"))
+      (check "lsp dotted configuration" "true"
+             (lsp-configuration "steel.diagnostics"))
       (check "lsp folding ranges" 1 (length (folds)))
       (check "lsp document symbols" 2 (length (symbols)))
       (goto-char 2)

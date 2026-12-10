@@ -33,6 +33,13 @@
                                 " symbols=" (if (vector-ref value 4) "yes" "no")
                                 " folding=" (if (vector-ref value 6) "yes" "no"))))))
 
+(define (lsp-configuration section)
+  (with-handler
+    (lambda (error)
+      (message (string-append "LSP: " (value->string error)))
+      #f)
+    (%lsp-configuration (current-buffer) section)))
+
 ;; Generic request: METHOD plus a JSON params string. This is the extension
 ;; point that keeps Rust from growing one native per LSP method.
 (define (lsp-request method params)
@@ -133,5 +140,5 @@
                    lsp-show-diagnostics)
 
 (provide
-  lsp-capabilities lsp-goto-definition lsp-hover lsp-request lsp-show-diagnostics
-  lsp-start lsp-status lsp-stop)
+  lsp-capabilities lsp-configuration lsp-goto-definition lsp-hover lsp-request
+  lsp-show-diagnostics lsp-start lsp-status lsp-stop)

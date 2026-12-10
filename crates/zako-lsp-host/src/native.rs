@@ -192,27 +192,18 @@ fn symbol_row(symbol: &Symbol) -> SteelVal {
     ])
 }
 
-/// Nearest ancestor carrying one of the spec's root markers, with all required
-/// entries present. Falls back to the file's directory.
-fn project_root(file: &Path, spec: &ServerSpec) -> Option<PathBuf> {
-    let parent = file.parent()?;
-    let mut dir = parent;
+/// The editor's workspace is the directory zako was started in. Inside a git
+/// checkout it is the nearest ancestor containing `.git`, which may be a file
+/// for worktrees and submodules.
+fn workspace_root(cwd: &Path) -> PathBuf {
+    let mut dir = cwd;
     loop {
-        let marker = spec.root_markers.is_empty()
-            || spec
-                .root_markers
-                .iter()
-                .any(|marker| dir.join(marker).exists());
-        let required = spec
-            .required_root_patterns
-            .iter()
-            .all(|pattern| dir.join(pattern).exists());
-        if marker && required {
-            return Some(dir.to_path_buf());
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
         }
         match dir.parent() {
-            Some(next) => dir = next,
-            None => return Some(parent.to_path_buf()),
+            Some(parent) => dir = parent,
+            None => return cwd.to_path_buf(),
         }
     }
 }
@@ -235,18 +226,18 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         let state = start_state.clone();
         move |buffer: usize| -> Result<String, SteelErr> {
             let id = id_of(buffer);
-            let (profile, path, globals) = {
+            let (profile, globals) = {
                 let editor = rt.editor.lock();
                 let buffer = editor.buffer(id).map_err(core_err)?;
+                if buffer.file.is_none() {
+                    return Err(err("buffer has no file"));
+                }
                 let profile = rt
                     .profile_for_buffer(buffer)
                     .ok_or_else(|| err("no language profile for this buffer"))?;
-                let path = buffer
-                    .file
-                    .clone()
-                    .ok_or_else(|| err("buffer has no file"))?;
-                (profile, path, rt.globals())
+                (profile, rt.globals())
             };
+            let root = workspace_root(&rt.cwd);
 
             let mut specs = profile.servers.clone();
             if specs.is_empty() {
@@ -259,10 +250,6 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 if spec.language_id.is_none() {
                     spec.language_id = Some(profile.lsp_language_id.clone());
                 }
-                let Some(root) = project_root(&path, &spec) else {
-                    failures.push(format!("{}: no workspace root", spec.name));
-                    continue;
-                };
                 let key: SessionKey = (spec.name.clone(), root.clone());
                 if let Some(session) = state.session(&key) {
                     state.register(
@@ -391,6 +378,17 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 zako_lisp::native::b(capabilities.references),
                 zako_lisp::native::b(capabilities.folding_ranges),
             ]))
+        }
+    });
+
+    let configuration_state = state.clone();
+    prim(engine, &rt, "%lsp-configuration", move |_rt| {
+        let state = configuration_state.clone();
+        move |buffer: usize, section: String| -> Result<String, SteelErr> {
+            let session = state
+                .session_for_buffer(id_of(buffer))
+                .ok_or_else(|| err("no language server"))?;
+            Ok(session.configuration(&section).to_string())
         }
     });
 
@@ -644,4 +642,21 @@ fn first_location(result: &Value) -> Option<Location> {
         ),
         (end.get("line")?.as_u64()?, end.get("character")?.as_u64()?),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_root_uses_the_git_ancestor() {
+        let base = std::env::temp_dir().join(format!("zako-workspace-{}", std::process::id()));
+        let repo = base.join("repo");
+        let sub = repo.join("src/nested");
+        std::fs::create_dir_all(&sub).expect("create tree");
+        std::fs::write(repo.join(".git"), "gitdir: elsewhere").expect("write .git file");
+
+        assert_eq!(workspace_root(&sub), repo);
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

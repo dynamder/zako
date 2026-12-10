@@ -329,7 +329,7 @@ fn reply_for(inner: &Arc<Inner>, method: &str, params: Option<&Value>) -> Value 
 /// Resolve a configuration section, supporting both a flat key and a dotted
 /// path (`steel.diagnostics`). Missing sections answer `null`, as the spec
 /// allows.
-fn settings_for(settings: &Value, section: &str) -> Value {
+pub fn settings_for(settings: &Value, section: &str) -> Value {
     if section.is_empty() {
         return settings.clone();
     }

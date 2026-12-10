@@ -103,6 +103,7 @@ pub struct Session {
     client: Client,
     sync: SyncKind,
     timeout: Duration,
+    settings: Value,
     sync_tx: Sender<SyncMessage>,
     /// `(version, language)` already queued, so redisplay does not resend them.
     queued: Mutex<HashMap<String, (u64, String)>>,
@@ -174,6 +175,7 @@ impl Session {
             client,
             sync,
             timeout: Duration::from_millis(spec.timeout_ms.max(1)),
+            settings: spec.settings.clone(),
             sync_tx,
             queued: Mutex::new(HashMap::new()),
             open_uris: Mutex::new(HashSet::new()),
@@ -287,6 +289,10 @@ impl Session {
 
     pub fn char_at(&self, buffer: &Buffer, line: u64, character: u64) -> CharPos {
         char_at(buffer, line, character, self.capabilities.encoding)
+    }
+
+    pub fn configuration(&self, section: &str) -> Value {
+        zako_lsp::client::settings_for(&self.settings, section)
     }
 }
 

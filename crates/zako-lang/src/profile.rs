@@ -23,11 +23,6 @@ pub struct ServerSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub language_id: Option<String>,
-    /// Ancestor entries (files or directories) used to find the workspace root.
-    /// The first marker that exists wins; order is priority.
-    pub root_markers: Vec<String>,
-    /// Entries that must exist directly under the chosen root.
-    pub required_root_patterns: Vec<String>,
     pub initialization_options: Value,
     /// Answer source for `workspace/configuration`.
     pub settings: Value,
@@ -43,8 +38,6 @@ impl ServerSpec {
             args: Vec::new(),
             env: Vec::new(),
             language_id: None,
-            root_markers: vec![".git".to_string()],
-            required_root_patterns: Vec::new(),
             initialization_options: Value::Null,
             settings: Value::Null,
             timeout_ms: 3_000,

@@ -318,8 +318,6 @@ pub struct Capture {
 | `name` | server 名，用于复用/状态 |
 | `command` / `args` / `env` | 进程启动 |
 | `language_id` | 覆盖 profile 的 `lsp_language_id` |
-| `root_markers` | 文件/glob，列表顺序即优先级 |
-| `required_root_patterns` | 启动前校验 root 直接子项 |
 | `initialization_options` | 任意 JSON 可表示值 |
 | `settings` | `workspace/configuration` 的应答源 |
 | `capabilities_override` | 追加/覆盖 client capabilities |
@@ -327,7 +325,9 @@ pub struct Capture {
 | `timeout` | 单请求超时 |
 | `auto_start` | 模式激活时是否自动启动 |
 
-`SessionKey = (server_name, root_path)`。多个 buffer、多个 mode 可以共享同一个 session；同一语言可以绑定多个 ServerSpec。
+`SessionKey = (server_name, workspace_root)`。多个 buffer、多个 mode 可以共享同一个 session；同一语言可以绑定多个 ServerSpec。
+
+`workspace_root` 是全局概念，不由 server 配置：取 zako 启动时的当前目录；如果该目录位于 git 仓库内，取最近的包含 `.git` 的祖先（`.git` 可以是文件，用于 worktree/submodule）；否则就是当前目录。
 
 ---
 
@@ -371,7 +371,7 @@ pub struct Capture {
 | `%lsp-folds` | buffer id | `Result<Vec<FoldRange>>` | `textDocument/foldingRange`；行号直接是 LSP 行号 |
 | `%lsp-symbols` / `%lsp-symbol-at` | buffer id, position? | `Result<Vec<Symbol>>` / `Result<Option<Symbol>>` | `textDocument/documentSymbol`；兼容 hierarchical 与 flat 结果 |
 | `%lsp-diagnostics` | buffer id / path | `Vec<Diagnostic>` | 最近一次发布的诊断 |
-| `%lsp-configuration` | ServerId, section | `Value` | 从缓存的 settings 读取；不回调 Scheme |
+| `%lsp-configuration` | buffer id, section | `Result<String>` | 从会话缓存的 settings 读取，返回 JSON；支持 `a.b` 路径 |
 
 协议层职责：
 
@@ -410,9 +410,9 @@ pub struct Capture {
     (number   . number)
     (function . function))
   (list
-    ;; #(name command args root-markers language-id [auto-start timeout
-    ;;   settings-json initialization-options-json])
-    (vector "steel" "steel-language-server" '() '(".git") "scheme")))
+    ;; #(name command args language-id [auto-start timeout settings-json
+    ;;   initialization-options-json])
+    (vector "steel" "steel-language-server" '() "scheme")))
 ```
 
 要点：
@@ -567,7 +567,7 @@ pub struct Capture {
 - query 编译失败；
 - server 命令不存在；
 - `initialize` 被拒绝/超时；
-- `required-root-patterns` 不匹配；
+- workspace root 不存在或不可读；
 - 位置编码不支持/回退；
 - 文档同步失败。
 
@@ -702,7 +702,7 @@ pub struct Capture {
 
 11. 动态 grammar loader（ABI 校验、信任/安全策略）。
 12. parse 后台化/可视区解析；高亮边界表优化。
-13. 多 workspace/多 root；复杂嵌入语言的 LSP 路由。
+13. workspace root 固定为 cwd/git root；复杂嵌入语言的 LSP 路由。
 14. 主题/capture 映射的用户覆盖；query 调试工具。
 
 ### 13.3 验收
@@ -741,12 +741,14 @@ pub struct Capture {
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 回复未应用并上报事件；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存 |
 | LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
+| LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
+| workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
 | 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、didSave/didClose、多来源诊断 |
 
 尚未完成：
 
-- `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
+- workspace edit 应用、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 
 ---
@@ -809,7 +811,8 @@ pub struct Capture {
 - nvim-lspconfig 已退化为 `lsp/*.lua` 数据仓库，旧 `require('lspconfig')` 框架废弃。
   - [nvim-lspconfig](https://github.com/neovim/nvim-lspconfig)
 
-**借鉴**：query 目录 + 继承/覆盖；parser 动态加载；`vim.lsp.config` 的合并顺序与 `root_markers`；session 按 name+root 复用；多 server。
+**借鉴**：query 目录 + 继承/覆盖；parser 动态加载；`vim.lsp.config` 的合并顺序；session 按 name+root 复用；多 server。
+**不借鉴**：`root_markers` 自动探测；zako 的 workspace root 固定为 cwd 或 git root。
 **不借鉴**：老 nvim-treesitter 把 highlight/indent 放进插件的模块系统（与核心/ABI 双重耦合）。
 
 ### 14.3 Helix
@@ -850,7 +853,7 @@ pub struct Capture {
 4. **LSP 功能范围**：首期是否只做 diagnostics/definition/hover，还是同时做 completion/documentSymbol；通用 `%lsp-request` 的 JSON 表示如何与 Scheme 值互转。
 5. **query directive 支持**：是否支持 `#set!` 元数据（injection.language/priority/conceal）；不支持则 Helix/Neovim 风格 query 不能直接复用。
 6. **parse 线程**：何时把 parse 移出 owner 线程；移动后 tree/版本一致性如何保证。
-7. **多 workspace / 多 root**：首期是否只支持一个 workspace root；多 root 的 UI 与 session 管理。
+7. **workspace root**：已定案为 zako 启动 cwd；在 git 仓库内取 git root。暂不支持多 root。
 8. **嵌入语言的 LSP**：按范围路由到不同 server，还是首期只对主语言启动。
 9. **打包**：grammar 动态库随二进制分发，还是首次运行下载/编译；与离线环境的关系。
 10. **Scheme API 形态**：`define-language` 是宏还是函数；profile 是 plist/alist/struct；如何做局部 override 与继承。
