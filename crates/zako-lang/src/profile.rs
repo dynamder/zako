@@ -117,6 +117,8 @@ impl LanguageProfile {
 #[derive(Default)]
 pub struct LanguageRegistry {
     profiles: Vec<std::sync::Arc<LanguageProfile>>,
+    /// Injection queries often use a short name that is not the profile id.
+    aliases: HashMap<String, String>,
 }
 
 impl LanguageRegistry {
@@ -189,11 +191,16 @@ impl LanguageRegistry {
                     "language `{profile_id}` query `{name}` inherits itself"
                 )));
             }
-            let parent = self.by_id(&parent_id).ok_or_else(|| {
+            let parent = self.by_name(&parent_id).ok_or_else(|| {
                 LanguageError::new(format!(
                     "language `{profile_id}` query `{name}` inherits unknown language `{parent_id}`"
                 ))
             })?;
+            if parent.id == profile_id {
+                return Err(LanguageError::new(format!(
+                    "language `{profile_id}` query `{name}` inherits itself through `{parent_id}`"
+                )));
+            }
             let parent_source = parent.query(name).ok_or_else(|| {
                 LanguageError::new(format!(
                     "language `{profile_id}` query `{name}` inherits `{parent_id}`, which has no `{name}` query"
@@ -207,6 +214,25 @@ impl LanguageRegistry {
 
     pub fn by_id(&self, id: &str) -> Option<std::sync::Arc<LanguageProfile>> {
         self.profiles.iter().find(|entry| entry.id == id).cloned()
+    }
+
+    /// Resolve a profile id, an explicit alias, or an LSP language id.
+    pub fn by_name(&self, name: &str) -> Option<std::sync::Arc<LanguageProfile>> {
+        if let Some(profile) = self.by_id(name) {
+            return Some(profile);
+        }
+        if let Some(id) = self.aliases.get(name) {
+            return self.by_id(id);
+        }
+        self.profiles
+            .iter()
+            .find(|entry| entry.lsp_language_id == name)
+            .cloned()
+    }
+
+    /// Alias used by injection queries. The target may be registered later.
+    pub fn register_alias(&mut self, alias: impl Into<String>, language: impl Into<String>) {
+        self.aliases.insert(alias.into(), language.into());
     }
 
     pub fn by_path(&self, path: &str) -> Option<std::sync::Arc<LanguageProfile>> {
@@ -306,6 +332,27 @@ mod tests {
         let source = extended.query("highlights").expect("highlights");
         assert!(source.contains("(symbol) @parent"));
         assert!(source.contains("(list) @child"));
+    }
+
+    #[test]
+    fn aliases_and_lsp_language_ids_resolve_to_a_profile() {
+        let mut registry = LanguageRegistry::with_builtins();
+        let mut base = profile("base", "(symbol) @parent");
+        base.lsp_language_id = "base-lsp".to_string();
+        registry.register(base);
+        registry.register_alias("short", "base");
+
+        assert_eq!(registry.by_name("short").expect("alias").id, "base");
+        assert_eq!(
+            registry.by_name("base-lsp").expect("lsp language id").id,
+            "base"
+        );
+
+        let child = registry
+            .resolve_profile(profile("child", "; inherits: short\n(list) @child"))
+            .expect("alias inheritance");
+        let source = child.query("highlights").expect("highlights");
+        assert!(source.contains("(symbol) @parent"));
     }
 
     #[test]

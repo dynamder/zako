@@ -420,6 +420,7 @@ pub struct Capture {
 - `capture-faces` 是 highlight consumer 的配置，不是 query 本身。
 - `queries` 的值可以是文件路径，也可以是 s-expression/字符串；以 `.scm` 结尾的路径相对会话目录读取。
 - query 源可以以 `; inherits: parent` 复用父语言的同名 query，或以 `; extends` 追加到本语言上一次注册的同名 query；父语言需先注册。
+- 注入 query 里的语言名先按 profile id、再按显式 alias、最后按 `lsp_language_id` 解析；alias 用 `(define-language-alias "short" "full-id")` 注册。
 - `servers` 是列表；一个语言可以多个 server。settings/initializationOptions 以 JSON 字符串传入。
 - 缩进函数仍属于 mode（`indent-line-function`），它消费 `IndentContext`，不塞进 profile。
 - profile 是 Rust 侧数据；它不要求可序列化，也不保存语法树或进程。
@@ -729,7 +730,8 @@ pub struct Capture {
 | 错误传播 | parse/query 返回 `LanguageError`；`language-health` 暴露 `language:consumer` 错误；无生产路径 `expect` |
 | 通用 query 原语 | `%query-run`、`%injections`、`%syntax-errors`、`%language-health`、`%language-profiles`、`%language-id`、`%language-for-path` |
 | injection 事实 | `%injections` 返回 `(language, range)`；match 分组保证 language/content 成对 |
-| injection 子语言树 | 按注入范围建立子 `Document`，用子 profile 的 highlights 高亮，偏移回父 buffer 后与主语言合并；单层、最多 64 个范围 |
+| injection 子语言树 | 按注入范围建立子 `Document`，递归消费子语言自己的 injections；偏移逐层换算回父 buffer 后合并主语言高亮；总范围上限 64 |
+| injection 语言别名 | 按 profile id → `define-language-alias` 显式别名 → `lsp_language_id` 解析 |
 | typed consumers | `%folds` / `%textobjects` / `%symbols`；`folds`、`textobjects`、`symbols` query；Scheme 提供 `mark-textobject`、`mark-symbol`、`show-folds`、`show-symbols` |
 | auto-mode 单一来源 | `auto-mode-alist` 按 profile 的 file-types 选择 mode，不再维护第二份后缀表 |
 | LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退环境变量 |
@@ -744,7 +746,6 @@ pub struct Capture {
 
 尚未完成：
 
-- 嵌套注入（子语言自己的 injections）与注入语言别名；当前只做单层，且 language 必须是已注册 profile id。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 

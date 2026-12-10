@@ -234,6 +234,9 @@
   '(("keyword" . "keyword"))
   '())
 
+(check "language alias" "canary-alias"
+       (define-language-alias "canary-alias" "canary"))
+
 (let ((buffer (get-buffer-create "canary.canary")))
   (set-buffer buffer)
   (insert "(hello world)")

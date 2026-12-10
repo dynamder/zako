@@ -237,6 +237,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
 
+    prim(engine, &rt, "%register-language-alias", |rt| {
+        move |alias: String, language: String| -> bool {
+            rt.lang.lock().register_language_alias(alias, language);
+            true
+        }
+    });
+
     prim(engine, &rt, "%query-run", |rt| {
         move |buffer: usize,
               name: String,

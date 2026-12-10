@@ -9,7 +9,7 @@
 //! and the highlight consumer. A language switch rebuilds the parser rather
 //! than reusing a tree from another grammar.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use zako_core::highlight::{HighlightLayer, HighlightRun};
@@ -90,6 +90,10 @@ impl LangState {
 
     pub fn profile_for_path(&self, path: &str) -> Option<Arc<LanguageProfile>> {
         self.registry.by_path(path)
+    }
+
+    pub fn register_language_alias(&mut self, alias: String, language: String) {
+        self.registry.register_alias(alias, language);
     }
 
     pub fn profiles(&self) -> Vec<Arc<LanguageProfile>> {
@@ -499,54 +503,130 @@ impl LangState {
             );
         }
         let mut old = self.children.remove(&id).unwrap_or_default();
-        let mut children = Vec::new();
-        for injection in injections.into_iter().take(MAX_INJECTIONS) {
-            if injection.range.start >= injection.range.end
-                || injection.range.end > CharPos::new(text_len)
-            {
-                continue;
+        let mut old: HashMap<(String, CharRange), ChildDocument> = old
+            .drain(..)
+            .map(|child| ((child.language_id.clone(), child.range), child))
+            .collect();
+        let children = {
+            let LangState {
+                registry,
+                query,
+                errors,
+                ..
+            } = self;
+            let health_key = format!("{}:injections", profile.id);
+            let mut children = Vec::new();
+            let mut seen = HashSet::new();
+            let mut pending = VecDeque::new();
+            for injection in injections {
+                if injection.range.start >= injection.range.end
+                    || injection.range.end > CharPos::new(text_len)
+                {
+                    continue;
+                }
+                let Some(child_profile) = registry.by_name(&injection.language) else {
+                    errors.insert(
+                        health_key.clone(),
+                        format!(
+                            "language `{}` injects unknown language `{}`",
+                            profile.id, injection.language
+                        ),
+                    );
+                    continue;
+                };
+                let child_text = char_slice(text, injection.range);
+                if child_text.trim().is_empty() {
+                    continue;
+                }
+                pending.push_back((child_profile, injection.range, child_text));
             }
-            let Some(child_profile) = self.registry.by_id(&injection.language) else {
-                self.errors.insert(
-                    format!("{}:injections", profile.id),
-                    format!("unknown injection language `{}`", injection.language),
-                );
-                continue;
-            };
-            let child_text = char_slice(text, injection.range);
-            if child_text.trim().is_empty() {
-                continue;
-            }
-            let existing = old.iter().position(|child| {
-                child.language_id == child_profile.id && child.range == injection.range
-            });
-            let mut child = match existing {
-                Some(index) => old.remove(index),
-                None => {
-                    match Document::new(child_profile.grammar.language(), child_profile.id.clone())
-                    {
-                        Ok(document) => ChildDocument {
-                            language_id: child_profile.id.clone(),
-                            range: injection.range,
-                            text: child_text.clone(),
-                            document,
-                        },
-                        Err(error) => {
-                            self.errors
-                                .insert(format!("{}:injections", profile.id), error.to_string());
-                            continue;
+
+            while let Some((child_profile, absolute, child_text)) = pending.pop_front() {
+                if children.len() >= MAX_INJECTIONS {
+                    errors.insert(
+                        health_key.clone(),
+                        format!("injection ranges truncated to {MAX_INJECTIONS}"),
+                    );
+                    break;
+                }
+                if !seen.insert((child_profile.id.clone(), absolute)) {
+                    continue;
+                }
+                let mut child = match old.remove(&(child_profile.id.clone(), absolute)) {
+                    Some(child) => child,
+                    None => {
+                        match Document::new(
+                            child_profile.grammar.language(),
+                            child_profile.id.clone(),
+                        ) {
+                            Ok(document) => ChildDocument {
+                                language_id: child_profile.id.clone(),
+                                range: absolute,
+                                text: String::new(),
+                                document,
+                            },
+                            Err(error) => {
+                                errors.insert(health_key.clone(), error.to_string());
+                                continue;
+                            }
                         }
                     }
+                };
+                if let Err(error) = child.document.reparse(&child_text, version) {
+                    errors.insert(health_key.clone(), error.to_string());
+                    continue;
                 }
-            };
-            if let Err(error) = child.document.reparse(&child_text, version) {
-                self.errors
-                    .insert(format!("{}:injections", profile.id), error.to_string());
-                continue;
+                child.text = child_text;
+
+                let nested = child.document.tree().map_or_else(
+                    || Err(LanguageError::new("document has no tree after parsing")),
+                    |tree| {
+                        zako_lang::injection::injections(query, &child_profile, tree, &child.text)
+                    },
+                );
+                match nested {
+                    Ok(found) => {
+                        let child_len = child.text.chars().count();
+                        for injection in found {
+                            if injection.range.start >= injection.range.end
+                                || injection.range.end > CharPos::new(child_len)
+                            {
+                                continue;
+                            }
+                            let Some(nested_profile) = registry.by_name(&injection.language) else {
+                                errors.insert(
+                                    health_key.clone(),
+                                    format!(
+                                        "language `{}` injects unknown language `{}`",
+                                        child_profile.id, injection.language
+                                    ),
+                                );
+                                continue;
+                            };
+                            let nested_text = char_slice(&child.text, injection.range);
+                            if nested_text.trim().is_empty() {
+                                continue;
+                            }
+                            pending.push_back((
+                                nested_profile,
+                                CharRange::new(
+                                    CharPos::new(
+                                        absolute.start.get() + injection.range.start.get(),
+                                    ),
+                                    CharPos::new(absolute.start.get() + injection.range.end.get()),
+                                ),
+                                nested_text,
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        errors.insert(health_key.clone(), error.to_string());
+                    }
+                }
+                children.push(child);
             }
-            child.text = child_text;
-            children.push(child);
-        }
+            children
+        };
         self.children.insert(id, children);
 
         let LangState {
@@ -834,6 +914,74 @@ mod tests {
         );
         assert!(state.register_language(broken).is_err());
         assert!(state.profile("child").is_some(), "old profile stays active");
+    }
+
+    #[test]
+    fn nested_injections_use_absolute_parent_offsets() {
+        let mut state = LangState::new();
+
+        let mut host = zako_lang::scheme::profile();
+        host.id = "host".to_string();
+        host.queries
+            .insert("highlights".to_string(), "(quote) @constant".to_string());
+        host.queries.insert(
+            "injections".to_string(),
+            "((quote (list) @injection.content) (#set! injection.language \"middle\"))".to_string(),
+        );
+        state.register_language(host).unwrap();
+
+        let mut middle = zako_lang::scheme::profile();
+        middle.id = "middle".to_string();
+        middle
+            .queries
+            .insert("highlights".to_string(), "(symbol) @operator".to_string());
+        middle.queries.insert(
+            "injections".to_string(),
+            "((list) @injection.content (#set! injection.language \"leaf-alias\"))".to_string(),
+        );
+        state.register_language(middle).unwrap();
+
+        let mut leaf = zako_lang::scheme::profile();
+        leaf.id = "leaf".to_string();
+        leaf.queries
+            .insert("highlights".to_string(), "(number) @number".to_string());
+        state.register_language(leaf).unwrap();
+        state.register_language_alias("leaf-alias".to_string(), "leaf".to_string());
+
+        let mut editor = Editor::new((80, 24));
+        let id = editor.create_buffer("host.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("'(+ 1 2)\n");
+            buffer.language = Some("host".to_string());
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        for name in ["number", "constant", "operator"] {
+            editor.faces.define(name, Face::default());
+        }
+
+        state.refresh(&mut editor);
+
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let number = editor.faces.id("number").expect("number face");
+        let one = CharPos::new("'(+ 1 2)".find('1').expect("one"));
+        assert!(
+            layer
+                .runs
+                .iter()
+                .any(|run| run.face == number && run.start <= one && one < run.end),
+            "nested highlight missing at {one:?}: {:?}",
+            layer.runs
+        );
+        let children = state.children.get(&id).expect("children");
+        assert_eq!(children.len(), 2);
+        assert!(children.iter().any(|child| {
+            child.language_id == "leaf"
+                && child.range == CharRange::new(CharPos::new(1), CharPos::new(8))
+        }));
     }
 
     #[test]

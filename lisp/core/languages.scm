@@ -26,6 +26,12 @@
       id
       #f))
 
+;; Injection queries often name a language differently from its profile id.
+(define (define-language-alias alias language)
+  (if (%register-language-alias alias language)
+      alias
+      #f))
+
 (define (language-id)
   (%language-id (current-buffer)))
 
@@ -152,7 +158,8 @@
 (register-command! 'show-folds "Show the number of foldable ranges." show-folds)
 (register-command! 'show-symbols "Show the number of symbols." show-symbols)
 
-(provide check-syntax define-language folds language-health language-id
-         language-profiles mark-symbol mark-textobject mark-textobject-inner
-         set-lsp-folds-source! set-lsp-symbol-at-source! set-lsp-symbols-source!
-         show-folds show-symbols symbol-at symbols textobject-names textobjects)
+(provide check-syntax define-language define-language-alias folds language-health
+         language-id language-profiles mark-symbol mark-textobject
+         mark-textobject-inner set-lsp-folds-source! set-lsp-symbol-at-source!
+         set-lsp-symbols-source! show-folds show-symbols symbol-at symbols
+         textobject-names textobjects)
