@@ -1,5 +1,13 @@
 # 语言功能设计：tree-sitter + LSP
 
+> 本文是 M6 阶段的实现记录与当时取舍。目标架构、总体设计原则与调研参考见
+> [`language-architecture.md`](language-architecture.md)；两者冲突时以后者为准。
+>
+> 后续通用化进展：`LanguageProfile`/`LanguageRegistry`、独立 `QueryEngine`、
+> 按 `(buffer, language)` 失效的 `Document`、`Result` 错误传播，以及 LSP 的
+> `ServerSpec`、多会话、能力/位置编码协商、`didOpen/didChange/didSave/didClose`
+> 已落地。当前实现状态见架构文档 §13.4；本文以下内容保持 M6 原貌。
+
 本文是 M6 阶段的详细设计。决策输入见对话记录：tree-sitter 作为**唯一语法源**；
 grammar 采用「静态核心 + 动态扩展」，当前只做 Scheme；LSP 首期做**诊断 + 跳转 + hover**；
 `lisp/core` 从 `load` 平铺命名空间改为 **`require` 模块**（热重载问题后续单独处理）。

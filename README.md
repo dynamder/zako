@@ -231,7 +231,8 @@ lisp/tests            Scheme assertion scripts, fixtures, fake LSP server
 - [Implementation notes](docs/impl.md)
 - [Collaboration and the session daemon](docs/collaboration.md)
 - [scm-mode](docs/scheme-mode.md)
-- [Language support and LSP](docs/language.md)
+- [Language architecture and design principles](docs/language-architecture.md)
+- [Language support and LSP (M6 implementation record)](docs/language.md)
 - [Manual acceptance checklist](docs/acceptance.md)
 - [Testing](docs/testing.md)
 

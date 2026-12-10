@@ -524,4 +524,6 @@ lisp/
 GUI、soft wrap、variable-pitch、包管理器、多 frame、indirect buffer、
 text properties、Elisp 兼容层、Windows 以外的深度终端矩阵。
 
-tree-sitter 与 LSP 原本列在这里；M6 之后已纳入 v0.1，见 `language.md`。
+tree-sitter 与 LSP 原本列在这里；M6 之后已纳入 v0.1。目标架构见
+[`language-architecture.md`](language-architecture.md)，实现记录见
+[`language.md`](language.md)。

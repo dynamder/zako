@@ -4,9 +4,10 @@
 显示的函数式性质、客户端消息模型，以及多客户端/多会话的底座设计。
 
 每节末尾的 **状态** 标注该部分是否已落地；文末的迁移表记录整体进度。行为规范仍在
-[`design.md`](design.md)，语言与测试细节在 [`language.md`](language.md)、
-[`testing.md`](testing.md)。TUI/CLI 协作、私有 context buffer 与 daemon 传输的
-最终方案见 [`collaboration.md`](collaboration.md)。
+[`design.md`](design.md)，语言架构在 [`language-architecture.md`](language-architecture.md)，
+M6 实现细节在 [`language.md`](language.md)，测试细节在 [`testing.md`](testing.md)。
+TUI/CLI 协作、私有 context buffer 与 daemon 传输的最终方案见
+[`collaboration.md`](collaboration.md)。
 
 ## 0. 一句话
 
