@@ -48,6 +48,7 @@
 | `C-w` | `kill-region` | 杀 mark 与 point 之间的文本；方向决定 append 的前插/后接；清 mark |
 | `C-k` | `kill-line` | 杀到行尾；若其后只有空格/tab，则连换行一起杀；buffer 尾报 `End of buffer` |
 | `M-d` | `kill-word` | 向前杀到下一个词尾；前导空白一并杀掉；buffer 尾报 `End of buffer` |
+| `M-Backspace` | `backward-kill-word` | 向后杀到上一个词首；中间的空白一并杀掉；buffer 头报 `Beginning of buffer` |
 | `M-w` | `copy-region` | 前一条命令是 kill 时接在环上，否则新起一条；自身不延续 kill 链 |
 | `C-y` | `yank` | 插入队首；mark 设在插入起点，point 在终点；空 ring 报 `Kill ring is empty` |
 | `M-y` | `yank-pop` | 把上一次 yank 替换成更旧的一项，末尾回绕 |
@@ -60,7 +61,7 @@
 `last-command` 是否为 `kill-region`：
 
 - **任意**两条相邻的 kill 命令都合并，不要求命令同名：`C-k` 后接 `M-d`、`M-d` 后接
-  `C-M-k` 都接成一条；
+  `C-M-k`、`M-d` 后接 `M-Backspace` 都接成一条；
 - 方向决定位置：向后删（mark 在 point 后）**前插**，向前删**后接**；
 - `M-w`（`kill-ring-save`）在前一条是 kill 时也会接上，但它**不**把
   `this-command` 改成 `kill-region`，所以它后面的命令会新起一条（Emacs 注释里明确
@@ -104,10 +105,11 @@
 ## 6. 测试
 
 `lisp/tests/collab/kill-ring.scm` 覆盖：空 ring、ring 顺序、连续 `C-k` 合并（含换行）、
-`C-k` 接 `M-d` 的跨命令合并、连续 `M-d`、前导空白、反向 `C-w` 前插、`M-w` 接前一条
-kill 但不延续链、重复项与去重 option、上限截断、行尾只剩空白时的 `C-k`、`M-y`
-替换与回绕、编辑后失效、`yank + yank-pop` 单次 undo、跨 buffer 共享、`M-y` / `M-d`
-键位路径。`kill-line.scm` 额外验证行尾换行可 yank。
+`C-k` 接 `M-d` 的跨命令合并、连续 `M-d`、`M-Backspace` 前插与跨命令合并、前导空白、
+反向 `C-w` 前插、`M-w` 接前一条 kill 但不延续链、重复项与去重 option、上限截断、
+行尾只剩空白时的 `C-k`、`M-y` 替换与回绕、编辑后失效、`yank + yank-pop` 单次 undo、
+跨 buffer 共享、`M-y` / `M-d` / `M-Backspace` 键位路径。`kill-line.scm` 额外验证行尾
+换行可 yank。
 
 命令历史敏感的用例必须用 `(run-command 'kill-line)` / `(handle-key "M-d")` 驱动，
 直接调用命令函数不会更新 `last-command`。测试里直接改 buffer 的 setup 也不会更新
@@ -118,13 +120,13 @@ kill 但不延续链、重复项与去重 option、上限截断、行尾只剩�
 1. 输入 `alpha` 换行 `beta`，point 回到开头后连按 3 次 `C-k`，`C-y` 应取回整段
    `alpha\nbeta`；
 2. 输入 `one` 换行 `two`，开头 `C-k` 后再按 `M-d`，`C-y` 应一次取回 `one\ntwo`；
-3. 按 `M-y` 循环到更旧的 kill，`C-/` 一次撤销整个 yank。
+3. 输入 `alpha beta`，在末尾连按两次 `M-Backspace`，`C-y` 应取回 `alpha beta`；
+4. 按 `M-y` 循环到更旧的 kill，`C-/` 一次撤销整个 yank。
 
 ## 7. 与 Emacs 的差异
 
 - 没有 text properties / `yank-handler`，因此 yank 后不恢复字体、只恢复文本。
 - 没有 `C-M-w`（`append-next-kill`）。
-- 没有 `M-Backspace`（`backward-kill-word`）；`M-d`（`kill-word`）已支持。
 - `yank-pop` 的有效性由 yank 会话（位置、文本、ring 版本）判断，而不是只比较
   `last-command = yank`；效果更严格，也便于直接调用命令函数的测试。
 - 空字符串 kill 会被忽略；Emacs 31 在 buffer 尾按 `M-d` 会往 ring 里放一个空串。

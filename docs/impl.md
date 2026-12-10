@@ -312,8 +312,10 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
   决定前插还是后接。`kill-store` 是不改写命令历史的底层写入，`copy-region` 用它：
   `M-w` 在前一条是 kill 时接上，但自身不延续链。
 - `kill-region` 用 `(mark)` 与 point 的先后决定方向；`kill-line` / `kill-word` /
-  `kill-sexp` 固定向前。`kill-word` 复用 `forward-word`，前导空白一并杀掉；位置
-  不变时报 `End of buffer`（空串不入 ring，Emacs 会留下空条目）。
+  `kill-sexp` 固定向前，`backward-kill-word` 固定向后。`kill-word` /
+  `backward-kill-word` 分别复用 `forward-word` / `backward-word`，中间的空白一并
+  杀掉；到 buffer 边界时报 `End of buffer` / `Beginning of buffer`（空串不入 ring，
+  Emacs 会留下空条目）。
 - `kill-line` 按 Emacs 规则：其后只有空格/tab 时连换行一起杀；行尾原先只删换行不存
   ring 的 bug 本轮一并修复。
 - `yank` 在插入前把 mark 设在起点，point 落在终点；`yank-pop` 同样重置 mark。
@@ -323,8 +325,9 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
 - undo：`run-command` 对 `yank-pop` 跳过 `undo-boundary`，使 `C-y M-y` 属于同一组；
   其他 kill 命令仍各自一组。M-x 调用的 `yank-pop` 会被外层 boundary 切开，已知边界。
 - 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、连续 C-k、C-k 接 M-d、M-d 连杀、
-  M-w 链、反向前插、重复项 option、上限、行尾空白 C-k、回绕、失效、单次 undo、
-  跨 buffer、键位路径）、`kill-line.scm`（行尾换行可 yank）。
+  M-Backspace 前插与跨命令合并、M-w 链、反向前插、重复项 option、上限、行尾空白
+  C-k、回绕、失效、单次 undo、跨 buffer、键位路径）、`kill-line.scm`（行尾换行可
+  yank）。
 
 ## 7. 实测
 

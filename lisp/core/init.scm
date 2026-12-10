@@ -50,6 +50,7 @@
   ;; Editing
   (define-key global-map (kbd "C-d") 'delete-char)
   (define-key global-map (kbd "Backspace") 'delete-backward-char)
+  (define-key global-map (kbd "M-Backspace") 'backward-kill-word)
   ;; Some terminals send ^H for the Backspace key; accept it as the same
   ;; action instead of leaving those users unable to delete backwards.
   (define-key global-map (kbd "C-h") 'delete-backward-char)

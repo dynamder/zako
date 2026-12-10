@@ -78,6 +78,36 @@
 (run-command 'kill-word)
 (check-echo "kill-word at end" "End of buffer")
 
+;; M-Backspace kills back to the word start and prepends to the ring.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha beta")
+(goto-char (point-max))
+(record-command! 'test-setup)
+(run-command 'backward-kill-word)
+(run-command 'backward-kill-word)
+(check "backward-kill-word prepends" "alpha beta" (kill-ring-ref 0))
+(check-buffer "backward-kill-word removed both" "")
+(goto-char 0)
+(yank)
+(check-buffer "yank backward killed words" "alpha beta")
+
+;; A backward kill after a forward kill still chains, prepending.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "one two")
+(goto-char 3)
+(record-command! 'test-setup)
+(run-command 'kill-word)
+(run-command 'backward-kill-word)
+(check "M-d then M-Backspace chains" "one two" (kill-ring-ref 0))
+(check-buffer "M-d then M-Backspace removed" "")
+
+;; At the start of the buffer backward-kill-word reports.
+(goto-char 0)
+(run-command 'backward-kill-word)
+(check-echo "backward-kill-word at start" "Beginning of buffer")
+
 ;; A backward kill-region prepends to the previous kill.
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
@@ -202,3 +232,13 @@
 (handle-key "M-d")
 (check-buffer "M-d key binding" " two")
 (check "M-d ring entry" "one" (kill-ring-ref 0))
+
+;; M-Backspace is bound through the same dispatcher.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "one two")
+(goto-char (point-max))
+(record-command! 'test-setup)
+(handle-key "M-Backspace")
+(check-buffer "M-Backspace key binding" "one ")
+(check "M-Backspace ring entry" "two" (kill-ring-ref 0))

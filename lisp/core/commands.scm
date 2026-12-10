@@ -385,6 +385,15 @@
           (kill-text (buffer-substring start (point)) 'forward)
           (delete-region start (point))))))
 
+(define (backward-kill-word)
+  (let ((start (point)))
+    (backward-word)
+    (if (= start (point))
+        (message "Beginning of buffer")
+        (begin
+          (kill-text (buffer-substring (point) start) 'backward)
+          (delete-region (point) start)))))
+
 (define (open-line)
   (insert "\n"))
 
@@ -698,6 +707,9 @@
 (register-command! 'yank-pop "Replace the last yank with an older kill." yank-pop)
 (register-command! 'kill-line "Kill to end of line." kill-line)
 (register-command! 'kill-word "Kill to the end of the next word." kill-word)
+(register-command! 'backward-kill-word
+                   "Kill back to the start of the previous word."
+                   backward-kill-word)
 (register-command! 'open-line "Insert a newline at point." open-line)
 (register-command! 'undo "Undo the last change." undo)
 (register-command! 'redo "Redo the last undone change." redo)
@@ -720,7 +732,7 @@
 (register-command! 'view-messages "Show the *messages* log." view-messages)
 
 (provide
-  backward-char backward-word beginning-of-buffer beginning-of-line
+  backward-char backward-kill-word backward-word beginning-of-buffer beginning-of-line
   copy-region delete-backward-char delete-char
   delete-other-windows eval-last-sexp execute-extended-command find-file
   backward-node describe-node forward-char forward-node forward-word
