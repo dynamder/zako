@@ -279,6 +279,26 @@
   (%redisplay)
   (check "injected child highlight" "operator" (%frame-face 1 3)))
 
+;; --- typed consumers -------------------------------------------------------
+
+(let ((buffer (get-buffer-create "consumers.scm")))
+  (set-buffer buffer)
+  (insert "(define (f x)\n  (+ x 1))\n")
+  (%set-buffer-language! buffer "scheme")
+  (check-true "fold consumer" (> (vector-length (%folds buffer)) 0))
+  (check-true "textobject names" (> (length (textobject-names)) 0))
+  (check-true "symbol consumer" (> (vector-length (%symbols buffer)) 0))
+  (let ((symbol (%symbol-at buffer 1)))
+    (check "symbol at point" "define" (vector-ref symbol 0)))
+  (let ((range (%textobject-at buffer 1 "list" #f)))
+    (check "text object range" 2 (vector-length range)))
+  (let ((range (%textobject-at buffer 1 "list" #t)))
+    (check "inner falls back to outer" 2 (vector-length range)))
+  (goto-char 1)
+  (mark-symbol)
+  (check "mark-symbol sets mark" 0 (mark))
+  (check "mark-symbol moves point" 24 (point)))
+
 ;; --- async events ----------------------------------------------------------
 
 (let ((seen ""))

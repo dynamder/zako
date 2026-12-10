@@ -226,11 +226,90 @@ impl LangState {
         };
         let text = buffer.rope().to_string();
         let LangState {
-            documents, query, ..
+            documents,
+            query,
+            errors,
+            ..
         } = self;
         let document = document_for(documents, id, &profile, &text, buffer.version)?;
         let tree = tree_of(document)?;
-        zako_lang::injection::injections(query, &profile, tree, &text)
+        let result = zako_lang::injection::injections(query, &profile, tree, &text);
+        if let Err(error) = &result {
+            errors.insert(format!("{}:injections", profile.id), error.to_string());
+        }
+        result
+    }
+
+    pub fn folds(
+        &mut self,
+        id: BufferId,
+        buffer: &Buffer,
+    ) -> Result<Vec<zako_lang::fold::FoldRange>, LanguageError> {
+        let Some(profile) = self.profile_for_buffer(buffer) else {
+            return Ok(Vec::new());
+        };
+        let text = buffer.rope().to_string();
+        let LangState {
+            documents,
+            query,
+            errors,
+            ..
+        } = self;
+        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let tree = tree_of(document)?;
+        let result = zako_lang::fold::folds(query, &profile, tree, &text);
+        if let Err(error) = &result {
+            errors.insert(format!("{}:folds", profile.id), error.to_string());
+        }
+        result
+    }
+
+    pub fn textobjects(
+        &mut self,
+        id: BufferId,
+        buffer: &Buffer,
+    ) -> Result<Vec<zako_lang::textobject::TextObject>, LanguageError> {
+        let Some(profile) = self.profile_for_buffer(buffer) else {
+            return Ok(Vec::new());
+        };
+        let text = buffer.rope().to_string();
+        let LangState {
+            documents,
+            query,
+            errors,
+            ..
+        } = self;
+        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let tree = tree_of(document)?;
+        let result = zako_lang::textobject::textobjects(query, &profile, tree, &text);
+        if let Err(error) = &result {
+            errors.insert(format!("{}:textobjects", profile.id), error.to_string());
+        }
+        result
+    }
+
+    pub fn symbols(
+        &mut self,
+        id: BufferId,
+        buffer: &Buffer,
+    ) -> Result<Vec<zako_lang::symbol::Symbol>, LanguageError> {
+        let Some(profile) = self.profile_for_buffer(buffer) else {
+            return Ok(Vec::new());
+        };
+        let text = buffer.rope().to_string();
+        let LangState {
+            documents,
+            query,
+            errors,
+            ..
+        } = self;
+        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let tree = tree_of(document)?;
+        let result = zako_lang::symbol::symbols(query, &profile, tree, &text);
+        if let Err(error) = &result {
+            errors.insert(format!("{}:symbols", profile.id), error.to_string());
+        }
+        result
     }
 
     /// Diagnose tree-sitter errors. The message names the node kind and the

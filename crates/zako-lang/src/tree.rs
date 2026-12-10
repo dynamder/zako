@@ -1,7 +1,7 @@
 //! Small helpers shared by the tree-sitter consumers.
 
 use tree_sitter::{Node, Tree};
-use zako_core::pos::{BytePos, CharPos};
+use zako_core::pos::{BytePos, CharPos, CharRange};
 
 /// Char index → UTF-8 byte offset, clamped to the end of `text`.
 pub(crate) fn byte_of(text: &str, char_pos: CharPos) -> BytePos {
@@ -61,4 +61,12 @@ pub(crate) fn deepest_named<'tree>(node: Node<'tree>, byte: BytePos) -> Option<N
 /// Top-level forms, skipping comments and datum comments.
 pub(crate) fn top_level_forms(tree: &Tree) -> Vec<Node<'_>> {
     forms(tree.root_node())
+}
+
+/// Char range → owned text. Used by query consumers that expose capture text.
+pub(crate) fn text_slice(text: &str, range: CharRange) -> String {
+    text.chars()
+        .skip(range.start.get())
+        .take(range.end.get().saturating_sub(range.start.get()))
+        .collect()
 }

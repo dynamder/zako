@@ -15,7 +15,7 @@ use zako_lang::profile::{LanguageProfile, ServerSpec};
 use zako_lang::query::QueryMatch;
 
 use super::register::prim;
-use super::{err, n, s, vector};
+use super::{b, err, i, n, s, vector};
 use crate::runtime::Runtime;
 
 fn id_of(value: usize) -> zako_core::BufferId {
@@ -291,6 +291,153 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     })
                     .collect(),
             ))
+        }
+    });
+
+    prim(engine, &rt, "%folds", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let id = id_of(buffer);
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let folds = rt
+                .lang
+                .lock()
+                .folds(id, handle)
+                .map_err(|error| err(error.to_string()))?;
+            Ok(vector(
+                folds
+                    .into_iter()
+                    .map(|fold| vector(vec![n(fold.start_line), n(fold.end_line), s(fold.kind)]))
+                    .collect(),
+            ))
+        }
+    });
+
+    prim(engine, &rt, "%textobjects", |rt| {
+        move |buffer: usize, position: isize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let id = id_of(buffer);
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let objects = rt
+                .lang
+                .lock()
+                .textobjects(id, handle)
+                .map_err(|error| err(error.to_string()))?;
+            let position = (position >= 0).then(|| CharPos::new(position as usize));
+            Ok(vector(
+                objects
+                    .into_iter()
+                    .filter(|object| {
+                        position.is_none_or(|position| {
+                            object.range.start <= position && position <= object.range.end
+                        })
+                    })
+                    .map(|object| {
+                        vector(vec![
+                            s(object.object),
+                            b(object.inner),
+                            n(object.range.start.get()),
+                            n(object.range.end.get()),
+                            s(object.kind),
+                        ])
+                    })
+                    .collect(),
+            ))
+        }
+    });
+
+    prim(engine, &rt, "%textobject-at", |rt| {
+        move |buffer: usize,
+              position: usize,
+              object: String,
+              inner: bool|
+              -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let id = id_of(buffer);
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let objects = rt
+                .lang
+                .lock()
+                .textobjects(id, handle)
+                .map_err(|error| err(error.to_string()))?;
+            let position = CharPos::new(position);
+            let pick = |wanted_inner: bool| {
+                objects
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.object == object
+                            && candidate.inner == wanted_inner
+                            && candidate.range.start <= position
+                            && position <= candidate.range.end
+                    })
+                    .min_by_key(|candidate| candidate.range.end.get() - candidate.range.start.get())
+            };
+            let found = pick(inner).or_else(|| if inner { pick(false) } else { None });
+            Ok(match found {
+                Some(object) => {
+                    vector(vec![n(object.range.start.get()), n(object.range.end.get())])
+                }
+                None => vector(vec![]),
+            })
+        }
+    });
+
+    prim(engine, &rt, "%symbols", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let id = id_of(buffer);
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let symbols = rt
+                .lang
+                .lock()
+                .symbols(id, handle)
+                .map_err(|error| err(error.to_string()))?;
+            Ok(vector(
+                symbols
+                    .into_iter()
+                    .map(|symbol| {
+                        let (selection_start, selection_end) = match symbol.selection {
+                            Some(range) => (n(range.start.get()), n(range.end.get())),
+                            None => (i(-1), i(-1)),
+                        };
+                        vector(vec![
+                            s(symbol.name),
+                            s(symbol.kind),
+                            n(symbol.range.start.get()),
+                            n(symbol.range.end.get()),
+                            selection_start,
+                            selection_end,
+                        ])
+                    })
+                    .collect(),
+            ))
+        }
+    });
+
+    prim(engine, &rt, "%symbol-at", |rt| {
+        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let id = id_of(buffer);
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let symbols = rt
+                .lang
+                .lock()
+                .symbols(id, handle)
+                .map_err(|error| err(error.to_string()))?;
+            let position = CharPos::new(position);
+            let found = symbols
+                .iter()
+                .filter(|symbol| symbol.range.start <= position && position <= symbol.range.end)
+                .min_by_key(|symbol| symbol.range.end.get() - symbol.range.start.get());
+            Ok(match found {
+                Some(symbol) => vector(vec![
+                    s(symbol.name.clone()),
+                    s(symbol.kind.clone()),
+                    n(symbol.range.start.get()),
+                    n(symbol.range.end.get()),
+                ]),
+                None => vector(vec![]),
+            })
         }
     });
 

@@ -260,7 +260,7 @@ pub struct Capture {
 
 ### 4.4 Query 定义
 
-- 一个 query set 有名字：`highlights`、`indents`、`injections`、`textobjects`、`folds`、`locals`、`tags`。
+- 一个 query set 有名字：`highlights`、`indents`、`injections`、`textobjects`、`folds`、`symbols`、`locals`、`tags`。
 - query 来源可以是：
   - `queries/<lang>/<name>.scm`（推荐，便于复用/继承）；
   - Scheme 字符串/s-expression（适合内联小 query）。
@@ -296,7 +296,7 @@ pub struct Capture {
 | `lsp_language_id` | 发给 LSP 的 languageId（如 `scheme`、`typescriptreact`） |
 | `file_types` | 扩展名 + glob + 无扩展名文件名 |
 | `grammar` | grammar 引用：名字、动态库路径、或 builtin id |
-| `queries` | 命名 query set：highlights/indents/injections/textobjects/folds/locals/tags |
+| `queries` | 命名 query set：highlights/indents/injections/textobjects/folds/symbols/locals/tags |
 | `capture_faces` | highlight consumer 的 capture→face 表 |
 | `indent` | 缩进函数或规则表 |
 | `comment_tokens` | 行/块注释 token |
@@ -340,10 +340,13 @@ pub struct Capture {
 | `%syntax-errors` | buffer id | `Result<Vec<Diagnostic>>` | `ERROR`/`MISSING` |
 | `%highlight` | buffer id, range | `Result<Vec<HighlightRun>>` | 热 consumer；用已注册的 capture→face 表 |
 | `%injections` | buffer id | `Result<Vec<InjectionRange>>` | 热 consumer；驱动子 LanguageTree |
+| `%folds` | buffer id | `Result<Vec<FoldRange>>` | `folds` query；按需调用 |
+| `%textobjects` | buffer id, position? | `Result<Vec<TextObject>>` | `textobjects` query；`<object>.inner/.outer` |
+| `%symbols` | buffer id | `Result<Vec<Symbol>>` | `symbols` query；`@symbol` + `@name` |
 
 约束：
 
-- 只有 `%query-run` 是通用 query 入口；`%highlight`/`%injections` 是 consumer 专用原语，内部复用 query 引擎。
+- 只有 `%query-run` 是通用 query 入口；`%highlight`/`%injections`/`%folds`/`%textobjects`/`%symbols` 是 consumer 专用原语，内部复用 query 引擎。
 - 不提供“按节点名分支”的原语（如 `%is-list`、`%is-string`）。
 - query 编译失败返回错误；同一个 query 失败只提示一次，并禁用对应 consumer。
 
@@ -434,6 +437,12 @@ pub struct Capture {
 - **fold**：优先 LSP 还是 TS；折叠范围合并规则。
 - **symbol**：LSP documentSymbol 优先还是 tags query；如何映射 kind。
 - **diagnostic**：LSP 诊断与 TS 语法错误的合并、severity 映射。
+
+当前 typed consumer 的 query 协议（不是固定枚举，query 作者可扩展对象/kind）：
+
+- **folds**：`@fold` 或 `@fold.<kind>`，按行输出。
+- **textobjects**：`@<object>.inner` / `@<object>.outer`；只有 outer 时 inner 命令回退到 outer。
+- **symbols**：`@symbol` 或 `@symbol.<kind>` 表示定义范围，`@name` 可选表示名字；没有 `@name` 时取定义首行。
 
 ### 6.4 LSP 命令
 
@@ -581,7 +590,7 @@ pub struct Capture {
 ### 11.1 加一门语言
 
 1. 提供 grammar 动态库（或 builtin grammar id）。
-2. 写 `queries/<lang>/{highlights,indents,injections,textobjects,folds,locals,tags}.scm`（按需）。
+2. 写 `queries/<lang>/{highlights,indents,injections,textobjects,folds,symbols,locals,tags}.scm`（按需）。
 3. 在 Scheme 定义 LanguageProfile：file-types、grammar、queries、capture-faces、indent、servers。
 4. 定义 MajorMode（或复用通用 prog-mode）并 `use-language`。
 5. 把 mode 加入 auto-mode 映射；映射来自 profile 的 file-types。
@@ -707,6 +716,7 @@ pub struct Capture {
 | 通用 query 原语 | `%query-run`、`%injections`、`%syntax-errors`、`%language-health`、`%language-profiles`、`%language-id`、`%language-for-path` |
 | injection 事实 | `%injections` 返回 `(language, range)`；match 分组保证 language/content 成对 |
 | injection 子语言树 | 按注入范围建立子 `Document`，用子 profile 的 highlights 高亮，偏移回父 buffer 后与主语言合并；单层、最多 64 个范围 |
+| typed consumers | `%folds` / `%textobjects` / `%symbols`；`folds`、`textobjects`、`symbols` query；Scheme 提供 `mark-textobject`、`mark-symbol`、`show-folds`、`show-symbols` |
 | auto-mode 单一来源 | `auto-mode-alist` 按 profile 的 file-types 选择 mode，不再维护第二份后缀表 |
 | LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退环境变量 |
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
@@ -720,7 +730,7 @@ pub struct Capture {
 尚未完成：
 
 - 嵌套注入（子语言自己的 injections）与注入语言别名；当前只做单层，且 language 必须是已注册 profile id。
-- fold/textobject/symbol 的 typed consumer；目前可用 `%query-run` 在 Scheme 里实现，但尚无内置命令。
+- LSP 的 foldingRange/documentSymbol 尚未接入 typed consumer；当前只消费 tree-sitter query。
 - query `; inherits` / `; extends`。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。

@@ -9,6 +9,7 @@
 (require "messages.scm")
 (require "buffer.scm")
 (require "modes.scm")
+(require "minibuffer.scm")
 
 ;;; Queries are a list of `(name . source)` pairs. A source ending in `.scm` is
 ;;; read relative to the session directory; anything else is inline query text.
@@ -58,7 +59,78 @@
                                   " at line "
                                   (number->string (line-number-at-pos start))))))))
 
+;; --- typed consumers ------------------------------------------------------
+
+(define (folds)
+  (vector->list (%folds (current-buffer))))
+
+(define (textobjects)
+  (vector->list (%textobjects (current-buffer) -1)))
+
+(define (symbols)
+  (vector->list (%symbols (current-buffer))))
+
+(define (string-member? text items)
+  (cond ((null? items) #f)
+        ((string=? text (car items)) #t)
+        (else (string-member? text (cdr items)))))
+
+(define (textobject-names)
+  (let loop ((rows (textobjects)) (names '()))
+    (if (null? rows)
+        (reverse names)
+        (let ((name (vector-ref (car rows) 0)))
+          (if (string-member? name names)
+              (loop (cdr rows) names)
+              (loop (cdr rows) (cons name names)))))))
+
+(define (mark-textobject-command inner)
+  (let ((names (textobject-names)))
+    (if (null? names)
+        (message "No text objects in this buffer")
+        (let* ((object (completing-read "Text object: " "" names))
+               (range (%textobject-at (current-buffer) (point) object inner)))
+          (if (= (vector-length range) 0)
+              (message (string-append "No "
+                                      (if inner "inner" "outer")
+                                      " "
+                                      object
+                                      " at point"))
+              (begin
+                (%set-buffer-mark! (current-buffer) (vector-ref range 0))
+                (goto-char (vector-ref range 1))
+                (message (string-append "Marked " object))))))))
+
+(define (mark-textobject)
+  (mark-textobject-command #f))
+
+(define (mark-textobject-inner)
+  (mark-textobject-command #t))
+
+(define (mark-symbol)
+  (let ((symbol (%symbol-at (current-buffer) (point))))
+    (if (= (vector-length symbol) 0)
+        (message "No symbol at point")
+        (begin
+          (%set-buffer-mark! (current-buffer) (vector-ref symbol 2))
+          (goto-char (vector-ref symbol 3))
+          (message (string-append "Marked " (vector-ref symbol 0)))))))
+
+(define (show-folds)
+  (message (string-append "Folds: " (number->string (length (folds))))))
+
+(define (show-symbols)
+  (message (string-append "Symbols: " (number->string (length (symbols))))))
+
 (register-command! 'language-health "Show language/query errors." language-health)
 (register-command! 'check-syntax "Jump to the first tree-sitter error." check-syntax)
+(register-command! 'mark-textobject "Mark a text object at point." mark-textobject)
+(register-command! 'mark-textobject-inner "Mark the inner text object at point."
+                   mark-textobject-inner)
+(register-command! 'mark-symbol "Mark the symbol at point." mark-symbol)
+(register-command! 'show-folds "Show the number of foldable ranges." show-folds)
+(register-command! 'show-symbols "Show the number of symbols." show-symbols)
 
-(provide check-syntax define-language language-health language-id language-profiles)
+(provide check-syntax define-language folds language-health language-id
+         language-profiles mark-symbol mark-textobject mark-textobject-inner
+         show-folds show-symbols symbols textobject-names textobjects)

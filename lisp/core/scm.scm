@@ -392,6 +392,9 @@
 (define-key scm-mode-map (kbd "C-c C-k") 'check-parens)
 (define-key scm-mode-map (kbd "C-c C-p") 'match-paren)
 (define-key scm-mode-map (kbd "C-c C-i") 'indent-region)
+(define-key scm-mode-map (kbd "C-c C-t") 'mark-textobject)
+(define-key scm-mode-map (kbd "C-c C-s") 'mark-symbol)
+(define-key scm-mode-map (kbd "C-c C-f") 'show-folds)
 (define-key scm-mode-map (kbd "C-c C-h") 'lsp-hover)
 (define-key scm-mode-map (kbd "C-c C-d") 'lsp-show-diagnostics)
 
