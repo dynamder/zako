@@ -1,0 +1,20 @@
+;;; BUG: repeated vertical splits can leave the selected window with height 0,
+;;; so it can never display a cursor; every window must keep at least one row.
+
+(bug-start "15-zero-height-window")
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "hello")
+(define (window-heights)
+  (map (lambda (window) (vector-ref (%window-rect window) 3)) (window-list)))
+(define (has-zero-height? heights)
+  (if (null? heights) #f (or (= 0 (car heights)) (has-zero-height? (cdr heights)))))
+(define (all-positive? heights)
+  (if (null? heights) #t (and (>= (car heights) 1) (all-positive? (cdr heights)))))
+(let loop ((i 0))
+  (if (and (< i 8) (not (has-zero-height? (window-heights))))
+      (begin (split-window-below) (loop (+ i 1)))
+      #t))
+(%redisplay)
+(check "every window height >= 1" #t (all-positive? (window-heights)))
+(check "selected window has a cursor" #t (if (%frame-cursor) #t #f))

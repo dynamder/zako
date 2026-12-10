@@ -1,0 +1,27 @@
+;;; BUG: inserting text above the viewport does not shift `window-start`, so
+;;; the displayed first line jumps even though point keeps its line.
+
+(bug-start "14-window-start-shift")
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(let loop ((i 0))
+  (if (< i 40)
+      (begin (insert (string-append "line" (number->string i) "\n"))
+             (loop (+ i 1)))
+      #t))
+(define b (current-buffer))
+(%session-focus-buffer! b)
+(define w (selected-window))
+(%set-window-start! w (car (line-bounds 29)))
+(goto-char (car (line-bounds 31)))
+(%redisplay)
+(check-frame-row "row 1 shows line 30" 1 "line29")
+(define inserted
+  (let loop ((i 0) (acc ""))
+    (if (< i 10)
+        (loop (+ i 1) (string-append acc "NEW" (number->string i) "\n"))
+        acc)))
+(%buffer-insert! b 0 inserted)
+(%redisplay)
+(check-frame-row "row 1 keeps line 30" 1 "line29")
+(check "point keeps its line" "line31" (%buffer-line-text b (char-line (point))))
