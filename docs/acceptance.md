@@ -245,10 +245,11 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 
 - [ ] **D3 kill / yank 与 region 显示**
   
-  - 操作：`C-k` 行尾；`Ctrl+Space`（送 `C-@`）设 mark，移动后 `C-w` kill、`M-w` copy、
-    `C-y` yank，再按 `M-y` 循环。
-  - 期望：kill 内容进共享 kill ring；连续 `C-k` 合并（行尾换行也算一段），`C-w` 反向
-    选择时前插；`C-y` 取最新，`M-y` 依次取更旧并回绕；`C-y M-y C-/` 一次撤掉整段。
+  - 操作：`C-k` 行尾；在词上按 `M-d`；`Ctrl+Space`（送 `C-@`）设 mark，移动后
+    `C-w` kill、`M-w` copy、`C-y` yank，再按 `M-y` 循环。
+  - 期望：kill 内容进共享 kill ring；连续 `C-k` 合并（行尾换行也算一段），连续 `M-d`
+    把空白和下一个词接在尾部；`C-w` 反向选择时前插；`C-y` 取最新，`M-y` 依次取更旧
+    并回绕；`C-y M-y C-/` 一次撤掉整段。
     **region 目前没有高亮**（渲染层未接 mark）。若没有高亮无法确认选区，记 ⚠️。
   - 实测：
   - 结论：难以完成测试，但设mark的两个快捷键都不会有Mark Set，手动调用set-mark-command会有

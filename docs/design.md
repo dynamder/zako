@@ -307,6 +307,7 @@ crossterm 在 raw 模式下对字节的改写：
 | `M-<` / `M->` | buffer 首尾 | 同 |
 | `C-l` | recenter | 同 |
 | `C-d` / `Backspace` / `C-k` | 删字符 / 退格 / kill 行 | 同 |
+| `M-d` | kill 到下一个词尾 | 同 |
 | `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop | 同 |
 | `C-x u` | undo | 同 |
 | `C-s` / `C-r` | isearch-forward / isearch-backward | 同 |

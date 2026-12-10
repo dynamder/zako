@@ -42,6 +42,7 @@
 |---|---|---|
 | `C-w` | `kill-region` | 杀 mark 与 point 之间的文本；方向决定 append 的前插/后接；清 mark |
 | `C-k` | `kill-line` | 行内杀到行尾；已在行尾时杀 1 个换行（同样入 ring）；buffer 尾报 `End of buffer` |
+| `M-d` | `kill-word` | 向前杀到下一个词尾；前导空白一并杀掉；buffer 尾报 `End of buffer` |
 | `M-w` | `copy-region` | 只 `kill-new`，不删除、不 append |
 | `C-y` | `yank` | 插入队首；空 ring 报 `Kill ring is empty`；记录 yank 会话 |
 | `M-y` | `yank-pop` | 把上一次 yank 替换成更旧的一项，末尾回绕 |
@@ -52,6 +53,7 @@
 `last-command` 与当前 kill 命令同名时走 `kill-append`，否则 `kill-new`：
 
 - `C-k` 连续两次：第一次杀行尾文本，第二次杀换行并接在尾部；
+- `M-d` 连续两次：每次都把「空白 + 下一个词」接在尾部；
 - `C-w` 反向选择（mark 在 point 后）：新文本**前插**到队首；
 - `M-w` 永远 `kill-new`，因此不会接在 `C-k` 后面；
 - `self-insert` / paste / 其他命令都会刷新 `last-command`，自然打断合并。
@@ -81,29 +83,35 @@
 - `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令。
 - `buffer.scm`：新增 `(mark)` 包装 `%buffer-mark`（无 mark 返回 `#f`），用于判断 kill 方向。
 - `scm.scm`：`kill-sexp` 调用 `kill-text`，与 `kill-region` / `kill-line` 共用合并规则。
-- `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y`。
+- `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d`。
 
 加载顺序：`minibuffer → kill-ring → commands → … → scm`。
 
 ## 6. 测试
 
 `lisp/tests/collab/kill-ring.scm` 覆盖：空 ring、ring 顺序、连续 `C-k` 合并（含换行）、
-反向 `C-w` 前插、`M-w` 不合并与去重、上限截断、`M-y` 替换与回绕、编辑后失效、
-`yank + yank-pop` 单次 undo、跨 buffer 共享。`kill-line.scm` 额外验证行尾换行可 yank。
+连续 `M-d` 杀词与前导空白、反向 `C-w` 前插、`M-w` 不合并与去重、上限截断、
+`M-y` 替换与回绕、编辑后失效、`yank + yank-pop` 单次 undo、跨 buffer 共享。
+`kill-line.scm` 额外验证行尾换行可 yank。
 
 命令历史敏感的行为（append）必须用 `(run-command 'kill-line)` 驱动；直接调用命令函数
-不会更新 `last-command`，这是测试脚本的约定。
+不会更新 `last-command`。测试里直接改 buffer 的 setup 也不会更新它，所以独立用例之间
+可以用 `(record-command! 'test-setup)` 显式断开上一条 kill。
 
 手动验证：`cargo xtask build` 后运行 `target/debug/zako.exe`，在 `*scratch*` 输入
 `alpha` 换行 `beta`，point 回到开头后连按 3 次 `C-k`，`C-y` 应取回整段
 `alpha\nbeta`；再按 `M-y` 循环到更旧的 kill（ring 只有这一条时会提示），`C-/`
-一次撤销整个 yank。
+一次撤销整个 yank。另可输入 `alpha beta` 后连按 `M-d`，`C-y` 应取回 `alpha beta`。
 
 ## 7. 与 Emacs 的差异
 
 - 没有 text properties / `yank-handler`，因此 yank 后不恢复字体、只恢复文本。
 - 没有 `C-M-w`（`append-next-kill`）。
-- 没有 `M-d` / `M-Backspace` 的 kill-word；本轮只覆盖已有 kill 命令。
+- 没有 `M-Backspace`（`backward-kill-word`）；`M-d`（`kill-word`）已支持。
+- 连续 append 只在**同一条** kill 命令重复时发生。Emacs 会把 `this-command` 归一成
+  `kill-region`，因此任意连续 kill（包括 `M-w`）都会串成一条；这里选择同类合并，
+  避免 `C-k` 后 `M-d` 把两类内容意外接在一起。要改成 Emacs 语义，只需把 `kill-text`
+  的判断从「命令同名」换成「上一条是 kill 命令」。
 - 没有系统剪贴板集成。
 - `yank-pop` 的有效性由 yank 会话（位置与文本）判断，而不是只比较 `last-command`；
   效果更严格，也便于直接调用命令函数的测试。

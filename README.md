@@ -154,6 +154,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme |
 | `C-v` / `M-v` / `M-<` / `M->` | page / buffer start or end |
 | `C-d` / `Backspace` (`C-h`) / `C-k` | delete / kill to end of line |
+| `M-d` | kill to end of the next word |
 | `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | run command (prefix completion) |

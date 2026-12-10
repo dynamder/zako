@@ -351,6 +351,15 @@
        (delete-region start (+ start 1)))
       (else (message "End of buffer")))))
 
+(define (kill-word)
+  (let ((start (point)))
+    (forward-word)
+    (if (= start (point))
+        (message "End of buffer")
+        (begin
+          (kill-text (buffer-substring start (point)) 'forward 'kill-word)
+          (delete-region start (point))))))
+
 (define (open-line)
   (insert "\n"))
 
@@ -663,6 +672,7 @@
 (register-command! 'yank "Insert the last killed text." yank)
 (register-command! 'yank-pop "Replace the last yank with an older kill." yank-pop)
 (register-command! 'kill-line "Kill to end of line." kill-line)
+(register-command! 'kill-word "Kill to the end of the next word." kill-word)
 (register-command! 'open-line "Insert a newline at point." open-line)
 (register-command! 'undo "Undo the last change." undo)
 (register-command! 'redo "Redo the last undone change." redo)
@@ -691,7 +701,7 @@
   backward-node describe-node forward-char forward-node forward-word
   handle-event handle-key indent-for-tab-command mark-node up-node
   insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
-  kill-region kill-text last-command load-file
+  kill-region kill-text kill-word last-command load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
   recenter-top-bottom record-command! this-command view-messages

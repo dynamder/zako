@@ -306,15 +306,18 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
   `run-command` 结束时把 `last-command` 设为 `this-command`，所以 M-x 内层真正执行的
   命令会成为历史；`self-insert` 与 paste 走 `record-command!`。
 - kill 命令统一走 `kill-text`：`last-command` 与当前命令同名时 `kill-append`，
-  否则 `kill-new`；`kill-region` 用 `(mark)` 与 point 的先后决定前插还是后接，
-  `kill-line` / `kill-sexp` 固定向前。`copy-region` 只 `kill-new`。
+  否则 `kill-new`（有意偏离 Emacs 的「任意连续 kill 都合并」，见
+  [`kill-ring.md`](kill-ring.md) §7）；`kill-region` 用 `(mark)` 与 point 的先后决定
+  前插还是后接，`kill-line` / `kill-word` / `kill-sexp` 固定向前。`kill-word` 复用
+  `forward-word`，前导空白一并杀掉；位置不变时报 `End of buffer`。
+  `copy-region` 只 `kill-new`。
 - `kill-line` 在行尾原先只删换行不存 ring，本轮一并修复。
 - yank 会话是 `#(buffer start end index text version)`；`yank-pop` 同时校验位置、
   文本和 ring 版本，过期时报 `Previous command was not a yank`。
 - undo：`run-command` 对 `yank-pop` 跳过 `undo-boundary`，使 `C-y M-y` 属于同一组；
   其他 kill 命令仍各自一组。M-x 调用的 `yank-pop` 会被外层 boundary 切开，已知边界。
-- 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、append、前插、去重、上限、回绕、
-  失效、单次 undo、跨 buffer）、`kill-line.scm`（行尾换行可 yank）。
+- 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、append、前插、`M-d` 杀词、去重、
+  上限、回绕、失效、单次 undo、跨 buffer）、`kill-line.scm`（行尾换行可 yank）。
 
 ## 7. 实测
 

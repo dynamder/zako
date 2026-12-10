@@ -34,6 +34,45 @@
 (yank)
 (check-buffer "yank appended kill" "abc\ndef")
 
+;; M-d kills forward through the next word and appends to an earlier M-d.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "alpha beta gamma")
+(goto-char 0)
+(run-command 'kill-word)
+(run-command 'kill-word)
+(check "kill-word appends" "alpha beta" (kill-ring-ref 0))
+(check-buffer "kill-word removed" " gamma")
+(goto-char 0)
+(yank)
+(check-buffer "yank killed words" "alpha beta gamma")
+
+;; A leading run of whitespace is part of the forward word kill.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "  pad")
+(goto-char 0)
+;; Direct buffer setup does not touch command history; reset it explicitly.
+(record-command! 'test-setup)
+(run-command 'kill-word)
+(check "kill-word takes whitespace" "  pad" (kill-ring-ref 0))
+(check-buffer "kill-word took whitespace" "")
+
+;; At the end of the buffer kill-word reports instead of killing.
+(goto-char (point-max))
+(run-command 'kill-word)
+(check-echo "kill-word at end" "End of buffer")
+
+;; Different kill commands start a new entry (deliberate, see docs/kill-ring.md §7).
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "one\ntwo")
+(goto-char 0)
+(run-command 'kill-line)
+(run-command 'kill-word)
+(check "different kill commands do not merge" "\ntwo" (kill-ring-ref 0))
+(check "previous kill keeps its own entry" "one" (kill-ring-ref 1))
+
 ;; A backward kill-region prepends to the previous kill.
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
@@ -111,3 +150,12 @@
 (handle-key "C-y")
 (handle-key "M-y")
 (check-buffer "M-y key binding" "old")
+
+;; M-d is bound through the same dispatcher.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "one two")
+(goto-char 0)
+(handle-key "M-d")
+(check-buffer "M-d key binding" " two")
+(check "M-d ring entry" "one" (kill-ring-ref 0))

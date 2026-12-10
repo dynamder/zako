@@ -141,6 +141,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动 |
 | `C-v` / `M-v` / `M-<` / `M->` | 翻页 / 文件首尾 |
 | `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
+| `M-d` | 杀到下一个词尾 |
 | `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | 执行命令（支持前缀补全） |
