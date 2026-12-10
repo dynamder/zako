@@ -668,6 +668,124 @@ fn daemon_serves_private_context_to_remote_clients() {
 }
 
 #[test]
+#[ignore = "BUG(3): a remote client can read and kill another client's private context buffer"]
+fn private_buffers_are_not_reachable_from_other_clients() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use zako_protocol::{
+        Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
+    };
+
+    fn connect(endpoint: &str) -> Arc<RemoteClient> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match RemoteClient::connect(
+                endpoint,
+                ClientRole::Cli,
+                root(),
+                "isolation-test".to_string(),
+                Arc::new(|| {}),
+            ) {
+                Ok(client) => return client,
+                Err(error) => {
+                    if Instant::now() >= deadline {
+                        panic!("connect {endpoint}: {error}");
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    fn try_eval(client: &Arc<RemoteClient>, id: u64, source: &str) -> Result<String, String> {
+        client.send(ClientMessage::Eval {
+            id,
+            source: source.to_string(),
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if Instant::now() >= deadline {
+                return Err(format!("timed out waiting for eval {id}"));
+            }
+            match client.recv_timeout(Duration::from_millis(50)) {
+                Some(ServerMessage::Reply {
+                    id: reply_id,
+                    result: QueryResult::Text(text),
+                }) if reply_id == id => return Ok(text),
+                Some(ServerMessage::Reply {
+                    id: reply_id,
+                    result: QueryResult::Error(error),
+                }) if reply_id == id => return Err(error),
+                Some(_) | None => {}
+            }
+        }
+    }
+
+    fn eval(client: &Arc<RemoteClient>, id: u64, source: &str) -> String {
+        try_eval(client, id, source).unwrap_or_else(|error| panic!("eval error: {error}"))
+    }
+
+    fn buffer_id(text: &str) -> u64 {
+        text.trim().parse().expect("buffer id is a number")
+    }
+
+    let daemon = spawn_daemon();
+    let endpoint = daemon.endpoint.clone();
+
+    let owner = connect(&endpoint);
+    eval(&owner, 1, "(insert \"TOPSECRET-A\")");
+    assert_eq!(
+        eval(&owner, 2, "(buffer-text (current-buffer))"),
+        "TOPSECRET-A"
+    );
+    let secret = buffer_id(&eval(&owner, 3, "(%current-buffer)"));
+
+    let intruder = connect(&endpoint);
+    assert_eq!(
+        eval(&intruder, 10, "(buffer-name (current-buffer))"),
+        " *client-2*"
+    );
+    let own = buffer_id(&eval(&intruder, 11, "(%current-buffer)"));
+    assert!(
+        secret.abs_diff(own) <= 4,
+        "owner buffer {secret} is outside the guessed range around {own}"
+    );
+
+    let listed = eval(
+        &intruder,
+        12,
+        "(map (lambda (buffer) (string-append (buffer-name buffer) \"|\" (buffer-text buffer))) \
+         (buffer-list))",
+    );
+    assert!(
+        !listed.contains("client-1"),
+        "private buffer is listed to another client: {listed}"
+    );
+    assert!(
+        !listed.contains("TOPSECRET-A"),
+        "private text is listed to another client: {listed}"
+    );
+
+    let mut readable = Vec::new();
+    for id in own.saturating_sub(4)..=own.saturating_add(4) {
+        let text = try_eval(&intruder, 100 + id, &format!("(%buffer-text {id})"));
+        if let Ok(text) = text
+            && text.contains("TOPSECRET-A")
+        {
+            readable.push((id, text));
+        }
+    }
+    let kill = try_eval(&intruder, 200, &format!("(%buffer-kill {secret})"));
+
+    assert!(
+        readable.is_empty() && kill.is_err(),
+        "client B (buffer {own}) reached client A's private buffer {secret}: \
+         readable={readable:?}, kill={kill:?}"
+    );
+}
+
+#[test]
 fn daemon_interrupt_stops_a_running_eval() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};

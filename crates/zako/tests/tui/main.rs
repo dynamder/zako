@@ -534,6 +534,60 @@ fn tui_query_replace_regexp_expands_groups() {
 }
 
 #[test]
+#[ignore = "BUG(22): a concurrent edit leaves isearch's match stale and the owner panics"]
+fn tui_isearch_survives_a_concurrent_edit() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    let fixture = root().join("target").join("tui-isearch-race.txt");
+    fs::write(&fixture, "alpha beta alpha\n").expect("write fixture");
+    daemon.eval(
+        "(begin (find-file \"target/tui-isearch-race.txt\") \
+         (%session-focus-buffer! (current-buffer)) (goto-char 0))",
+    );
+    tui.wait_for("alpha beta alpha");
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"alpha");
+    tui.wait_for("I-search: alpha");
+    tui.wait_for_cursor(0, 0);
+    tui.send(b"\x13");
+    tui.wait_for_cursor(0, 11);
+
+    daemon.eval(
+        "(let ((target (find-buffer \"tui-isearch-race.txt\"))) \
+         (%buffer-delete! target 2 (%buffer-length target)))",
+    );
+    assert_eq!(
+        daemon
+            .eval("(buffer-text (find-buffer \"tui-isearch-race.txt\"))")
+            .trim(),
+        "al",
+        "the concurrent edit truncated the shared buffer"
+    );
+
+    tui.send(b"\x06");
+    tui.send(b"\x07");
+    tui.wait_for("Quit");
+    tui.wait_for_cursor(0, 0);
+
+    tui.send(b"\x13");
+    tui.wait_for("I-search:");
+    tui.send(b"al");
+    tui.wait_for("I-search: al");
+    tui.wait_for_cursor(0, 0);
+    tui.send(b"\x13");
+    tui.wait_for("[Wrapped]");
+    tui.send(b"\r");
+    tui.wait_for_absent("I-search:");
+
+    tui.quit();
+    let _ = fs::remove_file(fixture);
+}
+
+#[test]
 fn tui_quit_restores_the_terminal() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);
