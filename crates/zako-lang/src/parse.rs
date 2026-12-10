@@ -147,7 +147,7 @@ mod tests {
 
     fn document() -> Document {
         let profile = crate::scheme::profile();
-        Document::new((profile.grammar)(), profile.id).unwrap()
+        Document::new(profile.grammar.language(), profile.id).unwrap()
     }
 
     #[test]

@@ -189,6 +189,22 @@ fn query_matches(matches: Vec<QueryMatch>) -> SteelVal {
     vector(rows)
 }
 
+fn load_grammar(spec: &str, cwd: &Path) -> Result<zako_lang::grammar::Grammar, SteelErr> {
+    if spec == "scheme" {
+        return Ok(zako_lang::scheme::grammar());
+    }
+    // `path` or `path|symbol`; the symbol is normally derived from the file name.
+    let (path, symbol) = match spec.split_once('|') {
+        Some((path, symbol)) => (path, Some(symbol)),
+        None => (spec, None),
+    };
+    if path.is_empty() {
+        return Err(err("dynamic grammar needs a library path"));
+    }
+    let path = resolve(path, cwd);
+    zako_lang::grammar::Grammar::load(&path, symbol).map_err(|error| err(error.to_string()))
+}
+
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%register-language", move |rt| {
         move |id: String,
@@ -199,14 +215,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
               capture_faces: SteelVal,
               servers: SteelVal|
               -> Result<bool, SteelErr> {
-            let grammar = match grammar.as_str() {
-                "scheme" => zako_lang::scheme::grammar(),
-                other => {
-                    return Err(err(format!(
-                        "unknown builtin grammar `{other}`; dynamic grammars are not loaded yet"
-                    )));
-                }
-            };
+            let grammar = load_grammar(&grammar, &rt.cwd)?;
             let profile = LanguageProfile {
                 id,
                 lsp_language_id,

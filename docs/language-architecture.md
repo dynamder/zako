@@ -387,7 +387,7 @@ pub struct Capture {
 (define-language
   "scheme"                         ; zako language id
   "scheme"                         ; languageId sent to servers
-  "scheme"                         ; builtin grammar name (dynamic loader is P2)
+  "scheme"                         ; builtin name, or a .so/.dll/.dylib path
   '("scm" "ss" "sld" "sls")
   '(("highlights" . "queries/scheme/highlights.scm")
     ("indents"    . "queries/scheme/indents.scm"))
@@ -694,11 +694,12 @@ pub struct Capture {
 
 ### 13.4 本轮实施进度
 
-已完成（P0 + 部分 P1）：
+已完成（P0 + 部分 P1 + P2 的 grammar loader）：
 
 | 项 | 实现 |
 |---|---|
 | LanguageProfile / Registry | `zako-lang::profile`；builtin Scheme + Scheme 端 `define-language` / `%register-language` |
+| 动态 grammar | `Grammar::Builtin/Dynamic`；`libloading` 加载 `.so/.dll/.dylib`，文件名推导符号或 `path|symbol`，ABI 范围校验；库句柄随 profile 存活 |
 | 通用 query 引擎 | `zako-lang::query::QueryEngine`，cache key 为 `(language, name, source hash)`；`QueryMatch` 保留 match 分组与 directive metadata |
 | Highlight consumer | `Highlighter` 只做 capture→face→runs；capture 表来自 profile |
 | Document 语言失效 | `Document` 记录 language id；buffer 切换语言时重建 parser/tree |
@@ -720,7 +721,6 @@ pub struct Capture {
 - injection consumer 的子 `LanguageTree` 与子语言高亮（`%injections` 事实已暴露，Markdown 代码块尚未真正解析）。
 - fold/textobject/symbol 的 typed consumer；目前可用 `%query-run` 在 Scheme 里实现，但尚无内置命令。
 - query `; inherits` / `; extends`。
-- 动态 grammar loader（当前 `%register-language` 只接受已链接的 builtin grammar）。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 

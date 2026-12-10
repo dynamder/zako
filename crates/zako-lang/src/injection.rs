@@ -77,7 +77,7 @@ mod tests {
             "injections".to_string(),
             "((list (symbol) @injection.language (string) @injection.content))".to_string(),
         );
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let text = "(scheme \"code\")";
         let tree = document.reparse(text, 1).unwrap();
         let mut engine = QueryEngine::default();

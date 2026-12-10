@@ -156,7 +156,7 @@ mod tests {
 
     fn context_of(text: &str, needle_char: CharPos) -> IndentContext {
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id).expect("document");
+        let mut document = Document::new(profile.grammar.language(), profile.id).expect("document");
         let tree = document.reparse(text, 1).expect("tree");
         context(tree, text, needle_char, 8)
     }

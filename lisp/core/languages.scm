@@ -13,7 +13,13 @@
 ;;; Queries are a list of `(name . source)` pairs. A source ending in `.scm` is
 ;;; read relative to the session directory; anything else is inline query text.
 ;;; Servers are vectors:
-;;;   #(name command args root-markers language-id [auto-start timeout])
+;;;   #(name command args root-markers language-id [auto-start timeout
+;;;     settings-json initialization-options-json])
+;;;
+;;; `grammar` is either a builtin name ("scheme") or a dynamic library path:
+;;;   "/path/libtree-sitter-json.so"          symbol derived from the file name
+;;;   "/path/custom.dll|tree_sitter_json"     explicit exported symbol
+;;; A grammar library is native code and is trusted like any other extension.
 (define (define-language id lsp-language-id grammar file-types queries capture-faces servers)
   (if (%register-language id lsp-language-id grammar file-types queries capture-faces servers)
       id

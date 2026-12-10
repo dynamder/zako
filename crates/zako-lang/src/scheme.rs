@@ -2,10 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::grammar::Grammar;
 use crate::profile::LanguageProfile;
 
-pub fn grammar() -> fn() -> tree_sitter::Language {
-    || tree_sitter_scheme::LANGUAGE.into()
+pub fn grammar() -> Grammar {
+    Grammar::builtin(|| tree_sitter_scheme::LANGUAGE.into())
 }
 
 pub fn profile() -> LanguageProfile {

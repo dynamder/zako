@@ -10,6 +10,8 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::grammar::Grammar;
+
 /// A language server that can serve a profile.
 ///
 /// `name` is stable and is half of the session key. The remaining fields are
@@ -60,9 +62,9 @@ pub struct LanguageProfile {
     pub lsp_language_id: String,
     /// Extensions including the dot, or bare file names for extensionless files.
     pub file_types: Vec<String>,
-    /// The compiled grammar. Dynamic loading is a later phase; a profile may
-    /// only reference grammars already linked into the binary.
-    pub grammar: fn() -> tree_sitter::Language,
+    /// The grammar source: a builtin function or a dynamically loaded library.
+    /// The profile keeps the loaded handle alive for every parser and query.
+    pub grammar: Grammar,
     /// Named query sets: `highlights`, `indents`, `injections`, `textobjects`,
     /// `folds`, `locals`, `tags`. The engine does not interpret the names.
     pub queries: HashMap<String, String>,
@@ -75,6 +77,7 @@ impl fmt::Debug for LanguageProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LanguageProfile")
             .field("id", &self.id)
+            .field("grammar", &self.grammar)
             .field("lsp_language_id", &self.lsp_language_id)
             .field("file_types", &self.file_types)
             .field("queries", &self.queries.keys().collect::<Vec<_>>())

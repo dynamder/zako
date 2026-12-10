@@ -127,7 +127,7 @@ mod tests {
     fn highlight(text: &str) -> (Vec<HighlightRun>, FaceTable) {
         let faces = faces();
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let tree = document.reparse(text, 1).expect("tree");
         let highlighter = Highlighter::new(&profile).expect("highlighter");
         let mut engine = QueryEngine::default();
@@ -198,7 +198,7 @@ mod tests {
         let mut faces = FaceTable::default();
         faces.define("keyword", Face::default());
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let tree = document.reparse(text, 1).expect("tree");
         let mut engine = QueryEngine::default();
         let runs = Highlighter::new(&profile)

@@ -126,7 +126,7 @@ mod tests {
 
     fn tree() -> Tree {
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id).expect("document");
+        let mut document = Document::new(profile.grammar.language(), profile.id).expect("document");
         document.reparse(SOURCE, 1).expect("tree").clone()
     }
 

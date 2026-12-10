@@ -46,6 +46,8 @@ regex = "=1.13.2"
 thiserror = "=2.0.21"
 tree-sitter = "=0.26.13"
 tree-sitter-scheme = "=0.25.0"
+tree-sitter-language = "=0.1.7"
+libloading = "=0.8.9"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.157"
 

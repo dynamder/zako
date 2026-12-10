@@ -62,7 +62,7 @@ impl QueryEngine {
     ) -> Result<Vec<QueryMatch>, LanguageError> {
         let key = query_key(profile, name, source);
         if !self.cache.contains_key(&key) {
-            let grammar = (profile.grammar)();
+            let grammar = profile.grammar.language();
             let query = Query::new(&grammar, source).map_err(|error| {
                 LanguageError::new(format!(
                     "query `{name}` for language `{}`: {error}",
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn matches_keep_captures_grouped() {
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let text = "(define (f x) x)";
         let tree = document.reparse(text, 1).unwrap();
         let source = "((list (symbol) @head) @form)";
@@ -213,7 +213,7 @@ mod tests {
     #[test]
     fn a_broken_query_is_an_error_not_a_panic() {
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let tree = document.reparse("(a)", 1).unwrap();
         let mut engine = QueryEngine::default();
         assert!(
@@ -226,7 +226,7 @@ mod tests {
     #[test]
     fn range_limits_the_matches() {
         let profile = crate::scheme::profile();
-        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone()).unwrap();
         let text = "(a)\n(b)\n(c)\n";
         let tree = document.reparse(text, 1).unwrap();
         let mut engine = QueryEngine::default();

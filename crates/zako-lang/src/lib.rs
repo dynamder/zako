@@ -4,6 +4,7 @@
 //! `zako_core::Diagnostic`, `zako_lang::query::QueryMatch`); it never touches
 //! Steel values and never holds the editor lock while parsing.
 
+pub mod grammar;
 pub mod highlight;
 pub mod indent;
 pub mod injection;

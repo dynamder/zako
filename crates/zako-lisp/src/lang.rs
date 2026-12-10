@@ -55,7 +55,7 @@ impl LangState {
     /// Register or replace a language profile. Invalid grammar/query data is
     /// reported to the caller; the previous profile stays untouched on error.
     pub fn register_language(&mut self, profile: LanguageProfile) -> Result<(), LanguageError> {
-        Document::new((profile.grammar)(), profile.id.clone())?;
+        Document::new(profile.grammar.language(), profile.id.clone())?;
         let id = profile.id.clone();
         self.registry.register(profile);
         self.documents.clear();
@@ -360,7 +360,10 @@ fn document_for<'a>(
         .get(&id)
         .is_none_or(|document| document.language_id() != profile.id);
     if needs_new {
-        documents.insert(id, Document::new((profile.grammar)(), profile.id.clone())?);
+        documents.insert(
+            id,
+            Document::new(profile.grammar.language(), profile.id.clone())?,
+        );
     }
     let document = documents
         .get_mut(&id)
