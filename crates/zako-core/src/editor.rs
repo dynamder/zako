@@ -273,10 +273,11 @@ impl Editor {
             .map(|(id, _)| id)
     }
 
-    /// Load `path` into a buffer (or reuse the existing visitor) and focus it.
-    pub fn open_file(&mut self, path: &Path) -> Result<BufferId> {
+    /// Load `path` into a buffer (or reuse the existing visitor) without
+    /// changing the selected window. Used by background edits such as LSP
+    /// workspace edits.
+    pub fn load_file(&mut self, path: &Path) -> Result<BufferId> {
         if let Some(id) = self.find_buffer_by_file(path) {
-            self.focus_buffer(id).expect("buffer just found");
             return Ok(id);
         }
         let buffer = if path.exists() {
@@ -295,8 +296,13 @@ impl Editor {
         let unique = self.unique_buffer_name(&buffer.name);
         let mut buffer = buffer;
         buffer.name = unique;
-        let id = self.buffers.insert(buffer);
-        self.focus_buffer(id).expect("buffer just inserted");
+        Ok(self.buffers.insert(buffer))
+    }
+
+    /// Load `path` into a buffer (or reuse the existing visitor) and focus it.
+    pub fn open_file(&mut self, path: &Path) -> Result<BufferId> {
+        let id = self.load_file(path)?;
+        self.focus_buffer(id).expect("buffer just loaded");
         Ok(id)
     }
 
@@ -708,6 +714,18 @@ mod tests {
             editor.selected_window().buffer(),
             editor.current_buffer_id()
         );
+    }
+
+    #[test]
+    fn load_file_does_not_change_the_selected_buffer() {
+        let dir = crate::test_support::dir("editor-load-background");
+        let path = dir.join("background.txt");
+        std::fs::write(&path, "background").unwrap();
+        let mut editor = Editor::new((80, 24));
+        let selected = editor.current_buffer_id();
+        let loaded = editor.load_file(&path).unwrap();
+        assert_eq!(editor.current_buffer_id(), selected);
+        assert_eq!(editor.buffer(loaded).unwrap().text(), "background");
     }
 
     #[test]

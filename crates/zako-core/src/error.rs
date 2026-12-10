@@ -18,6 +18,8 @@ pub enum CoreError {
         end: usize,
         len: usize,
     },
+    #[error("text edits overlap at {start}")]
+    OverlappingEdits { start: usize },
     #[error("cannot delete the last window")]
     LastWindow,
     #[error("io: {0}")]

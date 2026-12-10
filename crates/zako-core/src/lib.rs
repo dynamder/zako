@@ -6,6 +6,7 @@
 pub mod buffer;
 pub mod chrome;
 pub mod diagnostics;
+pub mod edit;
 pub mod editor;
 pub mod encoding;
 pub mod error;
@@ -30,6 +31,7 @@ mod test_support;
 pub use buffer::{Buffer, BufferVisibility};
 pub use chrome::Chrome;
 pub use diagnostics::Diagnostic;
+pub use edit::TextEdit;
 pub use editor::Editor;
 pub use error::{CoreError, Result};
 pub use event::{InputEvent, KeyInput, KeyKind};

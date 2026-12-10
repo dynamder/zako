@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::diagnostics::Diagnostic;
+use crate::edit::TextEdit;
 use crate::encoding::{self, Eol, TextEncoding};
 use crate::error::{CoreError, Result};
 use crate::grapheme;
@@ -226,6 +227,45 @@ impl Buffer {
             .record_delete(start.get(), &removed, point_before.get());
         self.raw_delete(start, end);
         Ok(removed)
+    }
+
+    /// Check a batch of edits before mutating anything. Ranges are sorted by
+    /// start; a range may touch the previous range's end but not cross it.
+    pub fn check_edits(&self, edits: &[TextEdit]) -> Result<()> {
+        let len = self.len();
+        let mut ordered: Vec<&TextEdit> = edits.iter().collect();
+        ordered.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        let mut previous_end = CharPos::ZERO;
+        for edit in ordered {
+            let start = edit.range.start.get();
+            let end = edit.range.end.get();
+            if start > end || end > len {
+                return Err(CoreError::BadRange { start, end, len });
+            }
+            if edit.range.start < previous_end {
+                return Err(CoreError::OverlappingEdits { start });
+            }
+            previous_end = previous_end.max(edit.range.end);
+        }
+        Ok(())
+    }
+
+    /// Apply a checked batch as one undo group. Edits are applied backwards so
+    /// earlier character positions stay valid.
+    pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<()> {
+        self.check_edits(edits)?;
+        if edits.is_empty() {
+            return Ok(());
+        }
+        let mut ordered: Vec<&TextEdit> = edits.iter().collect();
+        ordered.sort_by_key(|edit| (edit.range.start, edit.range.end));
+        self.undo_boundary();
+        for edit in ordered.into_iter().rev() {
+            self.delete(edit.range.start, edit.range.end)?;
+            self.insert(edit.range.start, &edit.text)?;
+        }
+        self.undo_boundary();
+        Ok(())
     }
 
     fn raw_insert(&mut self, pos: CharPos, text: &str) {
@@ -562,6 +602,7 @@ impl Buffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pos::CharRange;
 
     fn p(n: usize) -> CharPos {
         CharPos::new(n)
@@ -766,5 +807,60 @@ mod tests {
             buffer.save(),
             Err(CoreError::StaleFile(ref stale)) if stale == &path
         ));
+    }
+
+    #[test]
+    fn text_edits_apply_as_one_undo_group() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        let edits = [
+            TextEdit {
+                range: CharRange::new(p(0), p(1)),
+                text: "A".to_string(),
+            },
+            TextEdit {
+                range: CharRange::new(p(2), p(3)),
+                text: "C".to_string(),
+            },
+        ];
+        buffer.apply_edits(&edits).unwrap();
+        assert_eq!(buffer.text(), "AbC");
+        buffer.undo().unwrap();
+        assert_eq!(buffer.text(), "abc");
+    }
+
+    #[test]
+    fn text_edits_reject_overlaps() {
+        let buffer = Buffer::from_text("t", "abc");
+        let edits = [
+            TextEdit {
+                range: CharRange::new(p(0), p(2)),
+                text: "x".to_string(),
+            },
+            TextEdit {
+                range: CharRange::new(p(1), p(3)),
+                text: "y".to_string(),
+            },
+        ];
+        assert!(matches!(
+            buffer.check_edits(&edits),
+            Err(CoreError::OverlappingEdits { start: 1 })
+        ));
+    }
+
+    #[test]
+    fn insertions_at_the_same_position_keep_their_order() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        let edits = [
+            TextEdit {
+                range: CharRange::new(p(1), p(1)),
+                text: "X".to_string(),
+            },
+            TextEdit {
+                range: CharRange::new(p(1), p(1)),
+                text: "Y".to_string(),
+            },
+        ];
+        buffer.apply_edits(&edits).unwrap();
+        assert_eq!(buffer.text(), "aXYbc");
     }
 }
