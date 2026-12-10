@@ -27,7 +27,7 @@ zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我�
 zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
 磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 部分完成：字面量与
 regexp isearch（`C-s`/`C-r`、`C-M-s`/`C-M-r`）以及 query-replace（`M-%`、`C-M-%`）
-已可用；完整 kill ring 尚未实现，当前 kill/yank 只有单槽。单会话 daemon 和远程
+已可用；kill ring 支持多条目、连续 kill 合并与 `M-y`（yank-pop）。单会话 daemon 和远程
 TUI/CLI 客户端是实验性功能，目前已经可用。
 
 目前可用：打开、编辑、保存文件；带 smart-case、回绕和失败/非法模式提示的
@@ -141,7 +141,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动 |
 | `C-v` / `M-v` / `M-<` / `M->` | 翻页 / 文件首尾 |
 | `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
-| `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank |
+| `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | 执行命令（支持前缀补全） |
 | `C-x C-e` | eval-last-sexp |

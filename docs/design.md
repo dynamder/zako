@@ -307,7 +307,7 @@ crossterm 在 raw 模式下对字节的改写：
 | `M-<` / `M->` | buffer 首尾 | 同 |
 | `C-l` | recenter | 同 |
 | `C-d` / `Backspace` / `C-k` | 删字符 / 退格 / kill 行 | 同 |
-| `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank | 同 |
+| `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop | 同 |
 | `C-x u` | undo | 同 |
 | `C-s` / `C-r` | isearch-forward / isearch-backward | 同 |
 | `C-M-s` / `C-M-r` | isearch-forward-regexp / isearch-backward-regexp | 同 |
@@ -453,10 +453,10 @@ crates/
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
 xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs
 lisp/
-  core/          init.scm command-loop.scm keymap.scm commands.scm buffer.scm
-                 window.scm minibuffer.scm modes.scm hooks.scm faces.scm
+  core/          init.scm command-loop.scm keymap.scm commands.scm kill-ring.scm
+                 buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
-                 scm.scm events.scm util.scm vars.scm
+                 scm.scm events.scm util.scm vars.scm isearch.scm query-replace.scm
 ```
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
@@ -496,7 +496,8 @@ lisp/
   [`isearch.md`](isearch.md)。
 - query-replace 已落地：字面量/regexp 替换、大小写保持、逐匹配键位与 undo 分组，
   见 [`query-replace.md`](query-replace.md)。
-- 完整 kill ring、register 仍未做。
+- 完整 kill ring 已落地：多条目、连续 kill 合并与 `M-y` 循环，见
+  [`kill-ring.md`](kill-ring.md)；register 仍未做。
 - 验收：日常文本编辑不依赖 GUI。
 
 ### M5：TUI polish

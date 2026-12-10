@@ -10,22 +10,33 @@
 (require "files.scm")
 (require "modes.scm")
 (require "minibuffer.scm")
+(require "kill-ring.scm")
 
 (define *running* (box #t))
 (define (running?) (unbox *running*))
 (define (set-running! value) (set-box! *running* value))
 
-(define *kill-ring* (box ""))
-(define (kill-ring) (unbox *kill-ring*))
-(define (set-kill-ring! value) (set-box! *kill-ring* value))
+(define *this-command* (box #f))
+(define *last-command* (box #f))
+
+(define (this-command) (unbox *this-command*))
+(define (last-command) (unbox *last-command*))
+
+;; Programmatic command invocation (tests, init scripts) can set the history
+;; directly when it needs consecutive commands to be recognized as such.
+(define (record-command! command)
+  (set-box! *this-command* command)
+  (set-box! *last-command* command)
+  command)
 
 (define (zako-quit)
   (set-running! #f)
   (%quit!))
 
 (define (run-command command)
-  (undo-boundary)
+  (if (yank-pop-command? command) #f (undo-boundary))
   (clear-echo)
+  (set-box! *this-command* command)
   (let ((function (command-lookup command)))
     (if function
         (with-handler
@@ -36,7 +47,10 @@
                   (message "Quit")
                   (error-message (string-append "Error: " text)))))
           (function))
-        (message (string-append "Unknown command: " (value->string command))))))
+        (message (string-append "Unknown command: " (value->string command))))
+    ;; `execute-extended-command` runs its choice through `run-command`, so the
+    ;; inner command has already replaced `this-command`; keep that one.
+    (set-box! *last-command* (this-command))))
 
 (define (self-insert character)
   (cond
@@ -78,7 +92,7 @@
            (let ((was-prefix (not (null? (key-prefix)))))
              (set-key-prefix! '())
              (if (and (not was-prefix) (self-insert-key key))
-                 #t
+                 (begin (record-command! 'self-insert) #t)
                  (message (string-append key-string " is undefined"))))))))))
 
 (define (handle-event event)
@@ -90,7 +104,8 @@
       ((string=? kind "paste")
        (undo-boundary)
        (clear-echo)
-       (insert (vector-ref event 1)))
+       (insert (vector-ref event 1))
+       (record-command! 'paste))
       ((string=? kind "quit") (zako-quit))
       ((string=? kind "interrupt") (message "Quit"))
       ((string=? kind "focus") #f)
@@ -251,26 +266,76 @@
   (%set-buffer-mark! (current-buffer) (point))
   (message "Mark set"))
 
+(define (kill-text text direction command)
+  (if (eq? (last-command) command)
+      (kill-append text (eq? direction 'backward))
+      (kill-new text)))
+
 (define (kill-region)
   (let ((bounds (region)))
     (if bounds
         (let ((start (car bounds)) (end (car (cdr bounds))))
-          (set-kill-ring! (buffer-substring start end))
-          (delete-region start end)
-          (%clear-buffer-mark! (current-buffer))
-          (message "Killed region"))
+          (if (= start end)
+              (message "Nothing to kill")
+              (begin
+                (kill-text (buffer-substring start end)
+                           (if (< (point) (mark)) 'backward 'forward)
+                           'kill-region)
+                (delete-region start end)
+                (message "Killed region")))
+          (%clear-buffer-mark! (current-buffer)))
         (message "No mark set"))))
 
 (define (copy-region)
   (let ((bounds (region)))
     (if bounds
         (let ((start (car bounds)) (end (car (cdr bounds))))
-          (set-kill-ring! (buffer-substring start end))
-          (message "Saved region"))
+          (if (= start end)
+              (message "Nothing to copy")
+              (begin
+                (kill-new (buffer-substring start end))
+                (message "Saved region"))))
         (message "No mark set"))))
 
+(define *yank-session* (box #f))
+
 (define (yank)
-  (insert (kill-ring)))
+  (cond
+    ((null? (kill-ring)) (error "Kill ring is empty"))
+    (else
+     (let ((start (point))
+           (text (kill-ring-ref 0)))
+       (insert text)
+       (set-box! *yank-session*
+                 (vector (current-buffer) start (point) 0 text (kill-ring-version)))))))
+
+(define (yank-session-current? session)
+  (and session
+       (= (vector-ref session 0) (current-buffer))
+       (= (vector-ref session 2) (point))
+       (= (vector-ref session 5) (kill-ring-version))
+       (string=? (vector-ref session 4)
+                 (buffer-substring (vector-ref session 1) (vector-ref session 2)))))
+
+(define (yank-pop)
+  (let ((session (unbox *yank-session*))
+        (ring (kill-ring)))
+    (cond
+      ((not (yank-session-current? session))
+       (error "Previous command was not a yank"))
+      ((<= (length ring) 1)
+       (message "Kill ring has only one entry"))
+      (else
+       (let* ((start (vector-ref session 1))
+              (end (vector-ref session 2))
+              (next (+ (vector-ref session 3) 1))
+              (index (if (>= next (length ring)) 0 next))
+              (text (kill-ring-ref index)))
+         (delete-region start end)
+         (goto-char start)
+         (insert text)
+         (set-box! *yank-session*
+                   (vector (current-buffer) start (point) index text (kill-ring-version))))))))
 
 (define (kill-line)
   (let* ((line (current-line-index))
@@ -279,9 +344,10 @@
          (start (point)))
     (cond
       ((< start end)
-       (set-kill-ring! (buffer-substring start end))
+       (kill-text (buffer-substring start end) 'forward 'kill-line)
        (delete-region start end))
       ((< start (point-max))
+       (kill-text (buffer-substring start (+ start 1)) 'forward 'kill-line)
        (delete-region start (+ start 1)))
       (else (message "End of buffer")))))
 
@@ -595,6 +661,7 @@
 (register-command! 'kill-region "Kill the active region." kill-region)
 (register-command! 'copy-region "Copy the active region." copy-region)
 (register-command! 'yank "Insert the last killed text." yank)
+(register-command! 'yank-pop "Replace the last yank with an older kill." yank-pop)
 (register-command! 'kill-line "Kill to end of line." kill-line)
 (register-command! 'open-line "Insert a newline at point." open-line)
 (register-command! 'undo "Undo the last change." undo)
@@ -624,12 +691,12 @@
   backward-node describe-node forward-char forward-node forward-word
   handle-event handle-key indent-for-tab-command mark-node up-node
   insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
-  kill-region load-file
+  kill-region kill-text last-command load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
-  recenter-top-bottom view-messages
+  recenter-top-bottom record-command! this-command view-messages
   run-command running? save-buffer save-buffer-object save-buffers-and-quit
   scroll-down
-  scroll-up self-insert set-kill-ring! set-mark-command set-running!
+  scroll-up self-insert set-mark-command set-running!
   end-of-buffer end-of-line
-  switch-to-buffer write-file yank)
+  switch-to-buffer write-file yank yank-pop)

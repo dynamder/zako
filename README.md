@@ -29,8 +29,9 @@ zako is an early prototype. Milestones M0–M3 are complete, M5 is partially don
 M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed, though
 L4/L5 are incomplete (imenu, completion). M4 is partially done: literal and regexp
 `isearch` (`C-s`/`C-r`, `C-M-s`/`C-M-r`) and `query-replace` (`M-%`, `C-M-%`) work;
-a full kill ring is still missing, so kill/yank uses a single slot. A single-session
-daemon with remote TUI/CLI clients is experimental but already usable.
+the kill ring keeps several entries, merges consecutive kills, and supports
+`M-y` (`yank-pop`). A single-session daemon with remote TUI/CLI clients is
+experimental but already usable.
 
 What works today: open, edit, and save files; incremental literal and regexp search
 with smart-case, wrapping, and failure/invalid-pattern highlighting; interactive
@@ -153,7 +154,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme |
 | `C-v` / `M-v` / `M-<` / `M->` | page / buffer start or end |
 | `C-d` / `Backspace` (`C-h`) / `C-k` | delete / kill to end of line |
-| `C-@` `C-w` `M-w` `C-y` | mark / kill / copy / yank |
+| `C-@` `C-w` `M-w` `C-y` `M-y` | mark / kill / copy / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | run command (prefix completion) |
 | `C-x C-e` | eval-last-sexp |

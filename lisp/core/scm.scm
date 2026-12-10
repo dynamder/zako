@@ -184,7 +184,7 @@
     (if (< end 0)
         (message "No sexp")
         (begin
-          (set-kill-ring! (buffer-substring start end))
+          (kill-text (buffer-substring start end) 'forward 'kill-sexp)
           (delete-region start end)
           (message "Killed sexp")))))
 

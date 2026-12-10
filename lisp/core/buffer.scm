@@ -47,6 +47,9 @@
 (define (delete-region start end) (%buffer-delete! (%current-buffer) start end))
 (define (buffer-modified? buffer) (%buffer-modified? buffer))
 (define (set-buffer-modified! buffer value) (%set-buffer-modified! buffer value))
+(define (mark)
+  (let ((position (%buffer-mark (%current-buffer))))
+    (if (< position 0) #f position)))
 (define (region)
   (let ((v (%buffer-region (%current-buffer))))
     (if (= (vector-length v) 0)
@@ -67,4 +70,4 @@
   buffer-modified? buffer-name buffer-names buffer-size buffer-substring buffer-text
   char-line current-buffer current-line-index delete-region find-buffer
   get-buffer-create goto-char insert kill-buffer-object line-bounds
-  line-number-at-pos point point-max region set-buffer set-buffer-file-name!)
+  line-number-at-pos mark point point-max region set-buffer set-buffer-file-name!)

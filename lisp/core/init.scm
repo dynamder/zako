@@ -13,6 +13,7 @@
 (require "files.scm")
 (require "modes.scm")
 (require "minibuffer.scm")
+(require "kill-ring.scm")
 (require "commands.scm")
 (require "isearch.scm")
 (require "query-replace.scm")
@@ -60,6 +61,7 @@
   (define-key global-map (kbd "C-w") 'kill-region)
   (define-key global-map (kbd "M-w") 'copy-region)
   (define-key global-map (kbd "C-y") 'yank)
+  (define-key global-map (kbd "M-y") 'yank-pop)
 
   ;; Files and buffers
   (define-key global-map (kbd "C-x C-f") 'find-file)

@@ -12,3 +12,6 @@
 (end-of-line)
 (kill-line)
 (check-buffer "kill newline" "abcdef")
+(check "newline entered the ring" "\n" (kill-ring-ref 0))
+(yank)
+(check-buffer "yank the killed newline" "abc\ndef")

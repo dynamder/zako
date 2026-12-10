@@ -17,7 +17,7 @@ Scheme core 已在同一日期落地；2026-12-09 的架构重构（P0–P4）�
 | M1 Buffer / 编辑 | 完成 | ropey、grapheme 编辑、undo、marker/overlay、UTF-8/16/GBK、CRLF/BOM |
 | M2 Scheme 核心 | 完成 | command-loop、keymap alias、`*scratch*`、eval-last-sexp、load-file、`*messages*` |
 | M3 窗口与模式 | 完成 | split/delete/other-window、minibuffer、mode-line、major/minor mode、buffer-local、hooks；scm-mode 缩进/配对/注释/sexp/求值完成 |
-| M4 搜索/编辑体验 | 部分 | isearch 与 query-replace 已落地（字面量 + regexp，见 [`isearch.md`](isearch.md)、[`query-replace.md`](query-replace.md)）；完整 kill ring、register 等未做 |
+| M4 搜索/编辑体验 | 部分 | isearch、query-replace 与 kill ring 已落地（见 [`isearch.md`](isearch.md)、[`query-replace.md`](query-replace.md)、[`kill-ring.md`](kill-ring.md)）；register、矩形操作等未做 |
 | M5 TUI polish | 部分 | paste/focus/resize 事件已接通；鼠标捕获暂不开启（保留终端选择）；颜色按终端默认；无 emoji 宽度策略 |
 | M6 高亮 / LSP | L0–L3 完成 | tree-sitter grammar/解析/高亮、通用缩进与结构导航、LSP 诊断/定义/hover；细节见 [`language.md`](language.md) |
 
@@ -99,13 +99,15 @@ Rust 侧不存 `SteelVal`；native 只做数据操作。`Editor` 里没有 Schem
 
 `lisp/core` 按 `init.scm` 的 `require` 顺序加载：`util → faces → vars → messages →
 events → hooks → keymap → buffer → window → undo → files → modes → minibuffer →
-commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Rust `load`
+kill-ring → commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Rust `load`
 进全局环境。`lsp.scm` 不在这个 require 图里：它由 `zako-lsp-host` 扩展在 core
 加载之后用 `Extension::load` 装载；扩展缺失时只是没有 LSP 命令，core 仍能启动。
 
 - 命令表存 `(symbol doc function)`，`command-lookup` 优先返回闭包，缺函数时才回退到
   `(eval symbol)`；`define-command` 宏展开成 `(define (name) ...)` +
   `(register-command! 'name doc name)`。
+- 命令历史：`run-command` 维护 `this-command` / `last-command`；M-x 嵌套执行时保留
+  内层真正执行的命令。`self-insert` / paste 也记录，kill ring 用它判断连续 kill。
 - 交互命令拆成业务函数和 `*-interactive` 包装：业务函数参数齐全、不做 prompt，
   包装只负责读 minibuffer 后调用业务函数；注册的是包装，测试调用业务函数。
 - keymap：可变 vector `#(keymap ALIST)`；global + buffer-local，key 是 canonical
@@ -130,7 +132,9 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
    开发时不用重编译就能改 Scheme。用户 `init.scm` 仍从 `%APPDATA%\zako\init.scm` 加载。
 5. **单 frame；point 按 buffer 而不是按 window**。split 后两个窗口共享 point，
    这是原型范围（Emacs 是 per-window point）。
-6. **kill ring 只有一条**（`*kill-ring*` 字符串），不是 ring；M4 再做。
+6. **kill ring 已从单槽升级为多条目 ring**：数据在 `kill-ring.scm`，命令在
+   `commands.scm`；连续同类 kill 按方向合并，`M-y` 循环。语义见
+   [`kill-ring.md`](kill-ring.md)，实现取舍见 §6.9。
 7. **补全只做公共前缀**，没有 `*Completions*` buffer。
 8. **face 主题仍写在 `faces.scm` 里**，没有 `%set-face!` 这类运行时主题接口；
    等 font-lock 一起做。
@@ -294,14 +298,32 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
   `lisp/tests/collab/query-replace.scm`、3 个 TUI PTY 用例
   （literal + undo、regexp 分组、skip + act-and-exit）。
 
+### 6.9 kill ring（2026-12-10）
+
+- `lisp/core/kill-ring.scm` 只管数据：list 队首最新、上限 60（box 可调）、版本号、
+  `kill-new` / `kill-append` / `kill-ring-ref`；不依赖 buffer。
+- 命令历史由 `commands.scm` 的 `*last-command*` / `*this-command*` 提供。
+  `run-command` 结束时把 `last-command` 设为 `this-command`，所以 M-x 内层真正执行的
+  命令会成为历史；`self-insert` 与 paste 走 `record-command!`。
+- kill 命令统一走 `kill-text`：`last-command` 与当前命令同名时 `kill-append`，
+  否则 `kill-new`；`kill-region` 用 `(mark)` 与 point 的先后决定前插还是后接，
+  `kill-line` / `kill-sexp` 固定向前。`copy-region` 只 `kill-new`。
+- `kill-line` 在行尾原先只删换行不存 ring，本轮一并修复。
+- yank 会话是 `#(buffer start end index text version)`；`yank-pop` 同时校验位置、
+  文本和 ring 版本，过期时报 `Previous command was not a yank`。
+- undo：`run-command` 对 `yank-pop` 跳过 `undo-boundary`，使 `C-y M-y` 属于同一组；
+  其他 kill 命令仍各自一组。M-x 调用的 `yank-pop` 会被外层 boundary 切开，已知边界。
+- 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、append、前插、去重、上限、回绕、
+  失效、单次 undo、跨 buffer）、`kill-line.scm`（行尾换行可 yank）。
+
 ## 7. 实测
 
 - `cargo xtask test --offline` 全绿：Rust 单元测试 + Scheme core-test + collab 命令级测试。
 - release（磁盘 core，含进程启动）：热缓存约 200–205 ms，冷启动一次约 750 ms；
   debug 约 228 ms（`steel-core` 在 dev 下 `opt-level = 2`）。
 - collab 测试覆盖：CJK 输入、grapheme 删除、undo、isearch/regexp 状态机、
-  query-replace 大小写/展开/全量替换、命令分发、文件保存、分屏、
-  CRLF/GBK/UTF-16LE 往返。
+  query-replace 大小写/展开/全量替换、kill ring 合并/回绕/失效、命令分发、文件保存、
+  分屏、CRLF/GBK/UTF-16LE 往返。
 - CRLF 往返：`one\r\ntwo\r\n` + 追加 → 仍全 CRLF；GBK/UTF-16LE+BOM 保持原编码。
 
 ## 8. 已知问题 / 下一轮
@@ -316,7 +338,7 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
 3. **emoji ZWJ 宽度**：仍按 `unicode-width`（2 列）；WezTerm 实际约 8 列，和设计一致
    接受视觉偏差。
 4. **删除操作的 undo 不合并**：连续 Backspace 是一组一个 boundary；M4 再优化。
-5. **完整 kill ring / register / 矩形操作**仍未做；isearch 与 query-replace 已落地
+5. **register / 矩形操作**仍未做；kill ring、isearch 与 query-replace 已落地
    （M4 其余项）。
 6. **`C-x C-c` 对未命名 buffer 会询问保存路径**；用户取消路径则中止退出，
    不再静默放弃。
@@ -327,8 +349,8 @@ commands → tasks → state → scm → command-loop`；`init.scm` 本身由 Ru
    参数），因为模块内的绑定带 mangling，从 `vars.scm` 里 `eval` 符号拿不到。`load`
    会重跑顶层注册，所以"改命令定义后重新 load"仍然有效；单独 `eval` 一个已注册命令
    的 `define` 不会再刷新命令表。
-9. **core 完全从磁盘加载**（M6-0）：22 个 core 文件都是 `require` 模块，各自声明
-    `require`/`provide`；`init.scm` 是组合根（require 其余 20 个；`lsp.scm` 由 LSP
+9. **core 完全从磁盘加载**（M6-0）：23 个 core 文件都是 `require` 模块，各自声明
+    `require`/`provide`；`init.scm` 是组合根（require 其余 21 个；`lsp.scm` 由 LSP
     扩展加载），被 Rust `load` 后
     把其余模块拉进全局环境。二进制不再内嵌 Scheme，必须能找到 `lisp/core`
     （`ZAKO_CORE_DIR`、当前目录或可执行文件祖先），找不到会明确报错。模块缓存意味着
