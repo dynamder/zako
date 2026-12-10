@@ -22,6 +22,7 @@ pub fn execute(command: Command, offline: bool, locked: bool, release: bool) -> 
         Command::Run { args } => run(&workspace, release, &args),
         Command::Test { filters, harness } => test(&workspace, release, &filters, &harness),
         Command::Smoke => smoke(&workspace),
+        Command::Bugs => bugs(&workspace),
         Command::LspSmoke => lsp_smoke::run(&workspace),
         Command::Check => check(&workspace),
         Command::Ci => ci(&workspace),
@@ -114,6 +115,13 @@ pub fn smoke(workspace: &Workspace) -> Result<(), String> {
     workspace.run(command, "cargo test --test headless")?;
     println!("==> headless 测试通过");
     Ok(())
+}
+
+pub fn bugs(workspace: &Workspace) -> Result<(), String> {
+    println!("==> 已知故障用例面板（lisp/tests/bugs）");
+    let mut command = workspace.cargo("test");
+    command.args(["-p", "zako", "--test", "bugs", "--", "--nocapture"]);
+    workspace.run(command, "cargo test --test bugs")
 }
 
 pub fn check(workspace: &Workspace) -> Result<(), String> {

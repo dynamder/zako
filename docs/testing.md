@@ -8,6 +8,7 @@
 |---|---|---|
 | 原语 | `cargo test`（各 crate 单测） | 编码、grapheme、undo、tree-sitter、终端解码、协议序列化 |
 | 命令 | `lisp/tests/collab/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
+| 已知故障 | `lisp/tests/bugs/*.scm`，经 `zako --load` 跑（预期失败） | 对抗测试复现的缺陷：脚本断言正确行为，修好前必然失败 |
 | 集成 | `crates/zako/tests/headless.rs` | CLI 参数、daemon、文件编码往返、LSP、core 查找 |
 | TUI | `crates/zako/tests/tui/` | daemon + 真 PTY：挂载、CLI eval 推送、键盘/提示符/分屏、整屏快照、退出恢复 |
 | 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
@@ -121,6 +122,31 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 `ZAKO_LSP_COMMAND`；Rust 测试设置 `ZAKO_LSP_*` 后调用它们，没有环境变量时脚本
 直接跳过。
 
+`lisp/tests/bugs/*.scm` 里的 LSP 用例不靠环境变量：脚本用 `bug-lsp-start` 定义语言
+profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的模式由脚本
+参数决定（`bomb`、`seq-inserts`、`exfil`、`wipe`、`silent`、`deep` 等），行为记录到
+脚本自己的 `target/bugs/<case>/lsp.log`，断言直接读这个日志。
+
+### 2.6 已知故障用例（`lisp/tests/bugs/`）
+
+对抗测试复现出的缺陷先落成“预期失败”的用例，再谈修：
+
+- 每个脚本第一句是 `(bug-start "文件名")`，随后用 `check` / `check-buffer` 断言
+  **正确**行为。缺陷未修时脚本必然失败、panic 或超时——这就是预期结果。
+- 公共 helper 在 `lisp/tests/bugs/harness.scm`：`bug-dir`（`target/bugs/<case>/`）、
+  `bug-write`（写 fixture）、`bug-lsp-start`（起恶意 server）、`bug-wait` 等。
+  脚本先加载 `lisp/tests/collab/harness.scm`，因为整体走 `--load`，脚本里不能用
+  引号点对，alist 要写成 `(list (cons ...))`。
+- 面板：`cargo xtask bugs`（等价于
+  `cargo test -p zako --test bugs -- --nocapture`）。它按文件名顺序跑完全部脚本：
+  要求每个脚本先打印 `BUG ... START`、然后失败，并打印失败签名。
+- **某个脚本开始通过 = 缺陷已修**：面板会红并点名它，把断言搬进
+  `lisp/tests/collab/<name>.scm`（去掉 `bug-*` 依赖）后从 `lisp/tests/bugs/` 删除。
+- 无法用 Scheme 表达的缺陷（跨客户端隔离、TUI 下的并发编辑）写成
+  `#[ignore = "BUG(n): ..."]` 的 Rust 测试，放在 `headless.rs` / `tui/`，
+  用 `cargo test -p zako --test headless -- --ignored` 跑。默认 `cargo test` 保持绿色。
+- 每个脚本对应 `docs/audit-2026-12-11.md` 里的一个编号；新增用例时同步该文档。
+
 ## 3. 异步
 
 `%next-event` 的顺序：
@@ -137,6 +163,7 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 | 测试 | 覆盖 |
 |---|---|
 | `collab_scheme_tests_pass` | 遍历 `lisp/tests/collab/*.scm` |
+| `documented_bugs_still_reproduce` | 遍历 `lisp/tests/bugs/*.scm`：每个都应失败，并打印失败签名（见 2.6） |
 | `tui_*` | 真 PTY 下的 TUI 端到端（见 4.1） |
 | `cli_queries_and_evals_the_local_session` | REPL、`:version`、裸行 eval |
 | `cli_eval_uses_a_private_context_buffer` | 多 client 私有 context |
@@ -228,6 +255,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 ## 6. 实现位置
 
 - 断言与 harness：`lisp/tests/collab/harness.scm`
+- 已知故障用例：`lisp/tests/bugs/`（harness、LSP server、脚本）、`crates/zako/tests/bugs.rs`
 - 搜索匹配：`crates/zako-lisp/src/search.rs`、`crates/zako-lisp/src/native/search.rs`
 - 搜索交互：`lisp/core/isearch.scm`
 - 替换交互：`lisp/core/query-replace.scm`

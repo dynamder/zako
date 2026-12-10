@@ -11,6 +11,7 @@ pub enum Command {
         harness: Vec<String>,
     },
     Smoke,
+    Bugs,
     LspSmoke,
     Check,
     Ci,
@@ -96,6 +97,7 @@ impl Cli {
                 harness: after,
             },
             "smoke" => bare(Command::Smoke, &before, &after, "smoke")?,
+            "bugs" => bare(Command::Bugs, &before, &after, "bugs")?,
             "lsp-smoke" => bare(Command::LspSmoke, &before, &after, "lsp-smoke")?,
             "check" => bare(Command::Check, &before, &after, "check")?,
             "ci" => bare(Command::Ci, &before, &after, "ci")?,
@@ -188,6 +190,7 @@ pub fn usage() -> &'static str {
   run [--release] [参数]   运行编辑器；编辑器自己的参数放在 -- 之后
   test [--release] [参数]  运行 cargo test --workspace；-- 之后的参数交给测试 harness
   smoke                    运行 headless 端到端测试（zako 集成测试）
+  bugs                     运行已知故障用例面板（lisp/tests/bugs）
   lsp-smoke                用 fake LSP server 跑一遍 LSP 端到端场景
   check                    rustfmt --check + clippy -D warnings
   ci                       check + test + lsp-smoke
@@ -305,6 +308,12 @@ mod tests {
             Cli::parse(["dist".to_string(), "--release".to_string()]),
             Err(ParseError::ReleaseNotSupported)
         );
+    }
+
+    #[test]
+    fn bugs_runs_the_known_bug_dashboard() {
+        assert_eq!(parse(&["bugs"]).command, Command::Bugs);
+        assert!(Cli::parse(["bugs".to_string(), "--all".to_string()]).is_err());
     }
 
     #[test]
