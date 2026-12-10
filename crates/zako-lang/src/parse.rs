@@ -1,11 +1,15 @@
 //! One parser per buffer, reusing the previous tree so edits stay incremental.
 //!
 //! The caller owns locking: a `Document` never touches the editor, it only
-//! receives text snapshots.
+//! receives text snapshots. A document remembers the language it was created
+//! for so a buffer that switches languages gets a fresh parser and tree.
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};
 
+use crate::profile::LanguageError;
+
 pub struct Document {
+    language_id: String,
     parser: Parser,
     tree: Option<Tree>,
     /// Buffer version the cached tree corresponds to.
@@ -15,17 +19,25 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(language: tree_sitter::Language) -> Self {
+    pub fn new(
+        language: tree_sitter::Language,
+        language_id: impl Into<String>,
+    ) -> Result<Self, LanguageError> {
         let mut parser = Parser::new();
         parser
             .set_language(&language)
-            .expect("grammar ABI must match the tree-sitter runtime");
-        Self {
+            .map_err(|error| LanguageError::new(format!("grammar ABI mismatch: {error}")))?;
+        Ok(Self {
+            language_id: language_id.into(),
             parser,
             tree: None,
             version: u64::MAX,
             text: String::new(),
-        }
+        })
+    }
+
+    pub fn language_id(&self) -> &str {
+        &self.language_id
     }
 
     pub fn tree(&self) -> Option<&Tree> {
@@ -39,9 +51,12 @@ impl Document {
     /// re-parses the changed region. Feeding an *unedited* old tree is wrong:
     /// parsing `""` after `"(define x 1)"` then yields a root spanning the old
     /// text, which panics inside query predicates that slice the new text.
-    pub fn reparse(&mut self, text: &str, version: u64) -> Option<&Tree> {
+    pub fn reparse(&mut self, text: &str, version: u64) -> Result<&Tree, LanguageError> {
         if self.tree.is_some() && self.version == version {
-            return self.tree.as_ref();
+            return self
+                .tree
+                .as_ref()
+                .ok_or_else(|| LanguageError::new("cached tree disappeared"));
         }
 
         let Document {
@@ -49,6 +64,7 @@ impl Document {
             tree,
             version: _,
             text: previous,
+            language_id: _,
         } = self;
 
         if let Some(old) = tree.as_mut() {
@@ -71,10 +87,13 @@ impl Document {
             Some(tree) if tree.root_node().end_byte() <= text.len() => Some(tree),
             _ => parser.parse(text, None),
         };
+        let Some(tree) = tree.as_ref() else {
+            return Err(LanguageError::new("tree-sitter returned no tree"));
+        };
         previous.clear();
         previous.push_str(text);
         self.version = version;
-        self.tree.as_ref()
+        Ok(tree)
     }
 }
 
@@ -125,10 +144,10 @@ fn point_at(text: &str, byte: usize) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scheme::LANGUAGE;
 
     fn document() -> Document {
-        Document::new((LANGUAGE.grammar)())
+        let profile = crate::scheme::profile();
+        Document::new((profile.grammar)(), profile.id).unwrap()
     }
 
     #[test]
@@ -191,5 +210,11 @@ mod tests {
         let mut document = document();
         let tree = document.reparse("(define (f", 1).expect("tree");
         assert!(tree.root_node().has_error());
+    }
+
+    #[test]
+    fn document_remembers_its_language() {
+        let document = document();
+        assert_eq!(document.language_id(), "scheme");
     }
 }

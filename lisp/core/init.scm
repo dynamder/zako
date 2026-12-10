@@ -12,6 +12,7 @@
 (require "undo.scm")
 (require "files.scm")
 (require "modes.scm")
+(require "languages.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "commands.scm")

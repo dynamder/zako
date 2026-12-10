@@ -56,6 +56,8 @@ struct Inner {
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Answer source for `workspace/configuration`.
+    settings: Mutex<Value>,
 }
 
 /// A running language server.
@@ -106,6 +108,7 @@ impl Client {
             events_tx,
             events_rx,
             threads: Mutex::new(Vec::new()),
+            settings: Mutex::new(Value::Null),
         });
 
         let reader_inner = inner.clone();
@@ -208,6 +211,11 @@ impl Client {
         self.inner.exited.load(Ordering::SeqCst)
     }
 
+    /// Replace the answer source for `workspace/configuration`.
+    pub fn set_settings(&self, settings: Value) {
+        *self.inner.settings.lock().unwrap() = settings;
+    }
+
     /// Terminate the server process (best effort).
     pub fn kill(&self) {
         let mut slot = self.inner.child.lock().unwrap();
@@ -246,13 +254,25 @@ fn read_loop(inner: Arc<Inner>, reader: Box<dyn Read + Send>) {
 }
 
 fn dispatch(inner: &Arc<Inner>, message: Value) {
-    let method = message.get("method").and_then(Value::as_str);
-    let id = message.get("id").and_then(Value::as_i64);
+    let method = message
+        .get("method")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let id = message.get("id").cloned();
 
     match (method, id) {
         (Some(method), Some(id)) => {
             // Server -> client request. Reply so the server never waits on us.
-            let result = reply_for(method, message.get("params"));
+            // `applyEdit` is also surfaced as an event: protocol-level handling
+            // says "not applied", Scheme may choose to implement it later.
+            if method == "workspace/applyEdit" {
+                let params = message.get("params").cloned().unwrap_or(Value::Null);
+                let _ = inner.events_tx.send(Event::Notification {
+                    method: "zako/applyEdit".to_string(),
+                    params,
+                });
+            }
+            let result = reply_for(inner, &method, message.get("params"));
             let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
             if let Ok(mut stdin) = inner.stdin.lock() {
                 let _ = write_message(&mut *stdin, &reply);
@@ -260,12 +280,12 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
         }
         (Some(method), None) => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
-            let _ = inner.events_tx.send(Event::Notification {
-                method: method.to_string(),
-                params,
-            });
+            let _ = inner.events_tx.send(Event::Notification { method, params });
         }
         (None, Some(id)) => {
+            let Some(id) = id.as_i64() else {
+                return;
+            };
             let entry = match message.get("error") {
                 Some(error) => Err(error.clone()),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
@@ -279,19 +299,51 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
     }
 }
 
-fn reply_for(method: &str, params: Option<&Value>) -> Value {
+fn reply_for(inner: &Arc<Inner>, method: &str, params: Option<&Value>) -> Value {
     match method {
         "workspace/configuration" => {
-            let count = params
+            let settings = inner.settings.lock().unwrap();
+            let items = params
                 .and_then(|params| params.get("items"))
                 .and_then(Value::as_array)
-                .map(|items| items.len())
-                .unwrap_or(0);
-            Value::Array(vec![Value::Null; count])
+                .cloned()
+                .unwrap_or_default();
+            Value::Array(
+                items
+                    .iter()
+                    .map(|item| {
+                        item.get("section")
+                            .and_then(Value::as_str)
+                            .map(|section| settings_for(&settings, section))
+                            .unwrap_or(Value::Null)
+                    })
+                    .collect(),
+            )
         }
         "workspace/workspaceFolders" => Value::Null,
+        "workspace/applyEdit" => json!({ "applied": false }),
         _ => Value::Null,
     }
+}
+
+/// Resolve a configuration section, supporting both a flat key and a dotted
+/// path (`steel.diagnostics`). Missing sections answer `null`, as the spec
+/// allows.
+fn settings_for(settings: &Value, section: &str) -> Value {
+    if section.is_empty() {
+        return settings.clone();
+    }
+    if let Some(value) = settings.get(section) {
+        return value.clone();
+    }
+    let mut current = settings;
+    for part in section.split('.') {
+        let Some(next) = current.get(part) else {
+            return Value::Null;
+        };
+        current = next;
+    }
+    current.clone()
 }
 
 fn finish(inner: &Arc<Inner>, reason: String) {
@@ -408,5 +460,60 @@ mod tests {
         }
         assert!(client.is_exited(), "client should notice EOF");
         assert!(client.wait_response(1, Duration::from_millis(10)).is_none());
+    }
+
+    #[test]
+    fn answers_configuration_from_configured_settings() {
+        let (reader, writer, mut server_read, mut server_write) = pair();
+        let client = Client::from_io(reader, writer);
+        client.set_settings(json!({ "steel": { "diagnostics": true } }));
+
+        let server = std::thread::spawn(move || {
+            write_message(
+                &mut server_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": "config-1",
+                    "method": "workspace/configuration",
+                    "params": { "items": [ { "section": "steel" }, { "section": "missing" } ] }
+                }),
+            )
+            .unwrap();
+            let reply = read_message(&mut server_read).unwrap().unwrap();
+            assert_eq!(reply["id"], "config-1");
+            assert_eq!(reply["result"][0]["diagnostics"], true);
+            assert_eq!(reply["result"][1], Value::Null);
+        });
+
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn apply_edit_is_answered_and_surfaced_as_an_event() {
+        let (reader, writer, mut server_read, mut server_write) = pair();
+        let client = Client::from_io(reader, writer);
+
+        let server = std::thread::spawn(move || {
+            write_message(
+                &mut server_write,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "workspace/applyEdit",
+                    "params": { "edit": { "changes": {} } }
+                }),
+            )
+            .unwrap();
+            let reply = read_message(&mut server_read).unwrap().unwrap();
+            assert_eq!(reply["id"], 7);
+            assert_eq!(reply["result"]["applied"], false);
+        });
+
+        let event = client.wait_event(Duration::from_secs(5)).expect("event");
+        match event {
+            Event::Notification { method, .. } => assert_eq!(method, "zako/applyEdit"),
+            other => panic!("unexpected event: {other:?}"),
+        }
+        server.join().unwrap();
     }
 }

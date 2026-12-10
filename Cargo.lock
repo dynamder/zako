@@ -2349,6 +2349,7 @@ dependencies = [
 name = "zako-lang"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "tree-sitter",
  "tree-sitter-scheme",
  "zako-core",
@@ -2361,6 +2362,7 @@ dependencies = [
  "crossbeam-channel",
  "parking_lot",
  "regex",
+ "serde_json",
  "steel-core",
  "unicode-width 0.2.3",
  "zako-core",
@@ -2387,6 +2389,7 @@ dependencies = [
  "serde_json",
  "steel-core",
  "zako-core",
+ "zako-lang",
  "zako-lisp",
  "zako-lsp",
  "zako-platform",

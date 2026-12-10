@@ -224,6 +224,46 @@
        (vector)
        (%buffer-search-regexp-all (current-buffer) 0 9 "(?m)^" #t 100))
 
+;; --- language profiles -----------------------------------------------------
+
+;; Canary: a second profile on an existing grammar, with an inline query. No
+;; Rust change is needed for the profile, query execution or capture mapping.
+(define-language "canary" "canary" "scheme" '("canary")
+  '(("highlights" . "((symbol) @keyword)")
+    ("injections" . "((list (symbol) @injection.language) @injection.content)"))
+  '(("keyword" . "keyword"))
+  '())
+
+(let ((buffer (get-buffer-create "canary.canary")))
+  (set-buffer buffer)
+  (insert "(hello world)")
+  (%set-buffer-language! buffer "canary")
+  (check "canary profile" "canary" (%language-id buffer))
+  (let ((matches (%query-run buffer "highlights" "" -1 -1)))
+    (check-true "canary query matches" (> (vector-length matches) 0))
+    (check "canary capture name"
+           "keyword"
+           (vector-ref (vector-ref (vector-ref (vector-ref matches 0) 1) 0) 0)))
+  (let ((injections (%injections buffer)))
+    (check-true "canary injection fact" (> (vector-length injections) 0))
+    (check "canary injection language"
+           "hello"
+           (vector-ref (vector-ref injections 0) 0))))
+
+(define-language "broken" "broken" "scheme" '("broken")
+  '(("highlights" . "((symbol"))
+  '()
+  '())
+
+(let ((buffer (get-buffer-create "broken.broken")))
+  (set-buffer buffer)
+  (insert "(x)")
+  (%set-buffer-language! buffer "broken")
+  (with-handler (lambda (error) #t)
+                (%query-run buffer "highlights" "" -1 -1))
+  (check-true "broken query is visible in health"
+              (> (vector-length (%language-health)) 0)))
+
 ;; --- async events ----------------------------------------------------------
 
 (let ((seen ""))

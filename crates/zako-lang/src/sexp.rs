@@ -404,10 +404,10 @@ fn prefix_start(node: Node<'_>) -> BytePos {
 mod tests {
     use super::*;
     use crate::parse::Document;
-    use crate::scheme::LANGUAGE;
 
     fn parse_tree(source: &str) -> Tree {
-        let mut document = Document::new((LANGUAGE.grammar)());
+        let profile = crate::scheme::profile();
+        let mut document = Document::new((profile.grammar)(), profile.id).expect("document");
         document.reparse(source, 1).expect("tree").clone()
     }
 

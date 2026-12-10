@@ -30,6 +30,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 Some(language)
             };
             buffer.highlight = None;
+            buffer.diagnostics.clear();
             Ok(())
         }
     });

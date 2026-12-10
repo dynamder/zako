@@ -83,7 +83,7 @@ def main():
                 {
                     "jsonrpc": "2.0",
                     "id": message["id"],
-                    "result": {"capabilities": {"textDocumentSync": 1}},
+                    "result": {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": {"change": 2, "save": {"includeText": True}}, "hoverProvider": True, "definitionProvider": True}},
                 }
             )
         elif method == "initialized":

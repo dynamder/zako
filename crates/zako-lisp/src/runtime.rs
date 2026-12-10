@@ -539,6 +539,17 @@ impl Runtime {
         self.globals.lock().clone()
     }
 
+    pub fn language_profile(&self, id: &str) -> Option<Arc<zako_lang::LanguageProfile>> {
+        self.lang.lock().profile(id)
+    }
+
+    pub fn profile_for_buffer(
+        &self,
+        buffer: &zako_core::Buffer,
+    ) -> Option<Arc<zako_lang::LanguageProfile>> {
+        self.lang.lock().profile_for_buffer(buffer)
+    }
+
     pub fn extensions(&self) -> &[Arc<dyn Extension>] {
         &self.extensions
     }

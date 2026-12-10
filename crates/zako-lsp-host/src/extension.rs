@@ -1,45 +1,114 @@
-//! The extension object: session state, event pumping and status.
+//! The extension object: session registry, event pumping and status.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 use steel::steel_vm::engine::Engine;
 use zako_core::Editor;
+use zako_core::ids::BufferId;
 use zako_lisp::{Extension, Runtime};
 
 use crate::native;
-use crate::session::{Session, apply_diagnostics, path_to_uri};
+use crate::session::{Session, apply_diagnostics, path_to_uri, uri_to_path};
+
+pub(crate) type SessionKey = (String, PathBuf);
+
+#[derive(Clone, Debug)]
+pub(crate) struct Binding {
+    pub key: SessionKey,
+    /// zako language id, so a buffer that switches languages can be detached.
+    pub language_id: String,
+    /// languageId sent to this server for this buffer.
+    pub lsp_language_id: String,
+}
 
 pub(crate) struct LspState {
-    session: Mutex<Option<Arc<Session>>>,
+    sessions: Mutex<HashMap<SessionKey, Arc<Session>>>,
+    bindings: Mutex<HashMap<BufferId, Vec<Binding>>>,
     status: Mutex<String>,
 }
 
 impl LspState {
     fn new() -> Self {
         Self {
-            session: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
+            bindings: Mutex::new(HashMap::new()),
             status: Mutex::new("off".to_string()),
         }
     }
 
-    pub(crate) fn session(&self) -> Option<Arc<Session>> {
-        self.session.lock().clone()
+    pub(crate) fn session(&self, key: &SessionKey) -> Option<Arc<Session>> {
+        self.sessions.lock().get(key).cloned()
     }
 
-    pub(crate) fn set(&self, session: Option<Arc<Session>>, status: impl Into<String>) {
-        *self.session.lock() = session;
+    pub(crate) fn session_for_buffer(&self, buffer: BufferId) -> Option<Arc<Session>> {
+        let bindings = self.bindings.lock();
+        let binding = bindings.get(&buffer)?.first()?;
+        self.sessions.lock().get(&binding.key).cloned()
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().values().cloned().collect()
+    }
+
+    pub(crate) fn register(
+        &self,
+        buffer: BufferId,
+        language_id: String,
+        lsp_language_id: String,
+        session: Arc<Session>,
+    ) {
+        let key = (session.name.clone(), session.root.clone());
+        self.sessions.lock().insert(key.clone(), session);
+        let mut bindings = self.bindings.lock();
+        let entries = bindings.entry(buffer).or_default();
+        if !entries.iter().any(|binding| binding.key == key) {
+            entries.push(Binding {
+                key,
+                language_id,
+                lsp_language_id,
+            });
+        }
+    }
+
+    pub(crate) fn unbind(&self, buffer: BufferId, language_id: &str) {
+        let mut bindings = self.bindings.lock();
+        if let Some(entries) = bindings.get_mut(&buffer) {
+            entries.retain(|binding| binding.language_id != language_id);
+        }
+    }
+
+    pub(crate) fn remove_session(&self, key: &SessionKey) {
+        self.sessions.lock().remove(key);
+        let mut bindings = self.bindings.lock();
+        for entries in bindings.values_mut() {
+            entries.retain(|binding| &binding.key != key);
+        }
+    }
+
+    pub(crate) fn set_status(&self, status: impl Into<String>) {
         *self.status.lock() = status.into();
     }
 
     pub(crate) fn status_text(&self) -> String {
         self.status.lock().clone()
     }
+
+    pub(crate) fn stop_all(&self) {
+        for session in self.sessions.lock().values() {
+            session.close_documents();
+        }
+        self.sessions.lock().clear();
+        self.bindings.lock().clear();
+        self.set_status("off");
+    }
 }
 
 pub struct LspExtension {
     state: Arc<LspState>,
+    runtime: Mutex<Weak<Runtime>>,
 }
 
 impl Default for LspExtension {
@@ -52,6 +121,7 @@ impl LspExtension {
     pub fn new() -> Self {
         Self {
             state: Arc::new(LspState::new()),
+            runtime: Mutex::new(Weak::new()),
         }
     }
 }
@@ -62,6 +132,7 @@ impl Extension for LspExtension {
     }
 
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>) {
+        *self.runtime.lock() = Arc::downgrade(&runtime);
         native::register(engine, runtime, self.state.clone());
     }
 
@@ -74,44 +145,193 @@ impl Extension for LspExtension {
     }
 
     fn poll(&self, editor: &mut Editor) {
-        let Some(session) = self.state.session() else {
+        let sessions = self.state.sessions();
+        if sessions.is_empty() {
             return;
-        };
-        let (notifications, _logs, exited) = session.drain();
-        for (method, params) in notifications {
-            if method == "textDocument/publishDiagnostics" {
-                apply_diagnostics(editor, &params);
-            }
         }
-        if let Some(reason) = exited {
-            self.state.set(None, format!("exited: {reason}"));
-            for (_, buffer) in editor.buffers_mut() {
-                buffer.diagnostics.clear();
+        let runtime = self.runtime.lock().upgrade();
+        for session in &sessions {
+            let (notifications, _logs, exited) = session.drain();
+            for (method, params) in notifications {
+                match method.as_str() {
+                    "textDocument/publishDiagnostics" => apply_diagnostics(
+                        editor,
+                        &params,
+                        session.capabilities.encoding,
+                        &session.name,
+                    ),
+                    "window/showMessage" => {
+                        if let Some(message) = params.get("message").and_then(|m| m.as_str()) {
+                            editor.chrome.echo = Some(message.to_string());
+                        }
+                    }
+                    "zako/applyEdit" => {
+                        editor.chrome.echo =
+                            Some("Language server requested an edit (not applied)".to_string());
+                    }
+                    _ => {}
+                }
             }
-            return;
+            if let Some(reason) = exited {
+                let key = (session.name.clone(), session.root.clone());
+                self.state.remove_session(&key);
+                self.state
+                    .set_status(format!("exited: {} ({reason})", session.name));
+                for (_, buffer) in editor.buffers_mut() {
+                    buffer
+                        .diagnostics
+                        .retain(|diagnostic| diagnostic.source.as_deref() != Some(&session.name));
+                }
+            }
         }
 
-        for window_id in editor.selected_frame().leaves() {
-            let Some(window) = editor.window(window_id).ok() else {
-                continue;
-            };
-            let Some(buffer) = editor.buffer(window.buffer()).ok() else {
-                continue;
-            };
-            let Some(path) = buffer.file.as_ref() else {
-                continue;
-            };
-            let Some(language) = zako_lisp::lang::buffer_language(buffer) else {
-                continue;
-            };
-            let uri = path_to_uri(path);
-            session.queue_update(&uri, language.id, buffer.version, || {
-                buffer.rope().to_string()
-            });
+        self.detach_stale_languages(editor, runtime.as_deref());
+        self.close_vanished_documents(editor, &sessions);
+        self.adopt_buffers(editor, runtime.as_deref());
+        self.sync_buffers(editor, &sessions);
+
+        if let Some(status) = sessions.first().map(|session| {
+            format!(
+                "{} ({})",
+                session.name,
+                session.capabilities.encoding.as_str()
+            )
+        }) {
+            self.state.set_status(status);
         }
     }
 
     fn status(&self) -> Option<String> {
         Some(self.state.status_text())
+    }
+}
+
+impl LspExtension {
+    fn language_of(runtime: Option<&Runtime>, buffer: &zako_core::Buffer) -> Option<String> {
+        runtime
+            .and_then(|runtime| runtime.profile_for_buffer(buffer))
+            .map(|profile| profile.id.clone())
+            .or_else(|| buffer.language.clone())
+    }
+
+    /// Share a running session with other buffers of the same language. This
+    /// is what makes one server serve every Scheme buffer, not just the buffer
+    /// that ran `lsp-start`.
+    fn adopt_buffers(&self, editor: &mut Editor, runtime: Option<&Runtime>) {
+        let templates: HashMap<String, Vec<Binding>> =
+            self.state.bindings.lock().values().flatten().fold(
+                HashMap::new(),
+                |mut map: HashMap<String, Vec<Binding>>, binding| {
+                    map.entry(binding.language_id.clone())
+                        .or_default()
+                        .push(binding.clone());
+                    map
+                },
+            );
+        if templates.is_empty() {
+            return;
+        }
+        let ids: Vec<BufferId> = editor.buffer_ids().collect();
+        for id in ids {
+            if self
+                .state
+                .bindings
+                .lock()
+                .get(&id)
+                .is_some_and(|entries| !entries.is_empty())
+            {
+                continue;
+            }
+            let Ok(buffer) = editor.buffer(id) else {
+                continue;
+            };
+            let Some(language) = Self::language_of(runtime, buffer) else {
+                continue;
+            };
+            let Some(templates) = templates.get(&language) else {
+                continue;
+            };
+            for template in templates {
+                if self.state.session(&template.key).is_some() {
+                    self.state
+                        .bindings
+                        .lock()
+                        .entry(id)
+                        .or_default()
+                        .push(template.clone());
+                }
+            }
+        }
+    }
+
+    fn detach_stale_languages(&self, editor: &mut Editor, runtime: Option<&Runtime>) {
+        let bindings = self.state.bindings.lock().clone();
+        for (id, entries) in bindings {
+            let Ok(buffer) = editor.buffer(id) else {
+                continue;
+            };
+            let Some(language) = Self::language_of(runtime, buffer) else {
+                continue;
+            };
+            for binding in entries {
+                if binding.language_id != language {
+                    self.state.unbind(id, &binding.language_id);
+                    if let Some(session) = self.state.session(&binding.key)
+                        && let Some(path) = buffer.file.as_ref()
+                    {
+                        session.queue_close(&path_to_uri(path));
+                    }
+                }
+            }
+        }
+    }
+
+    fn close_vanished_documents(&self, editor: &Editor, sessions: &[Arc<Session>]) {
+        for session in sessions {
+            for uri in session.open_uris() {
+                let Some(path) = uri_to_path(&uri) else {
+                    session.queue_close(&uri);
+                    continue;
+                };
+                let open = editor
+                    .buffers()
+                    .any(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()));
+                if !open {
+                    session.queue_close(&uri);
+                }
+            }
+        }
+    }
+
+    fn sync_buffers(&self, editor: &mut Editor, sessions: &[Arc<Session>]) {
+        let bindings = self.state.bindings.lock().clone();
+        let mut updates = Vec::new();
+        for (id, entries) in bindings {
+            let Ok(buffer) = editor.buffer(id) else {
+                continue;
+            };
+            let Some(path) = buffer.file.as_ref() else {
+                continue;
+            };
+            let uri = path_to_uri(path);
+            let version = buffer.version;
+            let text = buffer.rope().to_string();
+            let modified = buffer.modified;
+            updates.push((uri, version, text, modified, entries));
+        }
+        for (uri, version, text, modified, entries) in updates {
+            for binding in entries {
+                let Some(session) = sessions
+                    .iter()
+                    .find(|session| (session.name.clone(), session.root.clone()) == binding.key)
+                else {
+                    continue;
+                };
+                session.queue_update(&uri, &binding.lsp_language_id, version, || text.clone());
+                if !modified {
+                    session.queue_save(&uri, version, || text.clone());
+                }
+            }
+        }
     }
 }

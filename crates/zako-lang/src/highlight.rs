@@ -1,55 +1,37 @@
-//! Query-driven syntax highlighting.
+//! Highlight consumer.
 //!
-//! The output is `zako_core::HighlightRun`, in char indices, with faces resolved
-//! through the editor's `FaceTable`. Capture names are the only language policy
-//! that lives here; colours stay in Scheme.
+//! Query execution lives in [`crate::query::QueryEngine`]; this module only
+//! turns captures into face runs using the profile's capture→face table.
 
-use tree_sitter::{Query, QueryCursor, StreamingIterator};
+use std::collections::HashMap;
+
 use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightRun;
-use zako_core::pos::{CharPos, CharRange};
+use zako_core::pos::CharRange;
 
-use crate::Language;
+use crate::profile::{LanguageError, LanguageProfile};
+use crate::query::QueryEngine;
 
-/// Capture name → face name. Unknown captures are simply not painted, which
-/// makes adding a grammar capture a no-op until a face is chosen for it.
-pub fn face_name(capture: &str) -> Option<&'static str> {
-    Some(match capture {
-        "keyword" => "keyword",
-        "string" => "string",
-        "escape" => "string",
-        "comment" => "comment",
-        "number" => "number",
-        "constant" | "constant.builtin" => "constant",
-        "function" | "function.builtin" => "function",
-        "variable" => "variable",
-        "operator" => "operator",
-        "punctuation.bracket" | "punctuation.delimiter" => "delimiter",
-        "type" => "type",
-        _ => return None,
-    })
-}
-
+/// Capture name → face name comes from the profile. Unknown captures are
+/// simply not painted, which makes adding a grammar capture a no-op until a
+/// face is chosen for it.
 pub struct Highlighter {
-    query: Query,
-    /// Capture index → face name, precomputed once per grammar.
-    capture_faces: Vec<Option<&'static str>>,
+    query_name: String,
+    capture_faces: HashMap<String, String>,
 }
 
 impl Highlighter {
-    pub fn new(language: &Language) -> Self {
-        let grammar = (language.grammar)();
-        let query = Query::new(&grammar, language.highlights)
-            .expect("highlight query must match its grammar");
-        let capture_faces = query
-            .capture_names()
-            .iter()
-            .map(|name| face_name(name))
-            .collect();
-        Self {
-            query,
-            capture_faces,
+    pub fn new(profile: &LanguageProfile) -> Result<Self, LanguageError> {
+        if profile.query("highlights").is_none() {
+            return Err(LanguageError::new(format!(
+                "language `{}` has no highlights query",
+                profile.id
+            )));
         }
+        Ok(Self {
+            query_name: "highlights".to_string(),
+            capture_faces: profile.capture_faces.clone(),
+        })
     }
 
     /// Highlight one parsed buffer.
@@ -60,46 +42,40 @@ impl Highlighter {
     /// the cost follows the viewport instead of the file size.
     pub fn runs(
         &self,
+        engine: &mut QueryEngine,
+        profile: &LanguageProfile,
         tree: &tree_sitter::Tree,
         text: &str,
         faces: &FaceTable,
         range: Option<CharRange>,
-    ) -> Vec<HighlightRun> {
-        let mut boundaries: Vec<usize> = text.char_indices().map(|(byte, _)| byte).collect();
-        boundaries.push(text.len());
-        let to_char =
-            |byte: usize| CharPos::new(boundaries.partition_point(|&boundary| boundary < byte));
+    ) -> Result<Vec<HighlightRun>, LanguageError> {
+        let source = profile.query(&self.query_name).ok_or_else(|| {
+            LanguageError::new(format!(
+                "language `{}` has no {} query",
+                profile.id, self.query_name
+            ))
+        })?;
+        let matches = engine.run(profile, &self.query_name, source, tree, text, range)?;
 
-        let mut cursor = QueryCursor::new();
-        if let Some(range) = &range {
-            let from = boundaries[range.start.get().min(boundaries.len() - 1)];
-            let to = boundaries[range.end.get().min(boundaries.len() - 1)];
-            if from < to {
-                cursor.set_byte_range(from..to);
-            } else {
-                return Vec::new();
-            }
-        }
-        let mut matches = cursor.matches(&self.query, tree.root_node(), text.as_bytes());
         let mut runs: Vec<HighlightRun> = Vec::new();
-
-        while let Some(query_match) = matches.next() {
-            for capture in query_match.captures {
-                let Some(Some(face_name)) = self.capture_faces.get(capture.index as usize) else {
+        for found in matches {
+            for capture in found.captures {
+                let Some(face_name) = self.capture_faces.get(&capture.name) else {
                     continue;
                 };
                 let Some(face) = faces.id(face_name) else {
                     continue;
                 };
-                let start = to_char(capture.node.start_byte());
-                let end = to_char(capture.node.end_byte());
-                if start < end {
-                    runs.push(HighlightRun { start, end, face });
+                if capture.range.start < capture.range.end {
+                    runs.push(HighlightRun {
+                        start: capture.range.start,
+                        end: capture.range.end,
+                        face,
+                    });
                 }
             }
         }
-
-        normalise(runs)
+        Ok(normalise(runs))
     }
 }
 
@@ -128,7 +104,6 @@ fn normalise(mut runs: Vec<HighlightRun>) -> Vec<HighlightRun> {
 mod tests {
     use super::*;
     use crate::parse::Document;
-    use crate::scheme::LANGUAGE;
     use zako_core::face::{Face, FaceTable};
 
     fn faces() -> FaceTable {
@@ -151,10 +126,17 @@ mod tests {
 
     fn highlight(text: &str) -> (Vec<HighlightRun>, FaceTable) {
         let faces = faces();
-        let mut document = Document::new((LANGUAGE.grammar)());
+        let profile = crate::scheme::profile();
+        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
         let tree = document.reparse(text, 1).expect("tree");
-        let highlighter = Highlighter::new(&LANGUAGE);
-        (highlighter.runs(tree, text, &faces, None), faces)
+        let highlighter = Highlighter::new(&profile).expect("highlighter");
+        let mut engine = QueryEngine::default();
+        (
+            highlighter
+                .runs(&mut engine, &profile, tree, text, &faces, None)
+                .expect("runs"),
+            faces,
+        )
     }
 
     fn slice<'a>(text: &'a str, run: &HighlightRun) -> &'a str {
@@ -215,51 +197,20 @@ mod tests {
         let text = "(define x 1)\n";
         let mut faces = FaceTable::default();
         faces.define("keyword", Face::default());
-        let mut document = Document::new((LANGUAGE.grammar)());
+        let profile = crate::scheme::profile();
+        let mut document = Document::new((profile.grammar)(), profile.id.clone()).unwrap();
         let tree = document.reparse(text, 1).expect("tree");
-        let runs = Highlighter::new(&LANGUAGE).runs(tree, text, &faces, None);
+        let mut engine = QueryEngine::default();
+        let runs = Highlighter::new(&profile)
+            .expect("highlighter")
+            .runs(&mut engine, &profile, tree, text, &faces, None)
+            .expect("runs");
 
         assert!(!runs.is_empty());
         assert!(
             runs.iter()
                 .all(|run| run.face == faces.id("keyword").unwrap())
         );
-    }
-
-    #[test]
-    #[ignore = "timing probe, run with --ignored --nocapture"]
-    fn timing_probe() {
-        use tree_sitter::Parser;
-        for lines in [4_000usize, 17_000, 70_000] {
-            let text: String = (0..lines)
-                .map(|index| format!("(define (f{index} x) (+ x {index}))\n"))
-                .collect();
-            let mut parser = Parser::new();
-            parser.set_language(&(LANGUAGE.grammar)()).unwrap();
-            let cold = std::time::Instant::now();
-            let mut tree = parser.parse(&text, None).expect("tree");
-            let cold = cold.elapsed();
-
-            let mut parse_time = std::time::Duration::ZERO;
-            let mut drop_time = std::time::Duration::ZERO;
-            for _ in 0..10 {
-                let started = std::time::Instant::now();
-                let next = parser.parse(&text, Some(&tree)).expect("tree");
-                parse_time += started.elapsed();
-
-                let started = std::time::Instant::now();
-                drop(tree);
-                drop_time += started.elapsed();
-                tree = next;
-            }
-            println!(
-                "{:>8} chars: cold {:>9.2?}, parse-same {:>8.2?}, drop-old {:>8.2?}",
-                text.len(),
-                cold,
-                parse_time / 10,
-                drop_time / 10
-            );
-        }
     }
 
     #[test]

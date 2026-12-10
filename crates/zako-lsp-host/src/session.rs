@@ -2,8 +2,12 @@
 //!
 //! The owner thread never parses JSON-RPC itself; a transport thread in
 //! `zako-lsp` does, and this module turns its events into buffer state.
+//!
+//! A session is keyed by `(server name, workspace root)` in `LspState`. It
+//! negotiates position encoding and document sync from the server's
+//! `InitializeResult` instead of assuming UTF-8 full sync.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -12,10 +16,67 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 use zako_core::pos::CharPos;
 use zako_core::{Buffer, Diagnostic, Editor};
+use zako_lang::profile::ServerSpec;
 use zako_lsp::{Client, Event, SpawnOptions};
 
-/// How long to wait for a one-shot request (definition, hover).
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+/// How the client encodes `character` offsets on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PositionEncoding {
+    Utf8,
+    Utf16,
+    Utf32,
+}
+
+impl PositionEncoding {
+    pub fn from_server(value: Option<&str>) -> Self {
+        match value {
+            Some("utf-8") => Self::Utf8,
+            Some("utf-32") => Self::Utf32,
+            // LSP defaults to UTF-16 when the server does not negotiate.
+            _ => Self::Utf16,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16 => "utf-16",
+            Self::Utf32 => "utf-32",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncKind {
+    None,
+    Full,
+    Incremental,
+}
+
+#[derive(Clone, Debug)]
+pub struct Capabilities {
+    pub encoding: PositionEncoding,
+    pub save: bool,
+    pub hover: bool,
+    pub definition: bool,
+    pub document_symbols: bool,
+    pub references: bool,
+}
+
+impl Capabilities {
+    pub fn supports(&self, method: &str) -> bool {
+        match method {
+            "textDocument/hover" => self.hover,
+            "textDocument/definition"
+            | "textDocument/declaration"
+            | "textDocument/typeDefinition"
+            | "textDocument/implementation" => self.definition,
+            "textDocument/documentSymbol" => self.document_symbols,
+            "textDocument/references" => self.references,
+            _ => true,
+        }
+    }
+}
 
 enum SyncMessage {
     Update {
@@ -24,48 +85,63 @@ enum SyncMessage {
         text: String,
         version: u64,
     },
+    Close {
+        uri: String,
+    },
+    Save {
+        uri: String,
+        text: String,
+    },
 }
 
 pub struct Session {
-    pub client: Client,
+    pub name: String,
+    pub root: PathBuf,
+    pub capabilities: Capabilities,
+    client: Client,
+    sync: SyncKind,
+    timeout: Duration,
     sync_tx: Sender<SyncMessage>,
-    /// Document versions already queued, so redisplay does not resend them.
-    queued: Mutex<HashMap<String, u64>>,
+    /// `(version, language)` already queued, so redisplay does not resend them.
+    queued: Mutex<HashMap<String, (u64, String)>>,
+    open_uris: Mutex<HashSet<String>>,
+    saved: Mutex<HashMap<String, u64>>,
 }
 
 impl Session {
-    pub fn start(
-        root: &Path,
-        globals: &[String],
-        command: &str,
-        args: &[String],
-    ) -> Result<Session, String> {
-        // Overridable so tests (and portable installs) can keep the generated
-        // globals inside the workspace.
-        let lsp_home = std::env::var_os("ZAKO_LSP_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| zako_platform::config_dir().join("steel-lsp"));
-        std::fs::create_dir_all(&lsp_home)
-            .map_err(|error| format!("cannot create {}: {error}", lsp_home.display()))?;
-        write_globals(&lsp_home, globals)?;
-
-        let options = SpawnOptions {
-            command: command.to_string(),
-            args: args.to_vec(),
-            cwd: Some(root.to_path_buf()),
-            env: vec![(
+    pub fn start(spec: &ServerSpec, root: &Path, globals: &[String]) -> Result<Session, String> {
+        let steel = spec.command.contains("steel");
+        let mut env = spec.env.clone();
+        if steel {
+            // Overridable so tests (and portable installs) can keep the
+            // generated globals inside the workspace.
+            let lsp_home = std::env::var_os("ZAKO_LSP_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| zako_platform::config_dir().join("steel-lsp"));
+            std::fs::create_dir_all(&lsp_home)
+                .map_err(|error| format!("cannot create {}: {error}", lsp_home.display()))?;
+            write_globals(&lsp_home, globals)?;
+            env.push((
                 "STEEL_LSP_HOME".to_string(),
                 lsp_home.to_string_lossy().into_owned(),
-            )],
+            ));
+        }
+
+        let options = SpawnOptions {
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            cwd: Some(root.to_path_buf()),
+            env,
         };
-        let client =
-            Client::spawn(options).map_err(|error| format!("cannot start {command}: {error}"))?;
+        let client = Client::spawn(options)
+            .map_err(|error| format!("cannot start {}: {error}", spec.command))?;
+        client.set_settings(spec.settings.clone());
 
         let initialize = client
-            .request("initialize", initialize_params(root))
+            .request("initialize", initialize_params(spec, root))
             .map_err(|error| format!("initialize: {error}"))?;
-        match client.wait_response(initialize, Duration::from_secs(15)) {
-            Some(Ok(_)) => {}
+        let response = match client.wait_response(initialize, Duration::from_secs(15)) {
+            Some(Ok(value)) => value,
             Some(Err(error)) => {
                 client.kill();
                 return Err(format!("initialize rejected: {error}"));
@@ -74,27 +150,37 @@ impl Session {
                 client.kill();
                 return Err("language server did not answer initialize".to_string());
             }
-        }
+        };
+        let capabilities = capabilities_from(&response);
         client
             .notify("initialized", json!({}))
             .map_err(|error| format!("initialized: {error}"))?;
 
+        let sync = sync_kind_from(&response);
         let (sync_tx, sync_rx) = unbounded();
         let worker = client.clone();
+        let save = capabilities.save;
         std::thread::Builder::new()
             .name("zako-lsp-sync".to_string())
-            .spawn(move || sync_worker(worker, sync_rx))
+            .spawn(move || sync_worker(worker, sync_rx, sync, save))
             .map_err(|error| format!("sync thread: {error}"))?;
 
         Ok(Session {
+            name: spec.name.clone(),
+            root: root.to_path_buf(),
+            capabilities,
             client,
+            sync,
+            timeout: Duration::from_millis(spec.timeout_ms.max(1)),
             sync_tx,
             queued: Mutex::new(HashMap::new()),
+            open_uris: Mutex::new(HashSet::new()),
+            saved: Mutex::new(HashMap::new()),
         })
     }
 
-    /// Queue a full-text sync unless this version is already queued. `text`
-    /// is only built when the update is actually sent.
+    /// Queue a full-text sync unless this version/language is already queued.
+    /// `text` is only built when the update is actually sent.
     pub fn queue_update(
         &self,
         uri: &str,
@@ -102,16 +188,21 @@ impl Session {
         version: u64,
         text: impl FnOnce() -> String,
     ) -> bool {
+        if self.sync == SyncKind::None {
+            return false;
+        }
         {
             let mut queued = self.queued.lock();
-            if queued.get(uri) == Some(&version) {
+            let current = (version, language.to_string());
+            if queued.get(uri) == Some(&current) {
                 return false;
             }
-            queued.insert(uri.to_string(), version);
+            queued.insert(uri.to_string(), current);
         }
         if std::env::var_os("ZAKO_LSP_DEBUG").is_some() {
-            eprintln!("lsp: queue {} v{}", uri, version);
+            eprintln!("lsp[{}]: queue {} v{}", self.name, uri, version);
         }
+        self.open_uris.lock().insert(uri.to_string());
         let _ = self.sync_tx.send(SyncMessage::Update {
             uri: uri.to_string(),
             language: language.to_string(),
@@ -121,20 +212,57 @@ impl Session {
         true
     }
 
+    pub fn queue_close(&self, uri: &str) {
+        self.queued.lock().remove(uri);
+        self.open_uris.lock().remove(uri);
+        let _ = self.sync_tx.send(SyncMessage::Close {
+            uri: uri.to_string(),
+        });
+    }
+
+    /// Send `didSave` once per version when the server advertises save support.
+    pub fn queue_save(&self, uri: &str, version: u64, text: impl FnOnce() -> String) {
+        if !self.capabilities.save || self.sync == SyncKind::None {
+            return;
+        }
+        if self.saved.lock().insert(uri.to_string(), version) == Some(version) {
+            return;
+        }
+        let _ = self.sync_tx.send(SyncMessage::Save {
+            uri: uri.to_string(),
+            text: text(),
+        });
+    }
+
+    pub fn open_uris(&self) -> Vec<String> {
+        self.open_uris.lock().iter().cloned().collect()
+    }
+
+    /// Notify every open document before the process is stopped. Writes are
+    /// synchronous, so this is safe even when the session is dropped next.
+    pub fn close_documents(&self) {
+        let uris: Vec<String> = self.open_uris.lock().drain().collect();
+        for uri in uris {
+            let _ = self.client.notify(
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": uri } }),
+            );
+        }
+    }
+
     pub fn request(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self
             .client
             .request(method, params)
             .map_err(|error| format!("{method}: {error}"))?;
-        match self.client.wait_response(id, REQUEST_TIMEOUT) {
+        match self.client.wait_response(id, self.timeout) {
             Some(Ok(value)) => Ok(value),
             Some(Err(error)) => Err(format!("{method} failed: {error}")),
             None => Err(format!("{method} timed out")),
         }
     }
 
-    /// Drain transport events, returning diagnostics notifications and log
-    /// lines. `Exited` turns the session into an error state for the caller.
+    /// Drain transport events, returning notifications and log lines.
     pub fn drain(&self) -> (Vec<(String, Value)>, Vec<String>, Option<String>) {
         let mut notifications = Vec::new();
         let mut logs = Vec::new();
@@ -149,6 +277,14 @@ impl Session {
             }
         }
         (notifications, logs, exited)
+    }
+
+    pub fn position_of(&self, buffer: &Buffer, position: CharPos) -> Value {
+        position_of(buffer, position, self.capabilities.encoding)
+    }
+
+    pub fn char_at(&self, buffer: &Buffer, line: u64, character: u64) -> CharPos {
+        char_at(buffer, line, character, self.capabilities.encoding)
     }
 }
 
@@ -174,43 +310,88 @@ fn write_globals(home: &Path, globals: &[String]) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
-fn initialize_params(root: &Path) -> Value {
+fn initialize_params(spec: &ServerSpec, root: &Path) -> Value {
     let root_uri = path_to_uri(root);
-    json!({
+    let mut params = json!({
         "processId": std::process::id(),
         "clientInfo": { "name": "zako", "version": env!("CARGO_PKG_VERSION") },
         "rootUri": root_uri,
         "capabilities": {
-            "general": { "positionEncodings": ["utf-8"] },
+            "general": { "positionEncodings": ["utf-8", "utf-16", "utf-32"] },
             "textDocument": {
                 "synchronization": { "dynamicRegistration": false },
                 "publishDiagnostics": { "relatedInformation": false, "versionSupport": true },
-                "hover": { "contentFormat": ["plaintext"] },
-                "definition": { "linkSupport": false }
+                "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "definition": { "linkSupport": true },
+                "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
+                "references": {}
             },
-            "workspace": { "workspaceFolders": false, "configuration": false }
+            "workspace": { "workspaceFolders": true, "configuration": true }
         },
         "workspaceFolders": [ { "uri": root_uri, "name": "workspace" } ]
-    })
+    });
+    if !spec.initialization_options.is_null() {
+        params["initializationOptions"] = spec.initialization_options.clone();
+    }
+    params
 }
 
-/// Document version tracking for one update.
-fn sync_worker(client: Client, rx: crossbeam_channel::Receiver<SyncMessage>) {
-    let mut opened: HashMap<String, u64> = HashMap::new();
+fn capabilities_from(response: &Value) -> Capabilities {
+    let capabilities = response.get("capabilities").unwrap_or(&Value::Null);
+    let encoding =
+        PositionEncoding::from_server(capabilities.get("positionEncoding").and_then(Value::as_str));
+    let save = capabilities
+        .get("textDocumentSync")
+        .and_then(|sync| sync.get("save"))
+        .map(|save| save.as_bool().unwrap_or(true))
+        .unwrap_or(false);
+    let provider = |name: &str| {
+        capabilities
+            .get(name)
+            .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+    };
+    Capabilities {
+        encoding,
+        save,
+        hover: provider("hoverProvider"),
+        definition: provider("definitionProvider"),
+        document_symbols: provider("documentSymbolProvider"),
+        references: provider("referencesProvider"),
+    }
+}
+
+fn sync_kind_from(response: &Value) -> SyncKind {
+    let Some(sync) = response
+        .get("capabilities")
+        .and_then(|capabilities| capabilities.get("textDocumentSync"))
+    else {
+        return SyncKind::None;
+    };
+    let change = match sync {
+        Value::Number(number) => number.as_u64().unwrap_or(0),
+        Value::Object(object) => object.get("change").and_then(Value::as_u64).unwrap_or(0),
+        _ => 0,
+    };
+    match change {
+        1 => SyncKind::Full,
+        2 => SyncKind::Incremental,
+        _ => SyncKind::None,
+    }
+}
+
+/// Document lifecycle for one server. Updates are full-text even when the
+/// server advertises incremental sync: the spec permits a change without a
+/// range, so correctness does not depend on computing edit ranges twice.
+fn sync_worker(
+    client: Client,
+    rx: crossbeam_channel::Receiver<SyncMessage>,
+    sync: SyncKind,
+    save: bool,
+) {
+    let mut opened: HashMap<String, (String, u64)> = HashMap::new();
     loop {
         let Ok(first) = rx.recv() else { return };
-        // Coalesce for a short window: typing produces one message per key.
-        let mut latest: HashMap<String, (String, String, u64)> = HashMap::new();
-        let mut absorb = |message: SyncMessage| {
-            let SyncMessage::Update {
-                uri,
-                language,
-                text,
-                version,
-            } = message;
-            latest.insert(uri, (language, text, version));
-        };
-        absorb(first);
+        let mut batch = vec![first];
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
         loop {
             let now = std::time::Instant::now();
@@ -218,62 +399,99 @@ fn sync_worker(client: Client, rx: crossbeam_channel::Receiver<SyncMessage>) {
                 break;
             }
             match rx.recv_timeout(deadline - now) {
-                Ok(message) => absorb(message),
+                Ok(message) => batch.push(message),
                 Err(_) => break,
             }
         }
 
-        for (uri, (language, text, version)) in latest {
-            if std::env::var_os("ZAKO_LSP_DEBUG").is_some() {
-                eprintln!("lsp: sending {} v{} ({} bytes)", uri, version, text.len());
-            }
-            if opened.insert(uri.clone(), version).is_none() {
-                let _ = client.notify(
-                    "textDocument/didOpen",
-                    json!({
-                        "textDocument": {
-                            "uri": uri,
-                            "languageId": language,
-                            "version": version,
-                            "text": text
+        for message in batch {
+            match message {
+                SyncMessage::Update {
+                    uri,
+                    language,
+                    text,
+                    version,
+                } => {
+                    if sync == SyncKind::None {
+                        continue;
+                    }
+                    match opened.get(&uri) {
+                        None => {
+                            let _ = client.notify(
+                                "textDocument/didOpen",
+                                json!({
+                                    "textDocument": {
+                                        "uri": uri,
+                                        "languageId": language,
+                                        "version": version,
+                                        "text": text
+                                    }
+                                }),
+                            );
+                            opened.insert(uri, (language, version));
                         }
-                    }),
-                );
-            } else {
-                // Full sync: the server only advertises TextDocumentSyncKind::Full.
-                let _ = client.notify(
-                    "textDocument/didChange",
-                    json!({
-                        "textDocument": { "uri": uri, "version": version },
-                        "contentChanges": [ { "text": text } ]
-                    }),
-                );
+                        Some((current, _)) if current != &language => {
+                            let _ = client.notify(
+                                "textDocument/didClose",
+                                json!({ "textDocument": { "uri": uri } }),
+                            );
+                            let _ = client.notify(
+                                "textDocument/didOpen",
+                                json!({
+                                    "textDocument": {
+                                        "uri": uri,
+                                        "languageId": language,
+                                        "version": version,
+                                        "text": text
+                                    }
+                                }),
+                            );
+                            opened.insert(uri, (language, version));
+                        }
+                        Some((_, current_version)) if *current_version >= version => {}
+                        Some(_) => {
+                            let _ = client.notify(
+                                "textDocument/didChange",
+                                json!({
+                                    "textDocument": { "uri": uri, "version": version },
+                                    "contentChanges": [ { "text": text } ]
+                                }),
+                            );
+                            opened.insert(uri, (language, version));
+                        }
+                    }
+                }
+                SyncMessage::Close { uri } => {
+                    if opened.remove(&uri).is_some() {
+                        let _ = client.notify(
+                            "textDocument/didClose",
+                            json!({ "textDocument": { "uri": uri } }),
+                        );
+                    }
+                }
+                SyncMessage::Save { uri, text } => {
+                    if save {
+                        let _ = client.notify(
+                            "textDocument/didSave",
+                            json!({
+                                "textDocument": { "uri": uri },
+                                "text": text
+                            }),
+                        );
+                    }
+                }
             }
         }
     }
 }
 
-/// Apply one `textDocument/publishDiagnostics` notification.
-pub fn apply_diagnostics(editor: &mut Editor, params: &Value) {
-    let Some(path) = params
-        .get("uri")
-        .and_then(Value::as_str)
-        .and_then(uri_to_path)
-    else {
-        return;
-    };
-    let Some((_, buffer)) = editor
-        .buffers_mut()
-        .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
-    else {
-        return;
-    };
-    if let Some(version) = params.get("version").and_then(Value::as_u64)
-        && version < buffer.version
-    {
-        return;
-    }
-
+/// Parse one `textDocument/publishDiagnostics` notification into zako facts.
+pub fn parse_diagnostics(
+    params: &Value,
+    buffer: &Buffer,
+    encoding: PositionEncoding,
+    source: &str,
+) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let items = params
         .get("diagnostics")
@@ -289,13 +507,62 @@ pub fn apply_diagnostics(editor: &mut Editor, params: &Value) {
             continue;
         };
         diagnostics.push(Diagnostic {
-            start: char_at(buffer, start_line, start_column),
-            end: char_at(buffer, end_line, end_column),
+            start: char_at(buffer, start_line, start_column, encoding),
+            end: char_at(buffer, end_line, end_column, encoding),
             severity: item["severity"].as_u64().unwrap_or(1).clamp(1, 4) as u8,
             message: item["message"].as_str().unwrap_or_default().to_string(),
+            source: Some(source.to_string()),
+            code: item.get("code").and_then(|code| match code {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            }),
         });
     }
-    buffer.diagnostics = diagnostics;
+    diagnostics
+}
+
+/// Apply one notification to the editor. Diagnostics from the same source are
+/// replaced; other sources are preserved so several servers can coexist.
+pub fn apply_diagnostics(
+    editor: &mut Editor,
+    params: &Value,
+    encoding: PositionEncoding,
+    source: &str,
+) {
+    let Some(path) = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .and_then(uri_to_path)
+    else {
+        return;
+    };
+    let Some((id, _)) = editor
+        .buffers()
+        .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
+    else {
+        return;
+    };
+    let Some(buffer) = editor.buffer(id).ok() else {
+        return;
+    };
+    if let Some(version) = params.get("version").and_then(Value::as_u64)
+        && version < buffer.version
+    {
+        return;
+    }
+    let incoming = parse_diagnostics(params, buffer, encoding, source);
+    let buffer = match editor.buffer_mut(id) {
+        Ok(buffer) => buffer,
+        Err(_) => return,
+    };
+    buffer
+        .diagnostics
+        .retain(|diagnostic| diagnostic.source.as_deref() != Some(source));
+    buffer.diagnostics.extend(incoming);
+    buffer
+        .diagnostics
+        .sort_by_key(|diagnostic| diagnostic.start);
 }
 
 fn position_pair(range: &Value, key: &str) -> Option<(u64, u64)> {
@@ -345,34 +612,59 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     ))
 }
 
-/// LSP position for a char index. Columns are bytes because we negotiate
-/// `utf-8` as the position encoding.
-pub fn position_of(buffer: &Buffer, pos: CharPos) -> Value {
+/// LSP position for a char index, using the negotiated encoding.
+pub fn position_of(buffer: &Buffer, pos: CharPos, encoding: PositionEncoding) -> Value {
     let pos = buffer.clamp_pos(pos);
     let rope = buffer.rope();
     let line = rope.char_to_line(pos.get());
     let line_start = rope.line_to_char(line);
-    let character = rope.char_to_byte(pos.get()) - rope.char_to_byte(line_start);
+    let offset = pos.get() - line_start;
+    let line_text = rope.line(line);
+    let character = match encoding {
+        PositionEncoding::Utf8 => rope.char_to_byte(pos.get()) - rope.char_to_byte(line_start),
+        PositionEncoding::Utf16 => line_text.chars().take(offset).map(char::len_utf16).sum(),
+        PositionEncoding::Utf32 => offset,
+    };
     json!({ "line": line, "character": character })
 }
 
-/// Char index for an LSP position.
-pub fn char_at(buffer: &Buffer, line: u64, character: u64) -> CharPos {
+/// Char index for an LSP position, using the negotiated encoding.
+pub fn char_at(buffer: &Buffer, line: u64, character: u64, encoding: PositionEncoding) -> CharPos {
     let rope = buffer.rope();
     let line = (line as usize).min(rope.len_lines().saturating_sub(1));
-    let line_start_char = rope.line_to_char(line);
-    let line_start_byte = rope.char_to_byte(line_start_char);
-    let byte = line_start_byte + character as usize;
-    let byte = byte.min(rope.len_bytes());
-    CharPos::new(rope.byte_to_char(byte))
+    let line_start = rope.line_to_char(line);
+    let text = rope.line(line).to_string();
+    let target = character as usize;
+    let mut units = 0;
+    let mut chars = 0;
+    for character in text.chars() {
+        if units >= target {
+            break;
+        }
+        let width = match encoding {
+            PositionEncoding::Utf8 => character.len_utf8(),
+            PositionEncoding::Utf16 => character.len_utf16(),
+            PositionEncoding::Utf32 => 1,
+        };
+        if units + width > target {
+            break;
+        }
+        units += width;
+        chars += 1;
+    }
+    CharPos::new((line_start + chars).min(rope.len_chars()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn buffer(text: &str) -> Buffer {
+        Buffer::from_text("t", text)
+    }
+
     #[test]
-    fn diagnostics_land_on_the_matching_buffer() {
+    fn diagnoses_land_on_the_matching_buffer() {
         let mut editor = Editor::new((80, 24));
         let path = PathBuf::from("D:/tmp/x.scm");
         let id = editor.create_buffer("x.scm");
@@ -392,9 +684,12 @@ mod tests {
                         "end": { "line": 1, "character": 2 }
                     },
                     "severity": 1,
-                    "message": "boom"
+                    "message": "boom",
+                    "source": "fake"
                 }]
             }),
+            PositionEncoding::Utf8,
+            "fake",
         );
 
         let diagnostics = &editor.buffer(id).unwrap().diagnostics;
@@ -405,6 +700,44 @@ mod tests {
         );
         assert_eq!(diagnostics[0].severity, 1);
         assert_eq!(diagnostics[0].message, "boom");
+        assert_eq!(diagnostics[0].source.as_deref(), Some("fake"));
+    }
+
+    #[test]
+    fn diagnostics_from_two_sources_are_merged() {
+        let mut editor = Editor::new((80, 24));
+        let path = PathBuf::from("D:/tmp/merge.scm");
+        let id = editor.create_buffer("merge.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("abc\n");
+            buffer.file = Some(path.clone());
+        }
+        let notification = |message: &str| {
+            json!({
+                "uri": path_to_uri(&path),
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": message
+                }]
+            })
+        };
+        apply_diagnostics(&mut editor, &notification("a"), PositionEncoding::Utf8, "a");
+        apply_diagnostics(&mut editor, &notification("b"), PositionEncoding::Utf8, "b");
+        assert_eq!(editor.buffer(id).unwrap().diagnostics.len(), 2);
+
+        apply_diagnostics(
+            &mut editor,
+            &notification("b2"),
+            PositionEncoding::Utf8,
+            "b",
+        );
+        let diagnostics = &editor.buffer(id).unwrap().diagnostics;
+        assert_eq!(diagnostics.len(), 2);
+        assert!(diagnostics.iter().any(|d| d.message == "b2"));
     }
 
     #[test]
@@ -433,10 +766,20 @@ mod tests {
             })
         };
 
-        apply_diagnostics(&mut editor, &notification(2, "stale"));
+        apply_diagnostics(
+            &mut editor,
+            &notification(2, "stale"),
+            PositionEncoding::Utf8,
+            "x",
+        );
         assert!(editor.buffer(id).unwrap().diagnostics.is_empty());
 
-        apply_diagnostics(&mut editor, &notification(3, "fresh"));
+        apply_diagnostics(
+            &mut editor,
+            &notification(3, "fresh"),
+            PositionEncoding::Utf8,
+            "x",
+        );
         assert_eq!(editor.buffer(id).unwrap().diagnostics.len(), 1);
         assert_eq!(editor.buffer(id).unwrap().diagnostics[0].message, "fresh");
     }
@@ -451,13 +794,118 @@ mod tests {
     }
 
     #[test]
-    fn positions_use_byte_columns() {
-        let buffer = Buffer::from_text("t", "你好👍x\nsecond\n");
-        // `x` is at char 3; its byte column is 3 + 3 + 4 = 10 bytes.
-        let position = position_of(&buffer, CharPos::new(3));
-        assert_eq!(position["line"], 0);
-        assert_eq!(position["character"], 10);
-        assert_eq!(char_at(&buffer, 0, 10), CharPos::new(3));
-        assert_eq!(char_at(&buffer, 1, 0), CharPos::new(5));
+    fn positions_follow_the_negotiated_encoding() {
+        let buffer = buffer("你好👍x\nsecond\n");
+        // `x` is at char 3.
+        let utf8 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf8);
+        assert_eq!(utf8["character"], 10);
+        let utf16 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf16);
+        assert_eq!(utf16["character"], 4);
+        let utf32 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf32);
+        assert_eq!(utf32["character"], 3);
+
+        assert_eq!(
+            char_at(&buffer, 0, 10, PositionEncoding::Utf8),
+            CharPos::new(3)
+        );
+        assert_eq!(
+            char_at(&buffer, 0, 4, PositionEncoding::Utf16),
+            CharPos::new(3)
+        );
+        assert_eq!(
+            char_at(&buffer, 0, 3, PositionEncoding::Utf32),
+            CharPos::new(3)
+        );
+        assert_eq!(
+            char_at(&buffer, 1, 0, PositionEncoding::Utf16),
+            CharPos::new(5)
+        );
+    }
+
+    #[test]
+    fn capabilities_are_read_from_initialize_result() {
+        let response = json!({
+            "capabilities": {
+                "positionEncoding": "utf-8",
+                "textDocumentSync": { "change": 2, "save": { "includeText": true } },
+                "hoverProvider": true,
+                "definitionProvider": { "workDoneProgress": true }
+            }
+        });
+        let capabilities = capabilities_from(&response);
+        assert_eq!(capabilities.encoding, PositionEncoding::Utf8);
+        assert!(capabilities.save);
+        assert!(capabilities.hover);
+        assert!(capabilities.definition);
+        assert!(!capabilities.references);
+        assert_eq!(sync_kind_from(&response), SyncKind::Incremental);
+    }
+
+    #[test]
+    fn sync_worker_sends_open_change_save_and_close() {
+        use crate::session::SyncMessage;
+        use std::io::pipe;
+        use zako_lsp::Client;
+        use zako_lsp::jsonrpc::read_message;
+
+        let (client_read, _server_write) = pipe().expect("pipe");
+        let (server_read, client_write) = pipe().expect("pipe");
+        let client = Client::from_io(Box::new(client_read), Box::new(client_write));
+        let (tx, rx) = unbounded();
+        let worker_client = client.clone();
+        std::thread::spawn(move || sync_worker(worker_client, rx, SyncKind::Full, true));
+
+        tx.send(SyncMessage::Update {
+            uri: "file:///a.scm".to_string(),
+            language: "scheme".to_string(),
+            text: "(a)".to_string(),
+            version: 1,
+        })
+        .unwrap();
+        tx.send(SyncMessage::Update {
+            uri: "file:///a.scm".to_string(),
+            language: "scheme".to_string(),
+            text: "(b)".to_string(),
+            version: 2,
+        })
+        .unwrap();
+        tx.send(SyncMessage::Save {
+            uri: "file:///a.scm".to_string(),
+            text: "(b)".to_string(),
+        })
+        .unwrap();
+        tx.send(SyncMessage::Close {
+            uri: "file:///a.scm".to_string(),
+        })
+        .unwrap();
+
+        let mut server_read = std::io::BufReader::new(server_read);
+        let messages: Vec<Value> = (0..4)
+            .map(|_| read_message(&mut server_read).unwrap().unwrap())
+            .collect();
+        let methods: Vec<&str> = messages
+            .iter()
+            .map(|message| message["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "textDocument/didOpen",
+                "textDocument/didChange",
+                "textDocument/didSave",
+                "textDocument/didClose"
+            ]
+        );
+        assert_eq!(
+            messages[0]["params"]["textDocument"]["languageId"],
+            "scheme"
+        );
+        assert_eq!(
+            messages[3]["params"]["textDocument"]["uri"],
+            "file:///a.scm"
+        );
+
+        drop(tx);
+        drop(client);
     }
 }

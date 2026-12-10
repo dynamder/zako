@@ -33,10 +33,10 @@ pub(crate) fn with_tree<T>(
     let Some(handle) = editor.buffer(id).ok() else {
         return Err(err("no such buffer"));
     };
-    Ok(rt
-        .lang
+    rt.lang
         .lock()
-        .with_tree(id, handle, |tree, text| f(tree, text, tab_width)))
+        .with_tree(id, handle, |tree, text| f(tree, text, tab_width))
+        .map_err(|error| err(error.to_string()))
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {

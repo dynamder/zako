@@ -7,6 +7,7 @@ pub mod buffer;
 pub mod display;
 pub mod events;
 pub mod files;
+pub mod language;
 pub mod search;
 pub mod syntax;
 pub mod system;
@@ -66,6 +67,7 @@ pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     events::register(engine, runtime.clone());
     files::register(engine, runtime.clone());
     tree::register(engine, runtime.clone());
+    language::register(engine, runtime.clone());
     system::register(engine, runtime.clone());
     search::register(engine, runtime.clone());
     tasks::register(engine, runtime);

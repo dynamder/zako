@@ -7,6 +7,7 @@ description = "Language server extension for the zako runtime"
 
 [dependencies]
 zako-core = { workspace = true }
+zako-lang = { workspace = true }
 zako-lisp = { workspace = true }
 zako-lsp = { workspace = true }
 zako-platform = { workspace = true }

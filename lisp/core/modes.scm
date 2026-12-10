@@ -143,17 +143,20 @@
 
 ;; --- automatic major mode ------------------------------------------------
 
+;;; The extension is not authoritative: file types come from the registered
+;;; language profile, and this alist only says which major mode to enter.
+(define auto-mode-alist
+  (list (cons "scheme" scm-mode)))
+
 (define (auto-mode-for path)
-  (cond
-    ((string-suffix? ".scm" path) scm-mode)
-    ((string-suffix? ".ss" path) scm-mode)
-    ((string-suffix? ".sld" path) scm-mode)
-    ((string-suffix? ".sls" path) scm-mode)
-    ((string-suffix? ".md" path) text-mode)
-    ((string-suffix? ".txt" path) text-mode)
-    ((string-suffix? ".rs" path) prog-mode)
-    ((string-suffix? ".py" path) prog-mode)
-    (else fundamental-mode)))
+  (let ((language (%language-for-path path)))
+    (cond
+      ((and (string? language) (not (string=? language "")))
+       (let ((entry (assoc language auto-mode-alist)))
+         (if entry (cdr entry) prog-mode)))
+      ((string-suffix? ".md" path) text-mode)
+      ((string-suffix? ".txt" path) text-mode)
+      (else fundamental-mode))))
 
 (define (auto-mode-path)
   (let ((file (buffer-file-name (current-buffer))))
@@ -174,7 +177,7 @@
 (define (font-lock-mode . ignored) #t)
 
 (provide
-  comment-start define-minor-mode electric-indent-mode
+  auto-mode-alist comment-start define-minor-mode electric-indent-mode
   electric-pair-close-skip? electric-pair-delete-backward
   electric-pair-insert-char electric-pair-mode fundamental-mode
   indent-line-function major-mode maybe-set-auto-mode-for-name

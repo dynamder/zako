@@ -121,12 +121,12 @@ fn range_of(text: &str, node: Node) -> NodeRange {
 mod tests {
     use super::*;
     use crate::parse::Document;
-    use crate::scheme::LANGUAGE;
 
     const SOURCE: &str = "(define (f x)\n  (+ x 1))\n";
 
     fn tree() -> Tree {
-        let mut document = Document::new((LANGUAGE.grammar)());
+        let profile = crate::scheme::profile();
+        let mut document = Document::new((profile.grammar)(), profile.id).expect("document");
         document.reparse(SOURCE, 1).expect("tree").clone()
     }
 

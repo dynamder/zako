@@ -7,6 +7,9 @@
       (set-buffer (visit-file "target/lsp-work/sample.scm"))
       (lsp-start)
       (check-echo "running" "LSP: running")
+      (lsp-capabilities)
+      (check-echo "capabilities"
+                  "LSP: encoding=utf-16 save=yes hover=yes definition=yes")
 
       (let loop ((n 0))
         (if (and (< n 40) (= (%buffer-diagnostics-count (current-buffer)) 0))
