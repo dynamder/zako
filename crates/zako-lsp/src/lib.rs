@@ -6,6 +6,8 @@
 //! wait on a condvar, so the owner thread never blocks on a socket parser.
 
 pub mod client;
+pub mod id;
 pub mod jsonrpc;
 
 pub use client::{Client, Event, SpawnOptions};
+pub use id::ServerRequestId;

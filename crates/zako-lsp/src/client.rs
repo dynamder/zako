@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::{Value, json};
 
+use crate::id::ServerRequestId;
 use crate::jsonrpc::{read_message, write_message};
 
 /// Everything needed to launch a language server.
@@ -37,6 +38,13 @@ impl SpawnOptions {
 #[derive(Clone, Debug)]
 pub enum Event {
     Notification {
+        method: String,
+        params: Value,
+    },
+    /// A server -> client request that the host must answer with
+    /// [`Client::respond`] or [`Client::respond_error`].
+    Request {
+        id: ServerRequestId,
         method: String,
         params: Value,
     },
@@ -164,6 +172,27 @@ impl Client {
         self.send(&message)
     }
 
+    pub fn respond(&self, id: &ServerRequestId, result: Value) -> std::io::Result<()> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id.to_json(),
+            "result": result,
+        }))
+    }
+
+    pub fn respond_error(
+        &self,
+        id: &ServerRequestId,
+        code: i64,
+        message: &str,
+    ) -> std::io::Result<()> {
+        self.send(&json!({
+            "jsonrpc": "2.0",
+            "id": id.to_json(),
+            "error": { "code": code, "message": message },
+        }))
+    }
+
     fn send(&self, message: &Value) -> std::io::Result<()> {
         let mut stdin = self.inner.stdin.lock().unwrap();
         write_message(&mut *stdin, message)
@@ -262,21 +291,44 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
 
     match (method, id) {
         (Some(method), Some(id)) => {
-            // Server -> client request. Reply so the server never waits on us.
-            // `applyEdit` is also surfaced as an event: protocol-level handling
-            // says "not applied", Scheme may choose to implement it later.
             if method == "workspace/applyEdit" {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
-                let _ = inner.events_tx.send(Event::Notification {
-                    method: "zako/applyEdit".to_string(),
-                    params,
-                });
+                let Some(id) = ServerRequestId::from_json(&id) else {
+                    write_reply(
+                        inner,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32600, "message": "invalid request id" },
+                        }),
+                    );
+                    return;
+                };
+                if inner
+                    .events_tx
+                    .send(Event::Request {
+                        id: id.clone(),
+                        method,
+                        params,
+                    })
+                    .is_err()
+                {
+                    write_reply(
+                        inner,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id.to_json(),
+                            "result": { "applied": false, "failureReason": "no editor host" },
+                        }),
+                    );
+                }
+                return;
             }
             let result = reply_for(inner, &method, message.get("params"));
-            let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
-            if let Ok(mut stdin) = inner.stdin.lock() {
-                let _ = write_message(&mut *stdin, &reply);
-            }
+            write_reply(
+                inner,
+                &json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            );
         }
         (Some(method), None) => {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -296,6 +348,12 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
             inner.response_cv.notify_all();
         }
         (None, None) => {}
+    }
+}
+
+fn write_reply(inner: &Arc<Inner>, reply: &Value) {
+    if let Ok(mut stdin) = inner.stdin.lock() {
+        let _ = write_message(&mut *stdin, reply);
     }
 }
 
@@ -320,8 +378,7 @@ fn reply_for(inner: &Arc<Inner>, method: &str, params: Option<&Value>) -> Value 
                     .collect(),
             )
         }
-        "workspace/workspaceFolders" => Value::Null,
-        "workspace/applyEdit" => json!({ "applied": false }),
+        "workspace/workspaceFolders" => json!([]),
         _ => Value::Null,
     }
 }
@@ -489,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_edit_is_answered_and_surfaced_as_an_event() {
+    fn apply_edit_is_surfaced_as_a_request_and_answered_by_the_host() {
         let (reader, writer, mut server_read, mut server_write) = pair();
         let client = Client::from_io(reader, writer);
 
@@ -498,22 +555,26 @@ mod tests {
                 &mut server_write,
                 &json!({
                     "jsonrpc": "2.0",
-                    "id": 7,
+                    "id": "edit-1",
                     "method": "workspace/applyEdit",
                     "params": { "edit": { "changes": {} } }
                 }),
             )
             .unwrap();
             let reply = read_message(&mut server_read).unwrap().unwrap();
-            assert_eq!(reply["id"], 7);
-            assert_eq!(reply["result"]["applied"], false);
+            assert_eq!(reply["id"], "edit-1");
+            assert_eq!(reply["result"]["applied"], true);
         });
 
         let event = client.wait_event(Duration::from_secs(5)).expect("event");
-        match event {
-            Event::Notification { method, .. } => assert_eq!(method, "zako/applyEdit"),
-            other => panic!("unexpected event: {other:?}"),
-        }
+        let Event::Request { id, method, .. } = event else {
+            panic!("unexpected event: {event:?}");
+        };
+        assert_eq!(method, "workspace/applyEdit");
+        assert_eq!(id, ServerRequestId::text("edit-1"));
+        client
+            .respond(&id, json!({ "applied": true }))
+            .expect("respond");
         server.join().unwrap();
     }
 }

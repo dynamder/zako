@@ -288,7 +288,7 @@ pub struct Capture {
 | `Hover` | `text`, `range?` | LSP |
 | `CompletionItem` | `label`, `detail?`, `kind?`, `edit?` | LSP |
 | `Symbol` | `name`, `kind`, `range`, `selection_range?`, `children` | LSP / TS tags |
-| `TextEdit` / `WorkspaceEdit` | `range/new_text` / `changes` | LSP / 编辑器 |
+| `TextEdit` / `WorkspaceEdit` | `range/text` / 每文件编辑列表 | LSP / 编辑器 |
 
 这些类型是 **zako 概念**，不是 tree-sitter 或 LSP 的原始类型。原始类型只在 Rust 边界内出现。
 
@@ -379,6 +379,15 @@ pub struct Capture {
 - `initialize`/`initialized`、capabilities 合并、`positionEncoding` 协商。
 - 文档同步：按 server 的 `textDocumentSync` 选择 full/incremental；`didOpen`/`didChange`/`didClose`/`didSave`。
 - server→client 请求：`workspace/configuration`、`workspace/applyEdit`、`workspace/workspaceFolders`、`client/registerCapability`、`window/showMessageRequest` 等；协议级默认处理在 Rust，可由 Scheme 覆盖策略。
+  - `workspace/applyEdit` 不自动回包，而是作为 `Event::Request` 带 typed `ServerRequestId` 交给 host；host 应用文本编辑后回 `{applied:true}` 或 `{applied:false, failureReason}`。
+
+Workspace edit 规则：
+
+- 只接受 `changes` 或 `documentChanges` 中的 `TextDocumentEdit`；两者同时出现报错；`CreateFile`/`RenameFile`/`DeleteFile` 暂不支持并回 `applied:false`。
+- `textDocument.version` 存在且与 buffer version 不一致时拒绝，避免把编辑应用到更新后的文本。
+- 未打开文件先在后台加载，不切换窗口；不自动保存，只标 dirty。
+- 所有文件的 range 先统一校验（编码换算、边界、非重叠），全部通过后才写入 buffer；每个 buffer 的整批编辑是一个 undo group。
+- LSP 的 `range` 在 host 边界转成 `CharRange`；`zako-core::TextEdit` 只持有 char 坐标和 replacement text。
 - 通知归一：`publishDiagnostics`、`showMessage`、`logMessage`、`$/progress`；未知通知进入通用事件。
 
 异步模型：
@@ -738,17 +747,19 @@ pub struct Capture {
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
 | capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental |
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close |
-| 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 回复未应用并上报事件；string id 正确回显 |
+| 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 以 typed `ServerRequestId` 交给 host，应用 `changes` / `documentChanges` 文本编辑后回包；文件操作暂拒绝；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存 |
 | LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
 | LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
+| 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group |
+| workspace edit | `workspace/applyEdit` 作为 typed request 交给 host；支持 `changes`/`documentChanges` 文本编辑，后台加载目标文件，版本不符或文件操作则回失败 |
 | workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
-| 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、didSave/didClose、多来源诊断 |
+| 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、workspace/applyEdit、didSave/didClose、多来源诊断 |
 
 尚未完成：
 
-- workspace edit 应用、LSP 功能范围策略。
+- LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 
 ---

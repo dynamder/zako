@@ -9,6 +9,33 @@ import json
 import sys
 
 URI = None
+APPLY_SENT = False
+
+
+def send_apply_edit(uri):
+    write_message(
+        {
+            "jsonrpc": "2.0",
+            "id": "edit-1",
+            "method": "workspace/applyEdit",
+            "params": {
+                "edit": {
+                    "changes": {
+                        uri: [
+                            {
+                                "range": {
+                                    "start": {"line": 0, "character": 0},
+                                    "end": {"line": 0, "character": 12},
+                                },
+                                "newText": "(define y 2)",
+                            }
+                        ]
+                    }
+                }
+            },
+        }
+    )
+
 
 
 def read_message():
@@ -72,11 +99,13 @@ def publish(uri):
 
 
 def main():
-    global URI
+    global URI, APPLY_SENT
     while True:
         message = read_message()
         if message is None:
             return
+        if "method" not in message:
+            continue
         method = message.get("method")
         if method == "initialize":
             write_message(
@@ -100,6 +129,9 @@ def main():
         elif method == "textDocument/didOpen":
             URI = message["params"]["textDocument"]["uri"]
             publish(URI)
+            if not APPLY_SENT:
+                APPLY_SENT = True
+                send_apply_edit(URI)
         elif method == "textDocument/didChange":
             URI = message["params"]["textDocument"]["uri"]
             publish(URI)

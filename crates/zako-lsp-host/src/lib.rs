@@ -6,5 +6,6 @@
 mod extension;
 mod native;
 mod session;
+mod workspace_edit;
 
 pub use extension::LspExtension;

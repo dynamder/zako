@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use zako_core::pos::CharPos;
 use zako_core::{Buffer, Diagnostic, Editor};
 use zako_lang::profile::ServerSpec;
-use zako_lsp::{Client, Event, SpawnOptions};
+use zako_lsp::{Client, Event, ServerRequestId, SpawnOptions};
 
 /// How the client encodes `character` offsets on the wire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,20 +267,18 @@ impl Session {
     }
 
     /// Drain transport events, returning notifications and log lines.
-    pub fn drain(&self) -> (Vec<(String, Value)>, Vec<String>, Option<String>) {
-        let mut notifications = Vec::new();
+    pub fn drain(&self) -> (Vec<Event>, Vec<String>, Option<String>) {
+        let mut events = Vec::new();
         let mut logs = Vec::new();
         let mut exited = None;
         for event in self.client.drain_events() {
             match event {
-                Event::Notification { method, params } => {
-                    notifications.push((method, params));
-                }
                 Event::Log(line) => logs.push(line),
                 Event::Exited(reason) => exited = Some(reason),
+                other => events.push(other),
             }
         }
-        (notifications, logs, exited)
+        (events, logs, exited)
     }
 
     pub fn position_of(&self, buffer: &Buffer, position: CharPos) -> Value {
@@ -289,6 +287,19 @@ impl Session {
 
     pub fn char_at(&self, buffer: &Buffer, line: u64, character: u64) -> CharPos {
         char_at(buffer, line, character, self.capabilities.encoding)
+    }
+
+    pub fn respond(&self, id: &ServerRequestId, result: Value) -> std::io::Result<()> {
+        self.client.respond(id, result)
+    }
+
+    pub fn respond_error(
+        &self,
+        id: &ServerRequestId,
+        code: i64,
+        message: &str,
+    ) -> std::io::Result<()> {
+        self.client.respond_error(id, code, message)
     }
 
     pub fn configuration(&self, section: &str) -> Value {
@@ -638,6 +649,42 @@ pub fn position_of(buffer: &Buffer, pos: CharPos, encoding: PositionEncoding) ->
     json!({ "line": line, "character": character })
 }
 
+/// Char index for an LSP position, rejecting positions that are outside the
+/// line or split a UTF-8/UTF-16 code point.
+pub fn char_at_checked(
+    buffer: &Buffer,
+    line: u64,
+    character: u64,
+    encoding: PositionEncoding,
+) -> Option<CharPos> {
+    let rope = buffer.rope();
+    let line = line as usize;
+    if line >= rope.len_lines() {
+        return None;
+    }
+    let line_start = rope.line_to_char(line);
+    let text = rope.line(line).to_string();
+    let target = character as usize;
+    let mut units = 0;
+    let mut chars = 0;
+    for character in text.chars() {
+        if units >= target {
+            break;
+        }
+        let width = match encoding {
+            PositionEncoding::Utf8 => character.len_utf8(),
+            PositionEncoding::Utf16 => character.len_utf16(),
+            PositionEncoding::Utf32 => 1,
+        };
+        if units + width > target {
+            return None;
+        }
+        units += width;
+        chars += 1;
+    }
+    (units == target).then_some(CharPos::new((line_start + chars).min(rope.len_chars())))
+}
+
 /// Char index for an LSP position, using the negotiated encoding.
 pub fn char_at(buffer: &Buffer, line: u64, character: u64, encoding: PositionEncoding) -> CharPos {
     let rope = buffer.rope();
@@ -829,6 +876,18 @@ mod tests {
         assert_eq!(
             char_at(&buffer, 1, 0, PositionEncoding::Utf16),
             CharPos::new(5)
+        );
+        assert_eq!(
+            char_at_checked(&buffer, 0, 4, PositionEncoding::Utf16),
+            Some(CharPos::new(3))
+        );
+        assert_eq!(
+            char_at_checked(&buffer, 0, 3, PositionEncoding::Utf16),
+            None
+        );
+        assert_eq!(
+            char_at_checked(&buffer, 9, 0, PositionEncoding::Utf16),
+            None
         );
     }
 

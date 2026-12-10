@@ -5,13 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
+use serde_json::json;
 use steel::steel_vm::engine::Engine;
 use zako_core::Editor;
 use zako_core::ids::BufferId;
 use zako_lisp::{Extension, Runtime};
+use zako_lsp::Event;
 
 use crate::native;
 use crate::session::{Session, apply_diagnostics, path_to_uri, uri_to_path};
+use crate::workspace_edit;
 
 pub(crate) type SessionKey = (String, PathBuf);
 
@@ -151,25 +154,49 @@ impl Extension for LspExtension {
         }
         let runtime = self.runtime.lock().upgrade();
         for session in &sessions {
-            let (notifications, _logs, exited) = session.drain();
-            for (method, params) in notifications {
-                match method.as_str() {
-                    "textDocument/publishDiagnostics" => apply_diagnostics(
-                        editor,
-                        &params,
-                        session.capabilities.encoding,
-                        &session.name,
-                    ),
-                    "window/showMessage" => {
-                        if let Some(message) = params.get("message").and_then(|m| m.as_str()) {
-                            editor.chrome.echo = Some(message.to_string());
+            let (events, _logs, exited) = session.drain();
+            for event in events {
+                match event {
+                    Event::Notification { method, params } => match method.as_str() {
+                        "textDocument/publishDiagnostics" => apply_diagnostics(
+                            editor,
+                            &params,
+                            session.capabilities.encoding,
+                            &session.name,
+                        ),
+                        "window/showMessage" => {
+                            if let Some(message) = params.get("message").and_then(|m| m.as_str()) {
+                                editor.chrome.echo = Some(message.to_string());
+                            }
+                        }
+                        _ => {}
+                    },
+                    Event::Request { id, method, params } => {
+                        if method == "workspace/applyEdit" {
+                            match workspace_edit::apply(
+                                editor,
+                                session.capabilities.encoding,
+                                &params,
+                            ) {
+                                Ok(files) => {
+                                    editor.chrome.echo =
+                                        Some(format!("LSP: applied edit to {files} file(s)"));
+                                    let _ = session.respond(&id, json!({ "applied": true }));
+                                }
+                                Err(reason) => {
+                                    editor.chrome.echo =
+                                        Some(format!("LSP: edit not applied: {reason}"));
+                                    let _ = session.respond(
+                                        &id,
+                                        json!({ "applied": false, "failureReason": reason }),
+                                    );
+                                }
+                            }
+                        } else {
+                            let _ = session.respond_error(&id, -32601, "method not found");
                         }
                     }
-                    "zako/applyEdit" => {
-                        editor.chrome.echo =
-                            Some("Language server requested an edit (not applied)".to_string());
-                    }
-                    _ => {}
+                    Event::Log(_) | Event::Exited(_) => {}
                 }
             }
             if let Some(reason) = exited {
