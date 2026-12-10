@@ -264,6 +264,21 @@
   (check-true "broken query is visible in health"
               (> (vector-length (%language-health)) 0)))
 
+;; --- injected language highlighting ---------------------------------------
+
+(define-language "host" "host" "scheme" '("host")
+  '(("highlights" . "(quote) @constant")
+    ("injections" . "((quote (list) @injection.content) (#set! injection.language \"scheme\"))"))
+  '(("constant" . "constant"))
+  '())
+
+(let ((buffer (get-buffer-create "inject.host")))
+  (set-buffer buffer)
+  (insert "'(+ 1 2)")
+  (%set-buffer-language! buffer "host")
+  (%redisplay)
+  (check "injected child highlight" "operator" (%frame-face 1 3)))
+
 ;; --- async events ----------------------------------------------------------
 
 (let ((seen ""))

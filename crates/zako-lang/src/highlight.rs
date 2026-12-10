@@ -79,6 +79,12 @@ impl Highlighter {
     }
 }
 
+/// Merge runs from several consumers/languages into the paint order the
+/// renderer expects. Later runs win on overlap.
+pub fn merge_runs(runs: Vec<HighlightRun>) -> Vec<HighlightRun> {
+    normalise(runs)
+}
+
 /// Sort outer-before-inner and merge adjacent runs with the same face.
 ///
 /// The renderer paints runs in order into character slots, so "later wins" turns

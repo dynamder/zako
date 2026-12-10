@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use zako_core::highlight::HighlightLayer;
+use zako_core::highlight::{HighlightLayer, HighlightRun};
 use zako_core::ids::BufferId;
 use zako_core::pos::{CharPos, CharRange};
 use zako_core::{Buffer, Editor};
@@ -24,10 +24,23 @@ use zako_lang::{Node, Tree};
 
 /// Above this size highlighting is skipped: the parse budget is per keystroke.
 const MAX_HIGHLIGHT_CHARS: usize = 500_000;
+/// Bound on injection ranges per buffer. A broken grammar can otherwise ask
+/// for an unbounded number of child parsers.
+const MAX_INJECTIONS: usize = 64;
+
+struct ChildDocument {
+    language_id: String,
+    /// Range in the parent buffer (char indices).
+    range: CharRange,
+    text: String,
+    document: Document,
+}
 
 pub struct LangState {
     registry: LanguageRegistry,
     documents: HashMap<BufferId, Document>,
+    /// Child parsers for embedded languages, rebuilt from the injection query.
+    children: HashMap<BufferId, Vec<ChildDocument>>,
     query: QueryEngine,
     highlighters: HashMap<String, Highlighter>,
     /// `language:consumer` → error. Kept until the profile is re-registered so
@@ -40,6 +53,7 @@ impl Default for LangState {
         Self {
             registry: LanguageRegistry::with_builtins(),
             documents: HashMap::new(),
+            children: HashMap::new(),
             query: QueryEngine::default(),
             highlighters: HashMap::new(),
             errors: HashMap::new(),
@@ -57,10 +71,13 @@ impl LangState {
     pub fn register_language(&mut self, profile: LanguageProfile) -> Result<(), LanguageError> {
         Document::new(profile.grammar.language(), profile.id.clone())?;
         let id = profile.id.clone();
-        self.registry.register(profile);
+        // Drop parsers/trees while the old profile (and, for dynamic grammars,
+        // its library handle) is still alive.
         self.documents.clear();
+        self.children.clear();
         self.query.clear();
         self.highlighters.clear();
+        self.registry.register(profile);
         self.errors
             .retain(|key, _| !key.starts_with(&format!("{id}:")));
         Ok(())
@@ -127,10 +144,14 @@ impl LangState {
             }
         }
 
-        for id in editor.buffer_ids().collect::<Vec<_>>() {
+        let live: Vec<BufferId> = editor.buffer_ids().collect();
+        self.documents.retain(|id, _| live.contains(id));
+        self.children.retain(|id, _| live.contains(id));
+        for id in live {
             match visible.get(&id) {
                 Some(range) => self.refresh_buffer(id, editor, *range),
                 None => {
+                    self.children.remove(&id);
                     if let Ok(buffer) = editor.buffer_mut(id) {
                         buffer.highlight = None;
                     }
@@ -257,12 +278,14 @@ impl LangState {
                 Err(_) => None,
             }
         }) else {
+            self.children.remove(&id);
             if let Ok(buffer) = editor.buffer_mut(id) {
                 buffer.highlight = None;
             }
             return;
         };
         if oversized {
+            self.children.remove(&id);
             if let Ok(buffer) = editor.buffer_mut(id) {
                 buffer.highlight = None;
             }
@@ -272,6 +295,39 @@ impl LangState {
             return;
         }
 
+        let mut runs = self
+            .highlight_primary(id, &profile, &text, version, range, &editor.faces)
+            .unwrap_or_default();
+        match self.highlight_injections(id, &profile, &text, version, range, &editor.faces) {
+            Ok(injected) => runs.extend(injected),
+            Err(error) => {
+                self.errors
+                    .insert(format!("{}:injections", profile.id), error.to_string());
+            }
+        }
+        let runs = zako_lang::highlight::merge_runs(runs);
+        if let Ok(buffer) = editor.buffer_mut(id) {
+            buffer.highlight = Some(HighlightLayer {
+                runs,
+                version,
+                covered: range,
+            });
+        }
+    }
+
+    fn highlight_primary(
+        &mut self,
+        id: BufferId,
+        profile: &LanguageProfile,
+        text: &str,
+        version: u64,
+        range: CharRange,
+        faces: &zako_core::face::FaceTable,
+    ) -> Result<Vec<HighlightRun>, LanguageError> {
+        let health_key = format!("{}:highlights", profile.id);
+        if self.errors.contains_key(&health_key) {
+            return Err(LanguageError::new("highlights disabled"));
+        }
         let LangState {
             documents,
             query,
@@ -279,68 +335,204 @@ impl LangState {
             errors,
             ..
         } = self;
-
-        let health_key = format!("{}:highlights", profile.id);
-        if errors.contains_key(&health_key) {
-            if let Ok(buffer) = editor.buffer_mut(id) {
-                buffer.highlight = None;
-            }
-            return;
-        }
-
         let highlighter = match highlighters.entry(profile.id.clone()) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::hash_map::Entry::Vacant(entry) => match Highlighter::new(&profile) {
+            std::collections::hash_map::Entry::Vacant(entry) => match Highlighter::new(profile) {
                 Ok(highlighter) => entry.insert(highlighter),
                 Err(error) => {
-                    errors.insert(format!("{}:highlights", profile.id), error.to_string());
-                    if let Ok(buffer) = editor.buffer_mut(id) {
-                        buffer.highlight = None;
-                    }
-                    return;
+                    errors.insert(health_key, error.to_string());
+                    return Err(error);
                 }
             },
         };
-
-        let document = match document_for(documents, id, &profile, &text, version) {
+        let document = match document_for(documents, id, profile, text, version) {
             Ok(document) => document,
             Err(error) => {
                 errors.insert(format!("{}:parse", profile.id), error.to_string());
-                if let Ok(buffer) = editor.buffer_mut(id) {
-                    buffer.highlight = None;
-                }
-                return;
+                return Err(error);
             }
         };
         let tree = match tree_of(document) {
             Ok(tree) => tree,
             Err(error) => {
                 errors.insert(format!("{}:parse", profile.id), error.to_string());
-                if let Ok(buffer) = editor.buffer_mut(id) {
-                    buffer.highlight = None;
-                }
-                return;
+                return Err(error);
             }
         };
-        match highlighter.runs(query, &profile, tree, &text, &editor.faces, Some(range)) {
+        match highlighter.runs(query, profile, tree, text, faces, Some(range)) {
             Ok(runs) => {
                 errors.remove(&format!("{}:highlights", profile.id));
-                if let Ok(buffer) = editor.buffer_mut(id) {
-                    buffer.highlight = Some(HighlightLayer {
-                        runs,
-                        version,
-                        covered: range,
-                    });
-                }
+                Ok(runs)
             }
             Err(error) => {
                 errors.insert(format!("{}:highlights", profile.id), error.to_string());
-                if let Ok(buffer) = editor.buffer_mut(id) {
-                    buffer.highlight = None;
-                }
+                Err(error)
             }
         }
     }
+
+    /// Parse embedded ranges and run each child language's highlight consumer.
+    /// Offsets are translated back to parent-buffer char indices before the
+    /// runs are merged with the primary language.
+    fn highlight_injections(
+        &mut self,
+        id: BufferId,
+        profile: &LanguageProfile,
+        text: &str,
+        version: u64,
+        range: CharRange,
+        faces: &zako_core::face::FaceTable,
+    ) -> Result<Vec<HighlightRun>, LanguageError> {
+        let injections = {
+            let LangState {
+                documents, query, ..
+            } = self;
+            let document = document_for(documents, id, profile, text, version)?;
+            let tree = tree_of(document)?;
+            zako_lang::injection::injections(query, profile, tree, text)?
+        };
+
+        self.errors.remove(&format!("{}:injections", profile.id));
+        let text_len = text.chars().count();
+        if injections.len() > MAX_INJECTIONS {
+            self.errors.insert(
+                format!("{}:injections", profile.id),
+                format!(
+                    "injection ranges truncated to {MAX_INJECTIONS} (found {})",
+                    injections.len()
+                ),
+            );
+        }
+        let mut old = self.children.remove(&id).unwrap_or_default();
+        let mut children = Vec::new();
+        for injection in injections.into_iter().take(MAX_INJECTIONS) {
+            if injection.range.start >= injection.range.end
+                || injection.range.end > CharPos::new(text_len)
+            {
+                continue;
+            }
+            let Some(child_profile) = self.registry.by_id(&injection.language) else {
+                self.errors.insert(
+                    format!("{}:injections", profile.id),
+                    format!("unknown injection language `{}`", injection.language),
+                );
+                continue;
+            };
+            let child_text = char_slice(text, injection.range);
+            if child_text.trim().is_empty() {
+                continue;
+            }
+            let existing = old.iter().position(|child| {
+                child.language_id == child_profile.id && child.range == injection.range
+            });
+            let mut child = match existing {
+                Some(index) => old.remove(index),
+                None => {
+                    match Document::new(child_profile.grammar.language(), child_profile.id.clone())
+                    {
+                        Ok(document) => ChildDocument {
+                            language_id: child_profile.id.clone(),
+                            range: injection.range,
+                            text: child_text.clone(),
+                            document,
+                        },
+                        Err(error) => {
+                            self.errors
+                                .insert(format!("{}:injections", profile.id), error.to_string());
+                            continue;
+                        }
+                    }
+                }
+            };
+            if let Err(error) = child.document.reparse(&child_text, version) {
+                self.errors
+                    .insert(format!("{}:injections", profile.id), error.to_string());
+                continue;
+            }
+            child.text = child_text;
+            children.push(child);
+        }
+        self.children.insert(id, children);
+
+        let LangState {
+            children,
+            registry,
+            query,
+            highlighters,
+            errors,
+            ..
+        } = self;
+        let Some(entries) = children.get_mut(&id) else {
+            return Ok(Vec::new());
+        };
+        let mut runs = Vec::new();
+        for child in entries {
+            let Some(child_profile) = registry.by_id(&child.language_id) else {
+                continue;
+            };
+            let health_key = format!("{}:highlights", child_profile.id);
+            if errors.contains_key(&health_key) {
+                continue;
+            }
+            if !highlighters.contains_key(&child_profile.id) {
+                match Highlighter::new(&child_profile) {
+                    Ok(highlighter) => {
+                        highlighters.insert(child_profile.id.clone(), highlighter);
+                    }
+                    Err(error) => {
+                        errors.insert(health_key.clone(), error.to_string());
+                        continue;
+                    }
+                }
+            }
+            let Some(highlighter) = highlighters.get(&child_profile.id) else {
+                continue;
+            };
+            let child_len = child.text.chars().count();
+            let start = range
+                .start
+                .get()
+                .saturating_sub(child.range.start.get())
+                .min(child_len);
+            let end = range
+                .end
+                .get()
+                .saturating_sub(child.range.start.get())
+                .min(child_len);
+            if start >= end {
+                continue;
+            }
+            let Some(tree) = child.document.tree() else {
+                continue;
+            };
+            let query_range = CharRange::new(CharPos::new(start), CharPos::new(end));
+            match highlighter.runs(
+                query,
+                &child_profile,
+                tree,
+                &child.text,
+                faces,
+                Some(query_range),
+            ) {
+                Ok(found) => runs.extend(found.into_iter().map(|run| HighlightRun {
+                    start: CharPos::new(run.start.get() + child.range.start.get()),
+                    end: CharPos::new(run.end.get() + child.range.start.get()),
+                    face: run.face,
+                })),
+                Err(error) => {
+                    errors.insert(health_key, error.to_string());
+                }
+            }
+        }
+        Ok(runs)
+    }
+}
+
+fn char_slice(text: &str, range: CharRange) -> String {
+    text.chars()
+        .skip(range.start.get())
+        .take(range.end.get().saturating_sub(range.start.get()))
+        .collect()
 }
 
 fn tree_of(document: &Document) -> Result<&Tree, LanguageError> {
@@ -417,6 +609,7 @@ fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> CharRange {
 mod tests {
     use super::*;
     use zako_core::Buffer;
+    use zako_core::face::Face;
 
     fn buffer(text: &str) -> Buffer {
         let mut buffer = Buffer::from_text("test.scm", text);
@@ -481,5 +674,73 @@ mod tests {
             .run_query(id, &buffer, "probe", None, None)
             .expect("canary query");
         assert!(!matches.is_empty());
+    }
+
+    #[test]
+    fn injected_language_highlights_are_offset_into_the_parent() {
+        let mut state = LangState::new();
+        let mut host = zako_lang::scheme::profile();
+        host.id = "host".to_string();
+        host.queries.insert(
+            "injections".to_string(),
+            "((quote (list) @injection.content) (#set! injection.language \"scheme\"))".to_string(),
+        );
+        state.register_language(host).unwrap();
+
+        let mut editor = Editor::new((80, 24));
+        let id = editor.create_buffer("host.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("'(+ 1 2)\n");
+            buffer.language = Some("host".to_string());
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        for name in ["string", "number", "constant", "operator", "delimiter"] {
+            editor.faces.define(name, Face::default());
+        }
+
+        state.refresh(&mut editor);
+
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let operator = editor.faces.id("operator").expect("operator face");
+        let plus = CharPos::new("'(+ 1 2)".find('+').expect("plus"));
+        assert!(
+            layer
+                .runs
+                .iter()
+                .any(|run| run.face == operator && run.start <= plus && plus < run.end),
+            "child highlight missing at {plus:?}: {:?}",
+            layer.runs
+        );
+
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("'(- 3 4)\n");
+        }
+        state.refresh(&mut editor);
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let minus = CharPos::new("'(- 3 4)".find('-').expect("minus"));
+        assert!(
+            layer
+                .runs
+                .iter()
+                .any(|run| run.face == operator && run.start <= minus && minus < run.end),
+            "child highlight missing after edit at {minus:?}: {:?}",
+            layer.runs
+        );
+
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("(display 1)\n");
+        }
+        state.refresh(&mut editor);
+        assert!(
+            state.children.get(&id).is_none_or(Vec::is_empty),
+            "injection children should be cleared"
+        );
     }
 }

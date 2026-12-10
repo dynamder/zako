@@ -706,6 +706,7 @@ pub struct Capture {
 | 错误传播 | parse/query 返回 `LanguageError`；`language-health` 暴露 `language:consumer` 错误；无生产路径 `expect` |
 | 通用 query 原语 | `%query-run`、`%injections`、`%syntax-errors`、`%language-health`、`%language-profiles`、`%language-id`、`%language-for-path` |
 | injection 事实 | `%injections` 返回 `(language, range)`；match 分组保证 language/content 成对 |
+| injection 子语言树 | 按注入范围建立子 `Document`，用子 profile 的 highlights 高亮，偏移回父 buffer 后与主语言合并；单层、最多 64 个范围 |
 | auto-mode 单一来源 | `auto-mode-alist` 按 profile 的 file-types 选择 mode，不再维护第二份后缀表 |
 | LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退环境变量 |
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
@@ -718,7 +719,7 @@ pub struct Capture {
 
 尚未完成：
 
-- injection consumer 的子 `LanguageTree` 与子语言高亮（`%injections` 事实已暴露，Markdown 代码块尚未真正解析）。
+- 嵌套注入（子语言自己的 injections）与注入语言别名；当前只做单层，且 language 必须是已注册 profile id。
 - fold/textobject/symbol 的 typed consumer；目前可用 `%query-run` 在 Scheme 里实现，但尚无内置命令。
 - query `; inherits` / `; extends`。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。

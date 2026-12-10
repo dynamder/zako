@@ -229,6 +229,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .register_language(profile)
                 .map_err(|error| err(error.to_string()))?;
+            let mut editor = rt.editor.lock();
+            for (_, buffer) in editor.buffers_mut() {
+                buffer.highlight = None;
+            }
             Ok(true)
         }
     });
