@@ -133,7 +133,7 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
 5. **单 frame；point 按 buffer 而不是按 window**。split 后两个窗口共享 point，
    这是原型范围（Emacs 是 per-window point）。
 6. **kill ring 已从单槽升级为多条目 ring**：数据在 `kill-ring.scm`，命令在
-   `commands.scm`；连续同类 kill 按方向合并，`M-y` 循环。语义见
+   `commands.scm`；任意相邻 kill 命令按方向合并，`M-y` 循环。语义见
    [`kill-ring.md`](kill-ring.md)，实现取舍见 §6.9。
 7. **补全只做公共前缀**，没有 `*Completions*` buffer。
 8. **face 主题仍写在 `faces.scm` 里**，没有 `%set-face!` 这类运行时主题接口；
@@ -300,24 +300,31 @@ kill-ring → commands → tasks → state → scm → command-loop`；`init.scm
 
 ### 6.9 kill ring（2026-12-10）
 
-- `lisp/core/kill-ring.scm` 只管数据：list 队首最新、上限 60（box 可调）、版本号、
-  `kill-new` / `kill-append` / `kill-ring-ref`；不依赖 buffer。
+- `lisp/core/kill-ring.scm` 只管数据：list 队首最新、上限 120（box 可调）、
+  `kill-do-not-save-duplicates`（默认 `#f`）、版本号、`kill-new` / `kill-append` /
+  `kill-ring-ref`；不依赖 buffer。语义以本机 Emacs 31 的 `simple.el` 为准。
 - 命令历史由 `commands.scm` 的 `*last-command*` / `*this-command*` 提供。
   `run-command` 结束时把 `last-command` 设为 `this-command`，所以 M-x 内层真正执行的
   命令会成为历史；`self-insert` 与 paste 走 `record-command!`。
-- kill 命令统一走 `kill-text`：`last-command` 与当前命令同名时 `kill-append`，
-  否则 `kill-new`（有意偏离 Emacs 的「任意连续 kill 都合并」，见
-  [`kill-ring.md`](kill-ring.md) §7）；`kill-region` 用 `(mark)` 与 point 的先后决定
-  前插还是后接，`kill-line` / `kill-word` / `kill-sexp` 固定向前。`kill-word` 复用
-  `forward-word`，前导空白一并杀掉；位置不变时报 `End of buffer`。
-  `copy-region` 只 `kill-new`。
-- `kill-line` 在行尾原先只删换行不存 ring，本轮一并修复。
-- yank 会话是 `#(buffer start end index text version)`；`yank-pop` 同时校验位置、
-  文本和 ring 版本，过期时报 `Previous command was not a yank`。
+- kill 链按 Emacs 的方式实现：`kill-text` 写 ring 后把 `this-command` 归一为
+  `kill-region`，下一条命令只看 `last-command = kill-region`，因此**任意**两条相邻
+  kill 命令都会 append（`C-k` 接 `M-d`、`M-d` 接 `C-M-k` 等），方向由 mark/point
+  决定前插还是后接。`kill-store` 是不改写命令历史的底层写入，`copy-region` 用它：
+  `M-w` 在前一条是 kill 时接上，但自身不延续链。
+- `kill-region` 用 `(mark)` 与 point 的先后决定方向；`kill-line` / `kill-word` /
+  `kill-sexp` 固定向前。`kill-word` 复用 `forward-word`，前导空白一并杀掉；位置
+  不变时报 `End of buffer`（空串不入 ring，Emacs 会留下空条目）。
+- `kill-line` 按 Emacs 规则：其后只有空格/tab 时连换行一起杀；行尾原先只删换行不存
+  ring 的 bug 本轮一并修复。
+- `yank` 在插入前把 mark 设在起点，point 落在终点；`yank-pop` 同样重置 mark。
+  yank 会话是 `#(buffer start end index text version)`；`yank-pop` 同时校验位置、
+  文本和 ring 版本，过期时报 `Previous command was not a yank`（Emacs 会退化到
+  `yank-from-kill-ring`，本轮不实现）。
 - undo：`run-command` 对 `yank-pop` 跳过 `undo-boundary`，使 `C-y M-y` 属于同一组；
   其他 kill 命令仍各自一组。M-x 调用的 `yank-pop` 会被外层 boundary 切开，已知边界。
-- 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、append、前插、`M-d` 杀词、去重、
-  上限、回绕、失效、单次 undo、跨 buffer）、`kill-line.scm`（行尾换行可 yank）。
+- 覆盖：`lisp/tests/collab/kill-ring.scm`（顺序、连续 C-k、C-k 接 M-d、M-d 连杀、
+  M-w 链、反向前插、重复项 option、上限、行尾空白 C-k、回绕、失效、单次 undo、
+  跨 buffer、键位路径）、`kill-line.scm`（行尾换行可 yank）。
 
 ## 7. 实测
 

@@ -266,10 +266,17 @@
   (%set-buffer-mark! (current-buffer) (point))
   (message "Mark set"))
 
-(define (kill-text text direction command)
-  (if (eq? (last-command) command)
+(define (kill-store text direction)
+  (if (eq? (last-command) 'kill-region)
       (kill-append text (eq? direction 'backward))
       (kill-new text)))
+
+;; Emacs normalizes `this-command` after every kill; the command loop then
+;; exposes it as `kill-region` to the next command, so any two kill commands
+;; in a row append regardless of which commands they were.
+(define (kill-text text direction)
+  (kill-store text direction)
+  (set-box! *this-command* 'kill-region))
 
 (define (kill-region)
   (let ((bounds (region)))
@@ -279,8 +286,7 @@
               (message "Nothing to kill")
               (begin
                 (kill-text (buffer-substring start end)
-                           (if (< (point) (mark)) 'backward 'forward)
-                           'kill-region)
+                           (if (< (point) (mark)) 'backward 'forward))
                 (delete-region start end)
                 (message "Killed region")))
           (%clear-buffer-mark! (current-buffer)))
@@ -293,7 +299,10 @@
           (if (= start end)
               (message "Nothing to copy")
               (begin
-                (kill-new (buffer-substring start end))
+                ;; M-w appends when the previous command was a kill, but it
+                ;; does not extend the chain itself (Emacs copy-region-as-kill).
+                (kill-store (buffer-substring start end)
+                            (if (< (point) (mark)) 'backward 'forward))
                 (message "Saved region"))))
         (message "No mark set"))))
 
@@ -305,6 +314,7 @@
     (else
      (let ((start (point))
            (text (kill-ring-ref 0)))
+       (%set-buffer-mark! (current-buffer) start)
        (insert text)
        (set-box! *yank-session*
                  (vector (current-buffer) start (point) 0 text (kill-ring-version)))))))
@@ -334,8 +344,18 @@
          (delete-region start end)
          (goto-char start)
          (insert text)
+         (%set-buffer-mark! (current-buffer) start)
          (set-box! *yank-session*
                    (vector (current-buffer) start (point) index text (kill-ring-version))))))))
+
+(define (blank-tail? start end)
+  (let loop ((position start))
+    (cond
+      ((>= position end) #t)
+      ((let ((char (buffer-substring position (+ position 1))))
+         (or (string=? char " ") (string=? char "\t")))
+       (loop (+ position 1)))
+      (else #f))))
 
 (define (kill-line)
   (let* ((line (current-line-index))
@@ -343,13 +363,18 @@
          (end (car (cdr bounds)))
          (start (point)))
     (cond
-      ((< start end)
-       (kill-text (buffer-substring start end) 'forward 'kill-line)
+      ((= start (point-max))
+       (message "End of buffer"))
+      ((and (< start end) (not (blank-tail? start end)))
+       (kill-text (buffer-substring start end) 'forward)
        (delete-region start end))
-      ((< start (point-max))
-       (kill-text (buffer-substring start (+ start 1)) 'forward 'kill-line)
-       (delete-region start (+ start 1)))
-      (else (message "End of buffer")))))
+      ((< end (point-max))
+       ;; Only blanks (or nothing) remain: kill through the newline.
+       (kill-text (buffer-substring start (+ end 1)) 'forward)
+       (delete-region start (+ end 1)))
+      (else
+       (kill-text (buffer-substring start end) 'forward)
+       (delete-region start end)))))
 
 (define (kill-word)
   (let ((start (point)))
@@ -357,7 +382,7 @@
     (if (= start (point))
         (message "End of buffer")
         (begin
-          (kill-text (buffer-substring start (point)) 'forward 'kill-word)
+          (kill-text (buffer-substring start (point)) 'forward)
           (delete-region start (point))))))
 
 (define (open-line)
@@ -701,7 +726,7 @@
   backward-node describe-node forward-char forward-node forward-word
   handle-event handle-key indent-for-tab-command mark-node up-node
   insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
-  kill-region kill-text kill-word last-command load-file
+  kill-region kill-store kill-text kill-word last-command load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line previous-line
   recenter-top-bottom record-command! this-command view-messages

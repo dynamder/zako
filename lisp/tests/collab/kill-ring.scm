@@ -1,5 +1,6 @@
-;;; M4: the kill ring keeps older kills, appends consecutive kills and lets
-;;; M-y (yank-pop) cycle through them.
+;;; M4: the kill ring chains consecutive kills, cycles with M-y and supports
+;;; M-d. Command history is driven through `run-command`/`handle-key`; direct
+;;; buffer setup does not touch it, so independent cases reset it explicitly.
 
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
@@ -8,37 +9,52 @@
 (run-command 'yank)
 (check-echo "empty ring" "Error: Kill ring is empty")
 
-;; Fresh kills become separate entries; the newest is yanked first.
+;; Fresh kills stack newest first; yank/yank-pop cycle and wrap.
 (kill-new "first")
 (kill-new "second")
 (check "ring newest first" (list "second" "first") (kill-ring))
 (goto-char 0)
 (yank)
 (check-buffer "yank newest" "second")
+(check "yank sets mark" 0 (mark))
 (yank-pop)
 (check-buffer "yank-pop older" "first")
 (yank-pop)
 (check-buffer "yank-pop wraps" "second")
 
-;; Consecutive kill commands append, including the newline C-k kills at EOL.
+;; Consecutive C-k appends, including the newline C-k kills at EOL.
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "abc\ndef")
 (goto-char 1)
+(record-command! 'test-setup)
 (run-command 'kill-line)
 (run-command 'kill-line)
 (run-command 'kill-line)
-(check "consecutive kill appends" "bc\ndef" (kill-ring-ref 0))
+(check "consecutive C-k appends" "bc\ndef" (kill-ring-ref 0))
 (check-buffer "kill lines removed" "a")
 (goto-char 1)
 (yank)
 (check-buffer "yank appended kill" "abc\ndef")
 
-;; M-d kills forward through the next word and appends to an earlier M-d.
+;; A different kill command continues the chain: Emacs normalizes this-command
+;; to kill-region after every kill.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "one\ntwo")
+(goto-char 0)
+(record-command! 'test-setup)
+(run-command 'kill-line)
+(run-command 'kill-word)
+(check "C-k then M-d appends" "one\ntwo" (kill-ring-ref 0))
+(check-buffer "C-k then M-d removed" "")
+
+;; Consecutive M-d kills append whole words.
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "alpha beta gamma")
 (goto-char 0)
+(record-command! 'test-setup)
 (run-command 'kill-word)
 (run-command 'kill-word)
 (check "kill-word appends" "alpha beta" (kill-ring-ref 0))
@@ -52,26 +68,15 @@
 (delete-region 0 (point-max))
 (insert "  pad")
 (goto-char 0)
-;; Direct buffer setup does not touch command history; reset it explicitly.
 (record-command! 'test-setup)
 (run-command 'kill-word)
 (check "kill-word takes whitespace" "  pad" (kill-ring-ref 0))
 (check-buffer "kill-word took whitespace" "")
 
-;; At the end of the buffer kill-word reports instead of killing.
+;; At the end of the buffer kill-word reports; empty text never enters the ring.
 (goto-char (point-max))
 (run-command 'kill-word)
 (check-echo "kill-word at end" "End of buffer")
-
-;; Different kill commands start a new entry (deliberate, see docs/kill-ring.md §7).
-(set-buffer (find-buffer "*scratch*"))
-(delete-region 0 (point-max))
-(insert "one\ntwo")
-(goto-char 0)
-(run-command 'kill-line)
-(run-command 'kill-word)
-(check "different kill commands do not merge" "\ntwo" (kill-ring-ref 0))
-(check "previous kill keeps its own entry" "one" (kill-ring-ref 1))
 
 ;; A backward kill-region prepends to the previous kill.
 (set-buffer (find-buffer "*scratch*"))
@@ -79,6 +84,7 @@
 (insert "abcdef")
 (goto-char 0)
 (%set-buffer-mark! (current-buffer) 3)
+(record-command! 'test-setup)
 (run-command 'kill-region)
 (goto-char 0)
 (%set-buffer-mark! (current-buffer) 2)
@@ -86,17 +92,38 @@
 (check "backward kill prepends" "deabc" (kill-ring-ref 0))
 (check-buffer "backward kill removed" "f")
 
-;; M-w starts a new entry instead of appending to the previous kill.
+;; M-w appends when the previous command was a kill, but does not extend the
+;; chain itself, so a second M-w starts a new entry (Emacs copy-region-as-kill).
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "hello")
 (goto-char 0)
 (%set-buffer-mark! (current-buffer) 5)
+(record-command! 'test-setup)
+(run-command 'kill-region)
+(insert "world")
+(goto-char 5)
+(%set-buffer-mark! (current-buffer) 0)
 (run-command 'copy-region)
-(check "copy starts new entry" "hello" (kill-ring-ref 0))
+(check "M-w appends after a kill" "helloworld" (kill-ring-ref 0))
+(check-buffer "M-w keeps text" "world")
+(goto-char 5)
+(%set-buffer-mark! (current-buffer) 0)
+(run-command 'copy-region)
+(check "second M-w starts a new entry" "world" (kill-ring-ref 0))
+(check "first M-w entry remains" "helloworld" (kill-ring-ref 1))
+
+;; Duplicates stay in the ring by default, like `kill-do-not-save-duplicates'
+;; being nil in Emacs.
+(kill-new "dup")
+(kill-new "dup")
+(check "duplicates kept" "dup" (kill-ring-ref 0))
+(check "duplicates kept twice" "dup" (kill-ring-ref 1))
+(set-kill-do-not-save-duplicates! #t)
 (let ((length-before (length (kill-ring))))
-  (run-command 'copy-region)
-  (check "copy dedupes the head" length-before (length (kill-ring))))
+  (kill-new "dup")
+  (check "duplicates option skips head" length-before (length (kill-ring))))
+(set-kill-do-not-save-duplicates! #f)
 
 ;; The ring is capped and drops the oldest entries.
 (set-kill-ring-max! 3)
@@ -105,7 +132,22 @@
 (kill-new "k3")
 (kill-new "k4")
 (check "ring cap" (list "k4" "k3" "k2") (kill-ring))
-(set-kill-ring-max! 60)
+(set-kill-ring-max! 120)
+
+;; C-k with only blanks after point kills through the newline.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "abc   \ndef")
+(goto-char 3)
+(record-command! 'test-setup)
+(run-command 'kill-line)
+(check "kill-line blanks take newline" "   \n" (kill-ring-ref 0))
+(check-buffer "kill-line blanks result" "abcdef")
+
+;; At the end of the buffer kill-line reports instead of killing.
+(goto-char (point-max))
+(run-command 'kill-line)
+(check-echo "kill-line at end" "End of buffer")
 
 ;; Editing after a yank invalidates yank-pop.
 (set-buffer (find-buffer "*scratch*"))
@@ -156,6 +198,7 @@
 (delete-region 0 (point-max))
 (insert "one two")
 (goto-char 0)
+(record-command! 'test-setup)
 (handle-key "M-d")
 (check-buffer "M-d key binding" " two")
 (check "M-d ring entry" "one" (kill-ring-ref 0))
