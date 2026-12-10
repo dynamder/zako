@@ -83,7 +83,16 @@ def main():
                 {
                     "jsonrpc": "2.0",
                     "id": message["id"],
-                    "result": {"capabilities": {"positionEncoding": "utf-16", "textDocumentSync": {"change": 2, "save": {"includeText": True}}, "hoverProvider": True, "definitionProvider": True}},
+                    "result": {
+                        "capabilities": {
+                            "positionEncoding": "utf-16",
+                            "textDocumentSync": {"change": 2, "save": {"includeText": True}},
+                            "hoverProvider": True,
+                            "definitionProvider": True,
+                            "documentSymbolProvider": True,
+                            "foldingRangeProvider": True,
+                        }
+                    },
                 }
             )
         elif method == "initialized":
@@ -94,6 +103,49 @@ def main():
         elif method == "textDocument/didChange":
             URI = message["params"]["textDocument"]["uri"]
             publish(URI)
+        elif method == "textDocument/foldingRange":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": [{"startLine": 0, "endLine": 1, "kind": "region"}],
+                }
+            )
+        elif method == "textDocument/documentSymbol":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": [
+                        {
+                            "name": "fake",
+                            "kind": 12,
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 1, "character": 11},
+                            },
+                            "selectionRange": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 7},
+                            },
+                            "children": [
+                                {
+                                    "name": "inner",
+                                    "kind": 12,
+                                    "range": {
+                                        "start": {"line": 0, "character": 1},
+                                        "end": {"line": 0, "character": 7},
+                                    },
+                                    "selectionRange": {
+                                        "start": {"line": 0, "character": 1},
+                                        "end": {"line": 0, "character": 6},
+                                    },
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
         elif method == "textDocument/definition":
             write_message(
                 {

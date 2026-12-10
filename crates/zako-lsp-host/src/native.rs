@@ -10,10 +10,12 @@ use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::BufferId;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
-use zako_core::pos::CharPos;
+use zako_core::pos::{CharPos, CharRange};
+use zako_lang::fold::FoldRange;
 use zako_lang::profile::ServerSpec;
+use zako_lang::symbol::Symbol;
 use zako_lisp::Runtime;
-use zako_lisp::native::{core_err, err, n, prim, s, vector};
+use zako_lisp::native::{core_err, err, i, n, prim, s, vector};
 use zako_lisp::task::{DefinitionTarget, TaskResult};
 
 use crate::extension::{LspState, SessionKey};
@@ -40,6 +42,154 @@ fn document_params(
         "textDocument": { "uri": path_to_uri(path) },
         "position": session.position_of(buffer, position),
     }))
+}
+
+/// Params for requests that only need the document URI.
+fn document_uri_params(rt: &Runtime, buffer: usize) -> Result<Value, SteelErr> {
+    let editor = rt.editor.lock();
+    let buffer = editor.buffer(id_of(buffer)).map_err(core_err)?;
+    let path = buffer
+        .file
+        .as_deref()
+        .ok_or_else(|| err("buffer has no file"))?;
+    Ok(json!({ "textDocument": { "uri": path_to_uri(path) } }))
+}
+
+fn folding_ranges(result: &Value) -> Result<Vec<FoldRange>, SteelErr> {
+    let items = match result {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        _ => return Err(err("textDocument/foldingRange result is not an array")),
+    };
+    Ok(items
+        .iter()
+        .filter_map(|item| {
+            let start_line = item.get("startLine")?.as_u64()? as usize;
+            let end_line = item.get("endLine")?.as_u64()? as usize;
+            (end_line > start_line).then(|| FoldRange {
+                start_line,
+                end_line,
+                kind: item
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("region")
+                    .to_string(),
+            })
+        })
+        .collect())
+}
+
+fn lsp_range(value: &Value, session: &Session, buffer: &zako_core::Buffer) -> Option<CharRange> {
+    let start = value.get("start")?;
+    let end = value.get("end")?;
+    let start = session.char_at(
+        buffer,
+        start.get("line")?.as_u64()?,
+        start.get("character")?.as_u64()?,
+    );
+    let end = session.char_at(
+        buffer,
+        end.get("line")?.as_u64()?,
+        end.get("character")?.as_u64()?,
+    );
+    (start <= end).then_some(CharRange::new(start, end))
+}
+
+fn symbol_kind(kind: Option<u64>) -> String {
+    let name = match kind {
+        Some(1) => "file",
+        Some(2) => "module",
+        Some(3) => "namespace",
+        Some(4) => "package",
+        Some(5) => "class",
+        Some(6) => "method",
+        Some(7) => "property",
+        Some(8) => "field",
+        Some(9) => "constructor",
+        Some(10) => "enum",
+        Some(11) => "interface",
+        Some(12) => "function",
+        Some(13) => "variable",
+        Some(14) => "constant",
+        Some(15) => "string",
+        Some(16) => "number",
+        Some(17) => "boolean",
+        Some(18) => "array",
+        Some(19) => "object",
+        Some(20) => "key",
+        Some(21) => "null",
+        Some(22) => "enumMember",
+        Some(23) => "struct",
+        Some(24) => "event",
+        Some(25) => "operator",
+        Some(26) => "typeParameter",
+        _ => "symbol",
+    };
+    name.to_string()
+}
+
+fn collect_symbol(
+    item: &Value,
+    session: &Session,
+    buffer: &zako_core::Buffer,
+    symbols: &mut Vec<Symbol>,
+) {
+    let Some(name) = item.get("name").and_then(Value::as_str) else {
+        return;
+    };
+    let range_value = item.get("range").or_else(|| {
+        item.get("location")
+            .and_then(|location| location.get("range"))
+    });
+    let Some(range) = range_value.and_then(|value| lsp_range(value, session, buffer)) else {
+        return;
+    };
+    let selection = item
+        .get("selectionRange")
+        .and_then(|value| lsp_range(value, session, buffer));
+    symbols.push(Symbol {
+        name: name.to_string(),
+        kind: symbol_kind(item.get("kind").and_then(Value::as_u64)),
+        range,
+        selection,
+    });
+    if let Some(children) = item.get("children").and_then(Value::as_array) {
+        for child in children {
+            collect_symbol(child, session, buffer, symbols);
+        }
+    }
+}
+
+fn lsp_symbols(
+    result: &Value,
+    session: &Session,
+    buffer: &zako_core::Buffer,
+) -> Result<Vec<Symbol>, SteelErr> {
+    let items = match result {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        _ => return Err(err("textDocument/documentSymbol result is not an array")),
+    };
+    let mut symbols = Vec::new();
+    for item in items {
+        collect_symbol(item, session, buffer, &mut symbols);
+    }
+    Ok(symbols)
+}
+
+fn symbol_row(symbol: &Symbol) -> SteelVal {
+    let (selection_start, selection_end) = match symbol.selection {
+        Some(range) => (n(range.start.get()), n(range.end.get())),
+        None => (i(-1), i(-1)),
+    };
+    vector(vec![
+        s(symbol.name.clone()),
+        s(symbol.kind.clone()),
+        n(symbol.range.start.get()),
+        n(symbol.range.end.get()),
+        selection_start,
+        selection_end,
+    ])
 }
 
 /// Nearest ancestor carrying one of the spec's root markers, with all required
@@ -239,7 +389,98 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 zako_lisp::native::b(capabilities.definition),
                 zako_lisp::native::b(capabilities.document_symbols),
                 zako_lisp::native::b(capabilities.references),
+                zako_lisp::native::b(capabilities.folding_ranges),
             ]))
+        }
+    });
+
+    let supports_state = state.clone();
+    prim(engine, &rt, "%lsp-supports?", move |_rt| {
+        let state = supports_state.clone();
+        move |buffer: usize, method: String| -> Result<bool, SteelErr> {
+            let session = state
+                .session_for_buffer(id_of(buffer))
+                .ok_or_else(|| err("no language server"))?;
+            Ok(session.capabilities.supports(&method))
+        }
+    });
+
+    let folds_state = state.clone();
+    prim(engine, &rt, "%lsp-folds", move |rt| {
+        let state = folds_state.clone();
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let session = state
+                .session_for_buffer(id_of(buffer))
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.folding_ranges {
+                return Err(err("server does not support textDocument/foldingRange"));
+            }
+            let params = document_uri_params(&rt, buffer)?;
+            let result = session
+                .request("textDocument/foldingRange", params)
+                .map_err(err)?;
+            let folds = folding_ranges(&result)?;
+            Ok(vector(
+                folds
+                    .into_iter()
+                    .map(|fold| vector(vec![n(fold.start_line), n(fold.end_line), s(fold.kind)]))
+                    .collect(),
+            ))
+        }
+    });
+
+    let symbols_state = state.clone();
+    prim(engine, &rt, "%lsp-symbols", move |rt| {
+        let state = symbols_state.clone();
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let session = state
+                .session_for_buffer(id_of(buffer))
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.document_symbols {
+                return Err(err("server does not support textDocument/documentSymbol"));
+            }
+            let params = document_uri_params(&rt, buffer)?;
+            let result = session
+                .request("textDocument/documentSymbol", params)
+                .map_err(err)?;
+            let editor = rt.editor.lock();
+            let handle = editor.buffer(id_of(buffer)).map_err(core_err)?;
+            let symbols = lsp_symbols(&result, &session, handle)?;
+            Ok(vector(symbols.iter().map(symbol_row).collect()))
+        }
+    });
+
+    let symbol_at_state = state.clone();
+    prim(engine, &rt, "%lsp-symbol-at", move |rt| {
+        let state = symbol_at_state.clone();
+        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+            let session = state
+                .session_for_buffer(id_of(buffer))
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.document_symbols {
+                return Err(err("server does not support textDocument/documentSymbol"));
+            }
+            let params = document_uri_params(&rt, buffer)?;
+            let result = session
+                .request("textDocument/documentSymbol", params)
+                .map_err(err)?;
+            let editor = rt.editor.lock();
+            let handle = editor.buffer(id_of(buffer)).map_err(core_err)?;
+            let symbols = lsp_symbols(&result, &session, handle)?;
+            let position = CharPos::new(position);
+            let found = symbols
+                .iter()
+                .filter(|symbol| symbol.range.start <= position && position <= symbol.range.end)
+                .min_by_key(|symbol| symbol.range.end.get() - symbol.range.start.get());
+            Ok(match found {
+                Some(symbol) => vector(vec![
+                    s(symbol.name.clone()),
+                    s(symbol.kind.clone()),
+                    n(symbol.range.start.get()),
+                    n(symbol.range.end.get()),
+                ]),
+                None => vector(vec![]),
+            })
         }
     });
 

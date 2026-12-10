@@ -9,7 +9,13 @@
       (check-echo "running" "LSP: running")
       (lsp-capabilities)
       (check-echo "capabilities"
-                  "LSP: encoding=utf-16 save=yes hover=yes definition=yes")
+                  "LSP: encoding=utf-16 save=yes hover=yes definition=yes symbols=yes folding=yes")
+      (check "lsp folding ranges" 1 (length (folds)))
+      (check "lsp document symbols" 2 (length (symbols)))
+      (goto-char 2)
+      (mark-symbol)
+      (check-point "lsp symbol point" 1 8)
+      (check "lsp symbol mark" 1 (mark))
 
       (let loop ((n 0))
         (if (and (< n 40) (= (%buffer-diagnostics-count (current-buffer)) 0))

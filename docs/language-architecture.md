@@ -352,7 +352,8 @@ pub struct Capture {
 
 约束：
 
-- 只有 `%query-run` 是通用 query 入口；`%highlight`/`%injections`/`%folds`/`%textobjects`/`%symbols` 是 consumer 专用原语，内部复用 query 引擎。
+- **只有** `%query-run` 是通用 query 入口；`%highlight`/`%injections`/`%folds`/`%textobjects`/`%symbols` 是 consumer 专用原语，内部复用 query 引擎。
+- `%folds`/`%symbols` 只描述 tree-sitter 来源；`languages.scm` 的 `folds`/`symbols`/`symbol-at` 先尝试 LSP source hook，hook 未安装、能力不支持或请求失败时回退 tree-sitter，失败信息可见。
 - 不提供“按节点名分支”的原语（如 `%is-list`、`%is-string`）。
 - query 编译失败返回错误；同一个 query 失败只提示一次，并禁用对应 consumer。
 
@@ -366,6 +367,9 @@ pub struct Capture {
 | `%lsp-request` | ServerId, method, params | `Result<TaskId>` | 异步；完成投递事件 |
 | `%lsp-notify` | ServerId, method, params | `Result<()>` | |
 | `%lsp-capabilities` | ServerId | `CapabilitiesFact` | 暴露 `supports?` 查询 |
+| `%lsp-supports?` | buffer id, method | `Result<bool>` | 无会话时报错；Scheme 包装成失败即 `#f` |
+| `%lsp-folds` | buffer id | `Result<Vec<FoldRange>>` | `textDocument/foldingRange`；行号直接是 LSP 行号 |
+| `%lsp-symbols` / `%lsp-symbol-at` | buffer id, position? | `Result<Vec<Symbol>>` / `Result<Option<Symbol>>` | `textDocument/documentSymbol`；兼容 hierarchical 与 flat 结果 |
 | `%lsp-diagnostics` | buffer id / path | `Vec<Diagnostic>` | 最近一次发布的诊断 |
 | `%lsp-configuration` | ServerId, section | `Value` | 从缓存的 settings 读取；不回调 Scheme |
 
@@ -443,6 +447,8 @@ pub struct Capture {
 - **textobject**：capture 名 → 选择语义。
 - **fold**：优先 LSP 还是 TS；折叠范围合并规则。
 - **symbol**：LSP documentSymbol 优先还是 tags query；如何映射 kind。
+
+当前 fold/symbol 的仲裁：`languages.scm` 默认用 tree-sitter，`lsp.scm` 在扩展加载时安装 LSP source hook；server 支持对应能力时先取 LSP，缺少会话/能力或请求失败则回退。
 - **diagnostic**：LSP 诊断与 TS 语法错误的合并、severity 映射。
 
 当前 typed consumer 的 query 协议（不是固定枚举，query 作者可扩展对象/kind）：
@@ -732,13 +738,13 @@ pub struct Capture {
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close |
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 回复未应用并上报事件；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存 |
+| LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
 | 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、didSave/didClose、多来源诊断 |
 
 尚未完成：
 
 - 嵌套注入（子语言自己的 injections）与注入语言别名；当前只做单层，且 language 必须是已注册 profile id。
-- LSP 的 foldingRange/documentSymbol 尚未接入 typed consumer；当前只消费 tree-sitter query。
 - `%lsp-configuration`、workspace edit 应用、多 root 路由、LSP 功能范围策略。
 - 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
 

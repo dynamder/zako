@@ -61,14 +61,35 @@
 
 ;; --- typed consumers ------------------------------------------------------
 
+;; The LSP extension installs these hooks after core load. With no extension,
+;; or with no server for the buffer, the tree-sitter source below is used.
+(define *lsp-folds-source* #f)
+(define *lsp-symbols-source* #f)
+(define *lsp-symbol-at-source* #f)
+
+(define (set-lsp-folds-source! source)
+  (set! *lsp-folds-source* source))
+
+(define (set-lsp-symbols-source! source)
+  (set! *lsp-symbols-source* source))
+
+(define (set-lsp-symbol-at-source! source)
+  (set! *lsp-symbol-at-source* source))
+
 (define (folds)
-  (vector->list (%folds (current-buffer))))
+  (or (and *lsp-folds-source* (*lsp-folds-source*))
+      (vector->list (%folds (current-buffer)))))
 
 (define (textobjects)
   (vector->list (%textobjects (current-buffer) -1)))
 
 (define (symbols)
-  (vector->list (%symbols (current-buffer))))
+  (or (and *lsp-symbols-source* (*lsp-symbols-source*))
+      (vector->list (%symbols (current-buffer)))))
+
+(define (symbol-at position)
+  (or (and *lsp-symbol-at-source* (*lsp-symbol-at-source* position))
+      (%symbol-at (current-buffer) position)))
 
 (define (string-member? text items)
   (cond ((null? items) #f)
@@ -108,7 +129,7 @@
   (mark-textobject-command #t))
 
 (define (mark-symbol)
-  (let ((symbol (%symbol-at (current-buffer) (point))))
+  (let ((symbol (symbol-at (point))))
     (if (= (vector-length symbol) 0)
         (message "No symbol at point")
         (begin
@@ -133,4 +154,5 @@
 
 (provide check-syntax define-language folds language-health language-id
          language-profiles mark-symbol mark-textobject mark-textobject-inner
-         show-folds show-symbols symbols textobject-names textobjects)
+         set-lsp-folds-source! set-lsp-symbol-at-source! set-lsp-symbols-source!
+         show-folds show-symbols symbol-at symbols textobject-names textobjects)

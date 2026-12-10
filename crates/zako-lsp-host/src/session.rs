@@ -61,6 +61,7 @@ pub struct Capabilities {
     pub definition: bool,
     pub document_symbols: bool,
     pub references: bool,
+    pub folding_ranges: bool,
 }
 
 impl Capabilities {
@@ -73,6 +74,7 @@ impl Capabilities {
             | "textDocument/implementation" => self.definition,
             "textDocument/documentSymbol" => self.document_symbols,
             "textDocument/references" => self.references,
+            "textDocument/foldingRange" => self.folding_ranges,
             _ => true,
         }
     }
@@ -324,7 +326,8 @@ fn initialize_params(spec: &ServerSpec, root: &Path) -> Value {
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
                 "definition": { "linkSupport": true },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
-                "references": {}
+                "references": {},
+                "foldingRange": { "lineFoldingOnly": false }
             },
             "workspace": { "workspaceFolders": true, "configuration": true }
         },
@@ -357,6 +360,7 @@ fn capabilities_from(response: &Value) -> Capabilities {
         definition: provider("definitionProvider"),
         document_symbols: provider("documentSymbolProvider"),
         references: provider("referencesProvider"),
+        folding_ranges: provider("foldingRangeProvider"),
     }
 }
 
@@ -829,7 +833,9 @@ mod tests {
                 "positionEncoding": "utf-8",
                 "textDocumentSync": { "change": 2, "save": { "includeText": true } },
                 "hoverProvider": true,
-                "definitionProvider": { "workDoneProgress": true }
+                "definitionProvider": { "workDoneProgress": true },
+                "documentSymbolProvider": true,
+                "foldingRangeProvider": { "workDoneProgress": true }
             }
         });
         let capabilities = capabilities_from(&response);
@@ -838,6 +844,8 @@ mod tests {
         assert!(capabilities.hover);
         assert!(capabilities.definition);
         assert!(!capabilities.references);
+        assert!(capabilities.document_symbols);
+        assert!(capabilities.folding_ranges);
         assert_eq!(sync_kind_from(&response), SyncKind::Incremental);
     }
 

@@ -6,6 +6,7 @@
 (require "vars.scm")
 (require "messages.scm")
 (require "buffer.scm")
+(require "languages.scm")
 
 (define (lsp-start)
   (let ((status (with-handler
@@ -28,7 +29,9 @@
         (message (string-append "LSP: encoding=" (vector-ref value 0)
                                 " save=" (if (vector-ref value 1) "yes" "no")
                                 " hover=" (if (vector-ref value 2) "yes" "no")
-                                " definition=" (if (vector-ref value 3) "yes" "no"))))))
+                                " definition=" (if (vector-ref value 3) "yes" "no")
+                                " symbols=" (if (vector-ref value 4) "yes" "no")
+                                " folding=" (if (vector-ref value 6) "yes" "no"))))))
 
 ;; Generic request: METHOD plus a JSON params string. This is the extension
 ;; point that keeps Rust from growing one native per LSP method.
@@ -81,6 +84,43 @@
 (define (lsp-show-diagnostics)
   (message (string-append "Diagnostics: "
                           (number->string (%buffer-diagnostics-count (current-buffer))))))
+
+;; LSP-first sources for the generic fold/symbol consumers. Returning #f lets
+;; languages.scm fall back to its tree-sitter source.
+(define (lsp-supports? method)
+  (with-handler (lambda (error) #f)
+                (%lsp-supports? (current-buffer) method)))
+
+(define (lsp-folds-source)
+  (if (lsp-supports? "textDocument/foldingRange")
+      (with-handler
+        (lambda (error)
+          (message (string-append "LSP: " (value->string error)))
+          #f)
+        (vector->list (%lsp-folds (current-buffer))))
+      #f))
+
+(define (lsp-symbols-source)
+  (if (lsp-supports? "textDocument/documentSymbol")
+      (with-handler
+        (lambda (error)
+          (message (string-append "LSP: " (value->string error)))
+          #f)
+        (vector->list (%lsp-symbols (current-buffer))))
+      #f))
+
+(define (lsp-symbol-at-source position)
+  (if (lsp-supports? "textDocument/documentSymbol")
+      (with-handler
+        (lambda (error)
+          (message (string-append "LSP: " (value->string error)))
+          #f)
+        (%lsp-symbol-at (current-buffer) position))
+      #f))
+
+(set-lsp-folds-source! lsp-folds-source)
+(set-lsp-symbols-source! lsp-symbols-source)
+(set-lsp-symbol-at-source! lsp-symbol-at-source)
 
 (register-command! 'lsp-start "Start the language server for this project." lsp-start)
 (register-command! 'lsp-stop "Stop the language server." lsp-stop)
