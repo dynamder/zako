@@ -12,6 +12,10 @@ Remember to update the doc to reflect the current codebase if you make some chan
 
 When error-handling, every error should be exposed properly to the user.
 
+## Python heredoc
+
+Python heredoc hang unexpectedly often, use node instead.
+
 ## Design Clarification
 
 The zako editor logically should act as an scheme interpreter with edit specific extension. Therefore, Rust part should only provide the primitives and most upper level editor feature should use steel scheme with those rust zako primitives.
