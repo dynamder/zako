@@ -51,4 +51,39 @@
     (check "remove restores display" "abcd" (%buffer-text buffer))
     (check "remove keeps source" "abcd" (%source-text buffer))))
 
+;; Range commands are region-local: killing real text leaves a hint intact.
+(let ((buffer (%buffer-create "vk")))
+  (%buffer-insert! buffer 0 "abcd")
+  (%session-focus-buffer! buffer)
+  (set-buffer buffer)
+  (%virtual-insert buffer 2 "XY" "" #f #f)
+  (%set-buffer-point! buffer 1)
+  (kill-line)
+  (check "kill-line display skips hint" "aXY" (%buffer-text buffer))
+  (check "kill-line source" "a" (%source-text buffer)))
+
+(let ((buffer (%buffer-create "vw")))
+  (%buffer-insert! buffer 0 "ab cd")
+  (%session-focus-buffer! buffer)
+  (set-buffer buffer)
+  (%virtual-insert buffer 2 "XY" "" #f #f)
+  (%set-buffer-point! buffer 0)
+  (kill-word)
+  (check "kill-word display skips hint" "XY cd" (%buffer-text buffer))
+  (check "kill-word source" " cd" (%source-text buffer)))
+
+;; A selection whose endpoints are in different regions is rejected.
+(let ((buffer (%buffer-create "vc")))
+  (%buffer-insert! buffer 0 "abcd")
+  (%session-focus-buffer! buffer)
+  (set-buffer buffer)
+  (let ((span (%virtual-insert buffer 2 "XY" "" #t #t)))
+    (%set-buffer-point! buffer 1)
+    (%set-buffer-mark! buffer 1)
+    (%set-point-region! buffer 3 span)
+    (check "cross-region kill errors" #t
+           (with-handler (lambda (error) #t)
+             (kill-region)
+             #f))))
+
 (check "done" #t #t)

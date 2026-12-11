@@ -59,6 +59,8 @@ pub struct Buffer {
     point_region: Region,
     /// Marker id of the mark; resolves through `markers` so edits move it.
     mark_id: Option<u32>,
+    /// Region the mark belongs to; range commands require it to match point.
+    mark_region: Region,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
     /// Display-only/replacement ranges over `rope`; see `virtuals`.
@@ -107,6 +109,7 @@ impl Buffer {
             point: CharPos::ZERO,
             point_region: Region::Real,
             mark_id: None,
+            mark_region: Region::Real,
             markers: MarkerSet::default(),
             overlays: OverlaySet::default(),
             spans: VirtualSet::default(),
@@ -221,6 +224,7 @@ impl Buffer {
         self.point = CharPos::ZERO;
         self.point_region = Region::Real;
         self.mark_id = None;
+        self.mark_region = Region::Real;
         self.markers.clear();
         self.overlays.clear();
         self.spans.clear();
@@ -344,10 +348,12 @@ impl Buffer {
             if self.markers.get(id).is_some() {
                 let end = self.end();
                 self.markers.set(id, pos, end);
+                self.mark_region = self.point_region;
                 return pos;
             }
         }
         self.mark_id = Some(self.markers.add(pos, InsertionType::Before));
+        self.mark_region = self.point_region;
         pos
     }
 
@@ -355,6 +361,7 @@ impl Buffer {
         if let Some(id) = self.mark_id.take() {
             self.markers.remove(id);
         }
+        self.mark_region = Region::Real;
     }
 
     pub fn region(&self) -> Option<(CharPos, CharPos)> {
@@ -365,6 +372,119 @@ impl Buffer {
                 (self.point, mark)
             }
         })
+    }
+
+    /// Region recorded with the mark, normalized to an existing enterable span.
+    pub fn mark_region(&self) -> Region {
+        match self.mark_region {
+            Region::Virtual(id) => match self.spans.get(id) {
+                Some(span) if span.access.enterable() => Region::Virtual(id),
+                _ => Region::Real,
+            },
+            Region::Real => Region::Real,
+        }
+    }
+
+    /// The shared region of mark and point, or an error when they differ.
+    pub fn selection_region(&self) -> Result<Option<Region>> {
+        if self.mark().is_none() {
+            return Ok(None);
+        }
+        let mark = self.mark_region();
+        if mark != self.point_region {
+            return Err(CoreError::RegionMismatch);
+        }
+        Ok(Some(mark))
+    }
+
+    pub fn region_substring(&self, start: CharPos, end: CharPos, region: Region) -> Result<String> {
+        if start > end || end > self.end() {
+            return Err(CoreError::BadRange {
+                start: start.get(),
+                end: end.get(),
+                len: self.len(),
+            });
+        }
+        match region {
+            Region::Real => {
+                if self.spans.strictly_containing(start).is_some()
+                    || self.spans.strictly_containing(end).is_some()
+                {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let Some(start) = self.real_of_display(start) else {
+                    return Err(CoreError::RegionMismatch);
+                };
+                let Some(end) = self.real_of_display(end) else {
+                    return Err(CoreError::RegionMismatch);
+                };
+                let text = self.real_text();
+                Ok(text
+                    .chars()
+                    .skip(start.get())
+                    .take(end.get().saturating_sub(start.get()))
+                    .collect())
+            }
+            Region::Virtual(id) => {
+                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                if !span.access.enterable() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                if start < span.range.start || end > span.range.end {
+                    return Err(CoreError::RegionMismatch);
+                }
+                Ok(self.rope.slice(start.get()..end.get()).to_string())
+            }
+        }
+    }
+
+    pub fn region_line_bounds(&self, pos: CharPos, region: Region) -> Result<(CharPos, CharPos)> {
+        match region {
+            Region::Virtual(id) => {
+                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                if !span.access.enterable() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                if pos < span.range.start || pos > span.range.end {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let text: String = self
+                    .rope
+                    .slice(span.range.start.get()..span.range.end.get())
+                    .to_string();
+                let offset = pos - span.range.start;
+                let (start, end) = line_bounds_text(&text, offset);
+                Ok((span.range.start + start, span.range.start + end))
+            }
+            Region::Real => {
+                if self.spans.strictly_containing(pos).is_some() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let offset = self.real_of_display(pos).ok_or(CoreError::RegionMismatch)?;
+                let text = self.real_text();
+                let (start, end) = line_bounds_text(&text, offset.get());
+                let projection = self.projection();
+                let start = projection
+                    .display_of_real(RealPos::new(start), Bias::After)
+                    .ok_or(CoreError::RegionMismatch)?;
+                let end = projection
+                    .display_of_real(RealPos::new(end), Bias::Before)
+                    .ok_or(CoreError::RegionMismatch)?;
+                Ok((start, end))
+            }
+        }
+    }
+
+    pub fn region_end(&self, region: Region) -> Result<CharPos> {
+        match region {
+            Region::Real => Ok(self.end()),
+            Region::Virtual(id) => Ok(self
+                .spans
+                .get(id)
+                .ok_or(CoreError::StaleUndoTarget)?
+                .range
+                .end),
+        }
     }
 
     fn touch(&mut self) {
@@ -2224,6 +2344,42 @@ mod tests {
 
         assert_eq!(buffer.move_word(1), p(4));
         assert_eq!(buffer.point_region(), Region::Real);
+    }
+
+    #[test]
+    fn selection_region_requires_matching_mark_and_point_regions() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(1));
+        buffer.set_mark(p(1));
+        buffer.set_point_region(p(3), Region::Virtual(span));
+
+        assert!(matches!(
+            buffer.selection_region(),
+            Err(CoreError::RegionMismatch)
+        ));
+
+        buffer.set_mark(p(3));
+        assert_eq!(
+            buffer.selection_region().unwrap(),
+            Some(Region::Virtual(span))
+        );
+        assert_eq!(
+            buffer
+                .region_substring(p(2), p(4), Region::Virtual(span))
+                .unwrap(),
+            "XY"
+        );
     }
 
     #[test]

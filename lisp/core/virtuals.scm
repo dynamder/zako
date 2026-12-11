@@ -42,7 +42,31 @@
 (define (toggle-point-region! buffer)
   (%toggle-point-region! buffer))
 
+(define (buffer-mark-region buffer)
+  (%buffer-mark-region buffer))
+
+(define (selection-region buffer)
+  (%selection-region buffer))
+
+(define (region-substring buffer start end region)
+  (%region-substring buffer start end region))
+
+(define (region-line-bounds buffer pos region)
+  (let ((v (%region-line-bounds buffer pos region)))
+    (list (vector-ref v 0) (vector-ref v 1))))
+
+(define (region-end buffer region)
+  (%region-end buffer region))
+
+(define (delete-region-in buffer start end region)
+  (%delete-region! buffer start end region))
+
+(define (insert-region buffer pos text region)
+  (%insert-region! buffer pos text region))
+
 (provide
-  display-pos point-region set-point-region! source-pos source-text
-  toggle-point-region! virtual-insert virtual-policy! virtual-remove
-  virtual-span-at virtual-text virtual-replace)
+  buffer-mark-region delete-region-in display-pos insert-region point-region
+  region-end region-line-bounds region-substring selection-region
+  set-point-region! source-pos source-text toggle-point-region!
+  virtual-insert virtual-policy! virtual-remove virtual-span-at virtual-text
+  virtual-replace)

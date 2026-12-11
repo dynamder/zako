@@ -11,7 +11,7 @@ use zako_core::{CharPos, FaceId, SourcePos};
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
-use super::{core_err, err, n};
+use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
 fn span_id(value: usize) -> Result<SpanId, SteelErr> {
@@ -199,6 +199,112 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 Some(pos) => n(pos.get()),
                 None => SteelVal::BoolV(false),
             })
+        }
+    });
+    prim(engine, &rt, "%buffer-mark-region", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            Ok(region_value(
+                rt.editor
+                    .lock()
+                    .buffer(buffer)
+                    .map_err(core_err)?
+                    .mark_region(),
+            ))
+        }
+    });
+    prim(engine, &rt, "%selection-region", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .selection_region()
+                .map_err(core_err)?;
+            Ok(match region {
+                Some(region) => region_value(region),
+                None => SteelVal::BoolV(false),
+            })
+        }
+    });
+    prim(engine, &rt, "%region-substring", |rt| {
+        move |buffer: usize,
+              start: usize,
+              end: usize,
+              region: SteelVal|
+              -> Result<String, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            rt.editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .region_substring(CharPos::new(start), CharPos::new(end), region)
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%region-line-bounds", |rt| {
+        move |buffer: usize, pos: usize, region: SteelVal| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            let (start, end) = rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .region_line_bounds(CharPos::new(pos), region)
+                .map_err(core_err)?;
+            Ok(vector(vec![n(start.get()), n(end.get())]))
+        }
+    });
+    prim(engine, &rt, "%region-end", |rt| {
+        move |buffer: usize, region: SteelVal| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .region_end(region)
+                .map_err(core_err)?
+                .get())
+        }
+    });
+    prim(engine, &rt, "%delete-region!", |rt| {
+        move |buffer: usize,
+              start: usize,
+              end: usize,
+              region: SteelVal|
+              -> Result<String, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            rt.editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .delete_region(CharPos::new(start), CharPos::new(end), region)
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%insert-region!", |rt| {
+        move |buffer: usize,
+              pos: usize,
+              text: String,
+              region: SteelVal|
+              -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .insert_region(CharPos::new(pos), &text, region)
+                .map_err(core_err)?
+                .get())
         }
     });
     prim(engine, &rt, "%virtual-count", |rt| {

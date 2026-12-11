@@ -7,7 +7,9 @@
 > P2a/P2b 已落地：provider 增删/替换 span、`%virtual-*` / `%source-*` 原语、
 > `C-c v` 跨区域移动与边界切换、region 局部的 grapheme/word/line 移动和
 > Backspace/Delete、span face 渲染、mode-line region 标签、collab 脚本。
-> P2c（range 命令 region 局部）、P3、P4、P5 仍待做。
+> P2c 已落地：mark 的 region、`%region-substring` / `%region-line-bounds` /
+> `%delete-region!` / `%insert-region!`，以及 C-k/C-w/M-w/M-d/M-Backspace 的
+> region 局部实现。P3、P4、P5 仍待做。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -448,8 +450,10 @@ struct RoutedEdit {
 (%set-point-region!  buffer pos region) -> pos   ; region = #f 或 span-id
 (%toggle-point-region! buffer) -> bool
 (%buffer-mark-region buffer) -> #f | span-id
-(%region-text        buffer region) -> string
+(%selection-region   buffer) -> #f | span-id     ; mark/point 不同 region 时报错
 (%region-substring   buffer start end region) -> string
+(%region-line-bounds buffer pos region) -> (start end)
+(%region-end         buffer region) -> pos
 (%insert-region!     buffer pos text region) -> pos
 (%delete-region!     buffer start end region) -> string
 ```
@@ -459,8 +463,8 @@ struct RoutedEdit {
   两端必须同属该 region，否则报 `RegionMismatch`。
 - `%buffer-insert!` / `%buffer-delete!` 保留为 display 空间的 raw 操作，供 LSP、
   provider 和 undo 使用；交互命令（self-insert、Backspace、C-d、C-k、C-w、
-  delete-region）改用 `%insert-region!` / `%delete-region!`，从原语层面保证
-  “用户编辑不跨 region”。
+  delete-region、yank）改用 `%insert-region!` / `%delete-region!`，从原语层面
+  保证“用户编辑不跨 region”。
 - `%set-buffer-point!` 保持 display 语义，默认落到 `Real` 并 clamp；显式进入
   某个 span 用 `%set-point-region!`。
 - mark 记录 `(point, region)`：`%set-buffer-mark!` 记录当前 region，新增
@@ -610,7 +614,7 @@ undo 栈并报错，不做半执行。
 | 阶段 | 内容 | 退出条件 |
 |---|---|---|
 | P1 | `VirtualSet` + 区间调整 + display/source/real 投影 + region 状态与 normalize + 路由 undo + 版本拆分 | 已完成；无 span 时现有测试全绿，投影/映射属性测试通过 |
-| P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | 已完成移动/键位/face/mode-line/编辑；range 命令待做 |
+| P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | 已完成：移动/键位/face/mode-line/编辑/range 命令 |
 | P3 | `Replace` + hidden + 折叠/占位 + 恢复 | 保存写回 hidden；remove 恢复；region 状态正确 |
 | P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | fake server、高亮、搜索测试通过 |
 | P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 人工可跑；`design.md` / `language.md` / `impl.md` 更新 |
