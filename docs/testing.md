@@ -122,10 +122,12 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 `ZAKO_LSP_COMMAND`；Rust 测试设置 `ZAKO_LSP_*` 后调用它们，没有环境变量时脚本
 直接跳过。
 
-`lisp/tests/bugs/*.scm` 里的 LSP 用例不靠环境变量：脚本用 `bug-lsp-start` 定义语言
-profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的模式由脚本
-参数决定（`bomb`、`seq-inserts`、`exfil`、`wipe`、`silent`、`deep` 等），行为记录到
-脚本自己的 `target/bugs/<case>/lsp.log`，断言直接读这个日志。
+`lisp/tests/bugs/*.scm` 与迁入 `lisp/tests/collab/` 的审计用例不靠环境变量：脚本用
+`test-lsp-start`（bugs harness 里是 `bug-lsp-start`）定义语言 profile，并把
+`lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的模式由脚本参数决定
+（`bomb`、`seq-inserts`、`exfil`、`wipe`、`silent`、`deep` 等），行为记录到
+脚本自己的 `target/tests/<case>/lsp.log`（或 `target/bugs/<case>/`），断言直接读
+这个日志。Rust 测试负责设置 `BUG_PYTHON`/`BUG_SECRET_*`，没有 python 时跳过 LSP 用例。
 
 ### 2.6 已知故障用例（`lisp/tests/bugs/`）
 
@@ -142,9 +144,15 @@ profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的�
   要求每个脚本先打印 `BUG ... START`、然后失败，并打印失败签名。
 - **某个脚本开始通过 = 缺陷已修**：面板会红并点名它，把断言搬进
   `lisp/tests/collab/<name>.scm`（去掉 `bug-*` 依赖）后从 `lisp/tests/bugs/` 删除。
-- 无法用 Scheme 表达的缺陷（跨客户端隔离、TUI 下的并发编辑）写成
-  `#[ignore = "BUG(n): ..."]` 的 Rust 测试，放在 `headless.rs` / `tui/`，
-  用 `cargo test -p zako --test headless -- --ignored` 跑。默认 `cargo test` 保持绿色。
+  2026-12-11 审计的 25 条 Scheme 用例已迁入 collab；面板只剩
+  `06-define-with-handler.scm`（Steel 0.8.3 上游 env 越界，见审计报告 §8）。
+  该脚本头部带 `;;; IGNORED:`，默认跳过。升级 Steel 后用
+  `ZAKO_BUGS_INCLUDE_IGNORED=1 cargo test -p zako --test bugs -- --nocapture` 复核。
+- 无法用 Scheme 表达的缺陷（跨客户端隔离、TUI 下的并发编辑）先写成
+  `#[ignore = "BUG(n): ..."]` 的 Rust 测试，放在 `headless.rs` / `tui/`；修好后去掉
+  `#[ignore]` 进默认回归。BUG 3 对应
+  `private_buffers_are_not_reachable_from_other_clients`，BUG 22 对应
+  `tui_isearch_survives_a_concurrent_edit`。
 - 每个脚本对应 `docs/audit-2026-12-11.md` 里的一个编号；新增用例时同步该文档。
 
 ## 3. 异步
@@ -168,6 +176,7 @@ profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的�
 | `cli_queries_and_evals_the_local_session` | REPL、`:version`、裸行 eval |
 | `cli_eval_uses_a_private_context_buffer` | 多 client 私有 context |
 | `daemon_serves_private_context_to_remote_clients` | daemon、`tcp://`、私有 buffer、Detach |
+| `private_buffers_are_not_reachable_from_other_clients` | 按 id 猜私有 buffer 不可读/改/杀，kill 回退不泄露内容 |
 | `one_shot_eval_*` / `one_shot_query_*` | `--eval`、`--load`、`--query` |
 | `encoding_roundtrips_keep_bytes` | CRLF / GBK / UTF-16LE 字节级往返 |
 | `large_files_disable_highlighting` | 大文件阈值 |
@@ -207,6 +216,7 @@ profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server 拉起；server 的�
 | `tui_isearch_highlights_visible_matches` | 可见匹配 active/lazy 两种底色、Enter 清除、失败只留 fail |
 | `tui_isearch_lazy_highlights_follow_scrolling` | 重复 `C-s` 滚动后新视口的 active/lazy 底色正确 |
 | `tui_isearch_cancels_with_c_g` | 搜索中 point 跟随匹配，`C-g` 回到起点 |
+| `tui_isearch_survives_a_concurrent_edit` | 搜索期间 buffer 被 CLI 截短：过期 match/overlay 被丢弃，`C-g` 正常退出，重新搜索仍可用 |
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
 | `tui_isearch_regexp_binding_starts_regexp_mode` | `C-M-s` 的终端解码与 keymap |

@@ -187,7 +187,8 @@ pub struct Buffer {
     pub file: Option<PathBuf>,
     pub rope: Rope,
     pub point: usize,
-    pub mark: Option<usize>,
+    /// Marker id in `markers`; the mark moves with edits like Emacs.
+    pub mark_id: Option<u32>,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
     pub undo: UndoLog,
@@ -199,7 +200,8 @@ pub struct Buffer {
 ```
 
 - ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
-- 内部统一 `\n`；保存按 `Eol` 转回 CRLF。混合 EOL 取主导 EOL，v1 不逐行保留。
+- 内部统一 `\n`，CRLF 读入时归一；裸 CR（classic Mac）保留在文本里并用
+  `Eol::Cr` 原样写回。保存按 `Eol` 转回 CRLF。混合 EOL 取主导 EOL，v1 不逐行保留。
 - 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK；
   保存按原编码；BOM 保留。
 - 位置统一 char index（Unicode scalar），不用 byte。`ropey` 的 char/byte 转换 O(log n)。
