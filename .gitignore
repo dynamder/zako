@@ -1,5 +1,6 @@
 target/
 docs/assets/
+docs/tmp/
 /big.scm
 dist/
 *.snap.new

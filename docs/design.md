@@ -1,12 +1,9 @@
-# zako v0.1 设计（2026-12-08 修订版）
+# zako v0.1 设计
 
-本文是 Steel spike 和 TUI spike 之后的收敛版。两份实测记录见
-[`steel-spike.md`](steel-spike.md) 和 [`tui-spike.md`](tui-spike.md)。
-scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
+本文是行为规范。scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
 Rust/Scheme 的职责边界、Model/View 形状与客户端消息模型见
 [`architecture.md`](architecture.md)；TUI/CLI 的协作模型、私有 context buffer 与
-daemon 传输见 [`collaboration.md`](collaboration.md)；本文描述行为与原型现状，架构
-文档描述目标。
+daemon 传输见 [`collaboration.md`](collaboration.md)。
 
 ## 0. 决策摘要
 
@@ -93,9 +90,8 @@ zako 使用 buffer / window / frame / mode / keymap 这些 Emacs 词汇，是为
 
 ## 2. 线程与事件
 
-目标形态是“会话 runtime + 客户端”：TUI 与 CLI 都通过消息访问同一个会话，进程内
-消息与 daemon 消息同构。本节描述的是原型现状，迁移阶段见
-[`architecture.md`](architecture.md) 第 7 节。
+TUI 与 CLI 都通过消息访问同一个会话，进程内消息与 daemon 消息同构。实现边界见
+[`architecture.md`](architecture.md)。
 
 ```
 UI thread (main)                       Owner thread
@@ -468,68 +464,9 @@ lisp/
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
 
-## 8. 里程碑
-
-### M0：双线程骨架（2–3 天）
-
-- UI 主线程 + owner 线程 + 通道 + `FrameDisplay` 空白帧。
-- `next-event` / `redisplay` / 正常退出 / `C-g` / panic cleanup。
-- `zako-tui` terminal guard 按 5.2 的契约实现。
-- 验收：任意终端 Ctrl-Q/F10/panic 后 shell 完整；`C-g` 能中断测试循环。
-
-### M1：Buffer / 编辑（约 1 周）
-
-- ropey buffer、插入/删除、point/mark、grapheme-aware cursor/delete。
-- 打开/保存、UTF-8/UTF-16/GBK、CRLF、BOM。
-- 基础 undo（逆操作 + boundary）。
-- 验收：CJK/emoji/组合字符移动和删除不拆 cluster；文件往返不坏。
-
-### M2：Scheme 核心（约 1 周）
-
-- command loop、keymap canonical alias、`*scratch*`、`eval-last-sexp`。
-- `init.scm` / `load-file` / `*messages*` / backtrace。
-- 验收：scratch 里定义命令后 M-x 立即调用；`load-file` 热更新键位。
-
-### M3：窗口与模式（1–2 周）
-
-- split window、minibuffer、mode-line、major/minor mode、buffer-local、hooks。
-- 基础 `scm-mode`：缩进/对齐、electric pair、注释、sexp/defun 导航、求值。
-- 验收：能编辑自己的 `init.scm` 并 dogfood；高亮不要求，M6 已补 tree-sitter。
-
-### M4：搜索与编辑体验（约 1 周）
-
-- isearch 已落地：字面量与 regexp 增量搜索、smart-case、回绕、失败/非法正则提示，
-  以及可见范围内的全匹配高亮（active / lazy / fail 三个 face），见
-  [`isearch.md`](isearch.md)。
-- query-replace 已落地：字面量/regexp 替换、大小写保持、逐匹配键位与 undo 分组，
-  见 [`query-replace.md`](query-replace.md)。
-- 完整 kill ring 已落地：多条目、连续 kill 合并与 `M-y` 循环，见
-  [`kill-ring.md`](kill-ring.md)；register 仍未做。
-- 验收：日常文本编辑不依赖 GUI。
-
-### M5：TUI polish
-
-- mouse/paste/focus/resize、CJK 宽度、颜色覆盖、终端兼容回归。
-- 之后再做 GUI（winit + wgpu + cosmic-text）。
-
-## 9. 风险
-
-1. **Steel API/GC/启动**：pin `=0.8.3`；启动先按 <250ms；必要时精简 prelude 或缓存
-   bytecode。不要在 Rust 里存 `SteelVal`。
-2. **C-g**：必须用 `ThreadStateController`；`with_interrupted` 是死代码。长原生操作
-   自己检查 `AtomicBool`。
-3. **终端清理**：leave 优先、best-effort 分开、raw fallback、SGR reset、WT-only cursor
-   恢复；不要重蹈 batch 顺序 bug。
-4. **IME**：TUI 只收 commit；preedit 终端所有。WT 参考；WezTerm 可用但 preedit 不内联。
-5. **宽度**：ZWJ/ambiguous 终端差异；v1 接受，后续加配置。
-6. **按键**：Windows 无 kitty；canonical alias 是 TUI 的长期约束，不是临时 workaround。
-7. **eval 错误无 source**：文件/包走 `load`；scratch 错误带 buffer/point 上下文。
-
-## 10. 非目标（v1）
+## 8. 非目标（v1）
 
 GUI、soft wrap、variable-pitch、包管理器、多 frame、indirect buffer、
 text properties、Elisp 兼容层、Windows 以外的深度终端矩阵。
 
-tree-sitter 与 LSP 原本列在这里；M6 之后已纳入 v0.1。目标架构见
-[`language-architecture.md`](language-architecture.md)，实现记录见
-[`language.md`](language.md)。
+tree-sitter 与 LSP 的目标架构见 [`language-architecture.md`](language-architecture.md)。

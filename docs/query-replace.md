@@ -1,7 +1,5 @@
 # query-replace 设计：字面量与 regexp 替换
 
-状态：已实现（2026-12-10）。
-
 本文覆盖从 point 到 buffer 末尾的 `query-replace` / `query-replace-regexp`。语义以
 Emacs 31 的行为为基准（用 batch 探针实测），不能复刻的项在 §7 显式记录。搜索本身
 仍由 [`isearch.md`](isearch.md) 的匹配原语提供。
@@ -138,7 +136,7 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 | `lisp/core/init.scm` | `M-%` / `C-M-%` 绑定、加载模块 |
 | `crates/zako-lisp/src/search.rs` | `groups_at` 与单测 |
 | `crates/zako-lisp/src/native/search.rs` | `%buffer-regexp-groups` |
-| `lisp/tests/collab/query-replace.scm` | 大小写/展开/全量替换断言 |
+| `lisp/tests/integration/search/query-replace.scm` | 大小写/展开/全量替换断言 |
 | `crates/zako/tests/tui/main.rs` | 真按键的 query-replace 用例 |
 
 ### 8.1 新增原语
@@ -157,55 +155,3 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 - 每个交互匹配提示前调用 `undo-boundary`；一次 `y`/`.` 的替换自成一个 undo 组。
 - `!` 的自动批量替换不再插 boundary，整批作为一组。
 - `q`/`RET` 之前已完成的替换保留；退出后 `C-x u` 逐组撤销。
-
-## 9. 测试计划
-
-### 9.1 Rust
-
-- `groups_at`：整段匹配、多个组、可选组未匹配、start/end 不匹配、非法 regexp。
-- 搜索模块目前 15 个 Rust 单测；现有匹配测试不变。
-
-### 9.2 collab
-
-- 大小写：`query-replace-case-action` 的 upcase/capitalize/#f。
-- `upcase-initials`：`bar`→`Bar`、`bar baz`→`Bar Baz`、`bAr`→`BAr`、`123`→`123`。
-- `query-replace-expand-regexp`：`\&`、`\1`、`\9` 缺失、`\\`、`\?`、非法 `\q`、
-  结尾 `\`。
-- `query-replace-all`：literal 大小写保持、FROM 含大写不调整、regexp 不调整、
-  regexp 分组、计数与 point。
-- 非法 regexp 的 `query-replace-all` 抛错。
-- `lookup-key-exact` 断言 `M-%` / `C-M-%` 绑定。
-
-### 9.3 TUI PTY
-
-- literal：`foo FOO Foo`，y/y/q；检查替换结果、point、消息；`C-x u` 检查 undo
-  只回退最后一个替换。
-- regexp：`a1 b2`，FROM `([a-z])([0-9])`，TO `\2\1`，`!`，检查 `1a 2b`。
-- skip + act-and-exit：`foo foo`，`n` 后 `.`，检查 `foo bar` 与计数。
-- `M-%` 的终端解码已由 literal 用例覆盖；`C-M-%` 未单独做 PTY（用 `M-x` 兜底）。
-
-### 9.4 人工
-
-```powershell
-target\debug\zako.exe lisp\tests\fixtures\cjk.txt
-# M-% foo -> bar，输入 y/n/!/./q/?，观察 echo、point、undo
-# M-x query-replace-regexp，([a-z])([0-9]) -> \2\1
-```
-
-## 10. 实施顺序（已完成）
-
-1. `search::groups_at` + `%buffer-regexp-groups` + Rust 单测。
-2. `query-replace.scm` 的大小写/展开/替换辅助函数 + collab 测试。
-3. 交互循环、命令注册、`M-%`/`C-M-%` 绑定；TUI 用例。
-4. 文档同步（design/impl/testing/README）与全量验证。
-
-实现落点：
-
-| 文件 | 内容 |
-|---|---|
-| `crates/zako-lisp/src/search.rs` | `groups_at` 与单测 |
-| `crates/zako-lisp/src/native/search.rs` | `%buffer-regexp-groups` |
-| `lisp/core/query-replace.scm` | 命令、循环、大小写、展开、业务函数 |
-| `lisp/core/init.scm` | 加载模块、`M-%` / `C-M-%` 绑定 |
-| `lisp/tests/collab/query-replace.scm` | 辅助函数与替换断言 |
-| `crates/zako/tests/tui/main.rs` | 3 个真按键用例 |

@@ -1,10 +1,8 @@
 # kill ring 设计：共享剪切环与 yank-pop
 
-状态：已实现（2026-12-10）。
-
 本文覆盖共享 kill ring、连续 kill 合并、`C-y` / `M-y` 循环与 `M-d`。寄存器、矩形
 操作、系统剪贴板不在本轮范围。行为以 Emacs 31 的 `simple.el` 为基准；本机可用
-`emacs --batch` 探针复核。实现取舍见 [`impl.md`](impl.md) §6.9。
+`emacs --batch` 探针复核。
 
 ## 1. 目标与不变量
 
@@ -105,29 +103,7 @@
 
 加载顺序：`minibuffer → kill-ring → commands → … → scm`。
 
-## 6. 测试
-
-`lisp/tests/collab/kill-ring.scm` 覆盖：空 ring、ring 顺序、连续 `C-k` 合并（含换行）、
-`C-k` 接 `M-d` 的跨命令合并、连续 `M-d`、`M-Backspace` 前插与跨命令合并、前导空白、
-反向 `C-w` 前插、`M-w` 接前一条 kill 但不延续链、`C-M-w` 强制合并与非 kill 后失效、
-重复项与去重 option、上限截断、行尾只剩空白时的 `C-k`、`M-y` 替换与回绕、编辑后失效、
-`yank + yank-pop` 单次 undo、跨 buffer 共享、`M-y` / `M-d` / `M-Backspace` / `C-M-w`
-键位路径。`kill-line.scm` 额外验证行尾换行可 yank。
-
-命令历史敏感的用例必须用 `(run-command 'kill-line)` / `(handle-key "M-d")` 驱动，
-直接调用命令函数不会更新 `last-command`。测试里直接改 buffer 的 setup 也不会更新
-它，所以独立用例开头用 `(record-command! 'test-setup)` 断开上一条 kill。
-
-手动验证：`cargo xtask build` 后运行 `target/debug/zako.exe`：
-
-1. 输入 `alpha` 换行 `beta`，point 回到开头后连按 3 次 `C-k`，`C-y` 应取回整段
-   `alpha\nbeta`；
-2. 输入 `one` 换行 `two`，开头 `C-k` 后再按 `M-d`，`C-y` 应一次取回 `one\ntwo`；
-3. 输入 `alpha beta`，在末尾连按两次 `M-Backspace`，`C-y` 应取回 `alpha beta`；
-4. 杀掉一段、随便移动后按 `C-M-w` 再杀一段，`C-y` 应一次取回两段拼接结果；
-5. 按 `M-y` 循环到更旧的 kill，`C-/` 一次撤销整个 yank。
-
-## 7. 与 Emacs 的差异
+## 6. 与 Emacs 的差异
 
 - 没有 text properties / `yank-handler`，因此 yank 后不恢复字体、只恢复文本。
 - `yank-pop` 的有效性由 yank 会话（位置、文本、ring 版本）判断，而不是只比较

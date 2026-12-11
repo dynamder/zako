@@ -1,8 +1,8 @@
-# scm-mode 设计与实现（2026-12-08）
+# scm-mode 设计与实现
 
-范围：只迭代 `lisp/` 下的 Scheme 用户态，本轮不包含语法高亮（高亮在 M6 由
-`zako-lang` + `faces.scm` 提供，见 [`language.md`](language.md) 6）。Rust 侧只新增
-通用语法原语，编辑策略、缩进规则和 keymap 全部在 Scheme。行为取舍遵循
+范围：`lisp/` 下的 Scheme 用户态。语法高亮由 `zako-lang` + `faces.scm` 提供，
+见 [`language-architecture.md`](language-architecture.md)。Rust 侧只提供通用语法
+原语，编辑策略、缩进规则和 keymap 全部在 Scheme。行为取舍遵循
 [`design.md`](design.md) 0.1：借 Emacs 概念，不照搬其语义。
 
 ## 1. 关键约束：Steel 的编译单元
@@ -153,16 +153,9 @@ Steel 自己给出。
 ```powershell
 cargo xtask test --offline
 cargo xtask run -- --batch lisp\tests\scm-test.scm
-cargo xtask run -- --load lisp\tests\collab\harness.scm --load lisp\tests\collab\scm-indent.scm
+cargo xtask run -- --load lisp\tests\integration\harness.scm --load lisp\tests\integration\scm-mode\newline-indent.scm
 ```
 
 `scm-test.scm` 覆盖：local keymap、缩进（define/let/if/cond/闭括号）、electric
 pair、注释、sexp 导航、eval-defun、eval-last-sexp、check-parens、auto-mode。
-`headless.rs` 把它们和现有 core/key 回放一起跑。
-
-## 7. 未做 / 下一轮
-
-- imenu、occur（`indent-region` 已做）。
-- `restart-zako` / session 恢复；这是改核心 helper 后真正生效的推荐路径。
-- 测试运行器（`*compilation*` + next-error）。
-- 更完整的 electric-pair 规则（引号、注释、前缀参数）。
+`crates/zako/tests/headless/scheme.rs` 把它们和现有 core/key 回放一起跑。

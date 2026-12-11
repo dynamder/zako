@@ -1,12 +1,11 @@
 # 语言架构：tree-sitter、query/consumer 与 LSP
 
-状态：**目标设计基线（尚未落地）**。本文约束 zako 的语言子系统，不描述某一轮实现。
+本文约束 zako 的语言子系统：机制与策略的分层、核心数据契约、Rust 原语与
+Scheme 层的职责。
 
 相关文档：
 
 - [`architecture.md`](architecture.md)：Rust/Scheme 的总体职责边界；本文的“机制/策略”沿用其判据。
-- [`language.md`](language.md)：M6 的实现记录与当时的取舍；本文是它之后的目标架构，二者冲突时以本文为准。
-- [`impl.md`](impl.md)：当前实际实现与偏差；本文的迁移表以它为对照。
 - [`design.md`](design.md)：用户可见编辑行为。
 
 ---
@@ -667,66 +666,7 @@ Workspace edit 规则：
 
 ---
 
-## 13. 与当前实现的差距与迁移
-
-### 13.1 迁移前现状（M6）
-
-下表记录通用化开始前的状态，便于对照；当前状态见 §13.4。
-
-| 目标 | 当前（`language.md` / 代码） | 迁移动作 |
-|---|---|---|
-| LanguageProfile 语言级配置 | `Language` 静态结构，只有 scheme；file-types 在 Rust/Scheme 各一份 | 引入 profile 注册；迁移 file-types/capture/indent/server |
-| 通用 query 引擎 | `Highlighter` 拥有 query；capture→face 固定表 | 拆出 QueryEngine；Highlighter 变成 consumer |
-| query 消息带 match/metadata | 当前只取 capture 节点，无 match 分组 | 定义 `QueryMatch/Capture`；保留 metadata |
-| 多 consumer | 只有 highlight；indent 走节点 context；无 injection/textobject/fold | 逐步加 consumer；indent 保留 context 模型 |
-| grammar 动态加载 | `LANGUAGES` 静态 `fn()` | 加动态 loader；保留 builtin fallback |
-| 语言切换正确性 | `Document` 只按 BufferId 缓存，不随语言重建 | Document 带 language id/version；切换时重建 |
-| 错误处理 | grammar/query 失败 `.expect` panic | 全部 Result；按能力禁用并提示 |
-| LSP 配置 | 环境变量 + 单一全局 session + Steel 默认 | ServerSpec 注册表；按语言选择；多 session |
-| capabilities/encoding | 固定初始化参数，不读返回值 | 读 InitializeResult；协商 positionEncoding/sync |
-| 文档生命周期 | 无 didClose/didSave | 按 capability 发送；buffer 关闭/语言切换处理 |
-| LSP 功能扩展 | hover/definition 写死在 Rust match | 通用 `%lsp-request` + Scheme 命令 |
-| 多 server | 单 session | `SessionKey=(server,root)`；可多 session |
-| 注入语言 | 无 | injection consumer + 子 LanguageTree |
-
-### 13.2 分阶段
-
-**P0：契约与正确性**
-
-1. 定义 `QueryMatch/Capture`、`LanguageProfile`、`ServerSpec`、editor facts 的类型。
-2. `Document` 按 `(buffer, language)` 失效/重建。
-3. 机制原语全部 `Result`；query/grammar 失败按能力禁用并上报。
-4. 拆出通用 QueryEngine；Highlighter 只做 capture→face→runs。
-5. LSP：ServerSpec 注册、按语言/root 建 session、读 capabilities、协商 position encoding、实现 didClose/didSave。
-
-**P1：通用能力**
-
-6. injection consumer + 子 LanguageTree；indent consumer（保留 context 模型）。
-7. textobject/fold/symbol consumer（按需）。
-8. 通用 `%lsp-request` + Scheme 命令；多 server 的诊断/高亮合并策略。
-9. query 继承/覆盖（`; inherits`/`; extends` 或等价机制）。（已完成）
-10. `language-health` 与错误可见性。
-
-**P2：扩展与性能**
-
-11. 动态 grammar loader（ABI 校验、信任/安全策略）。
-12. parse 后台化/可视区解析；高亮边界表优化。
-13. workspace root 固定为 cwd/git root；复杂嵌入语言的 LSP 路由。
-14. 主题/capture 映射的用户覆盖；query 调试工具。
-
-### 13.3 验收
-
-- **第二语言 canary**：只加 grammar + query + profile + mode，不改 parse/query/nav/highlight 机制；高亮、缩进、导航、定义可用。
-- **坏 query/grammar**：不 panic；对应能力禁用，消息说明原因。
-- **语言切换**：同一 buffer 从 A 切到 B，tree/query/highlight 全部按 B 重建。
-- **LSP 泛化**：fake server 使用 UTF-16、string id、`workspace/configuration`、`window/showMessage`、`workspace/applyEdit`，客户端不挂、位置正确、通知可达。
-- **多 server**：同一 buffer 两个 server 的 diagnostics 能合并；session 按 `(server, root)` 复用。
-- **嵌入语言**：Markdown 代码块至少能高亮；不因注入失败影响主语言。
-- **性能**：大文件高亮只随视口增长；不因边界转换 O(file) 每帧。
-
-### 13.4 本轮实施进度
-
-已完成（P0 + 部分 P1 + P2 的 grammar loader）：
+## 13. 当前实现
 
 | 项 | 实现 |
 |---|---|
@@ -756,13 +696,6 @@ Workspace edit 规则：
 | workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
 | 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、workspace/applyEdit、didSave/didClose、多来源诊断 |
-
-尚未完成：
-
-- LSP 功能范围策略。
-- 高亮边界表缓存；当前每次 query 仍构建行索引，视口查询本身已限制匹配范围。
-
----
 
 ## 14. 调研参考
 
@@ -869,4 +802,4 @@ Workspace edit 规则：
 9. **打包**：grammar 动态库随二进制分发，还是首次运行下载/编译；与离线环境的关系。
 10. **Scheme API 形态**：`define-language` 是宏还是函数；profile 是 plist/alist/struct；如何做局部 override 与继承。
 
-这些问题不阻塞 P0，但会影响 P2 的设计；实现前应逐项定案。
+这些问题不影响当前实现，但会影响后续扩展的设计；实现前应逐项定案。

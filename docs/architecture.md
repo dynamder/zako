@@ -1,12 +1,11 @@
 # zako 架构：边界、Model/View 与客户端
 
-本文是 2026-12-09 重构后的现行架构与迁移记录。它约束 Rust 与 Scheme 的职责、
+本文是现行架构与边界。它约束 Rust 与 Scheme 的职责、
 显示的函数式性质、客户端消息模型，以及多客户端/多会话的底座设计。
 
-每节末尾的 **状态** 标注该部分是否已落地；文末的迁移表记录整体进度。行为规范仍在
-[`design.md`](design.md)，语言架构在 [`language-architecture.md`](language-architecture.md)，
-M6 实现细节在 [`language.md`](language.md)，测试细节在 [`testing.md`](testing.md)。
-TUI/CLI 协作、私有 context buffer 与 daemon 传输的最终方案见
+行为规范见 [`design.md`](design.md)，语言架构在
+[`language-architecture.md`](language-architecture.md)，测试细节在
+[`testing.md`](testing.md)。TUI/CLI 协作、私有 context buffer 与 daemon 传输见
 [`collaboration.md`](collaboration.md)。
 
 ## 0. 一句话
@@ -93,9 +92,6 @@ ClientMessage ──▶ update (Scheme, owner thread)
   `%set-buffer-point!` 同步，finalize 仍负责水平滚动与兜底。
 - **View** 是 `zako_render::build_frame(&Editor) -> FrameDisplay`。
 
-**状态**：P0 已完成。`Chrome` 在 `Editor` 内，`build_frame(&Editor)` 是纯函数；
-`Runtime` 拆成 `finalize` / `view` / `commit`，`%next-event` 在阻塞前 commit。
-
 ### 2.2 为什么不是完整 Elm
 
 采纳 Elm 的循环纪律，不采纳三条教条：
@@ -131,9 +127,6 @@ TUI 与 CLI 都是 client：
 
 TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使用同一套消息，
 进程内只是换 transport 实现。
-
-**状态**：P1 已完成。`zako-protocol` 定义消息与 `Client` trait，`LocalClient` 是
-进程内实现，`zako-tui` 只依赖该 trait，`zako --cli` 是同一会话的另一个客户端。
 
 ### 3.2 查询
 
@@ -180,7 +173,7 @@ Scheme 调 `%resize-frame!` 更新 frame；`relayout` 与 `finalize` 的
 `Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 
-## 4. 客户端上下文（2026-12-09 修订）
+## 4. 客户端上下文
 
 物理上没有任何 client 持有 `&mut Editor`：owner 线程永远独占。早期版本设计过
 writer lease / read-only query / COW namespace，最终全部放弃，改为：
@@ -196,9 +189,6 @@ writer lease / read-only query / COW namespace，最终全部放弃，改为：
 角色限制由 owner 侧校验：第二个 TUI 的 `Attach` 只收到 `Status` 并被忽略；CLI 的
 `Input` 回 `Status`，`Eval` 只接受 CLI。完整语义与生命周期见
 [`collaboration.md`](collaboration.md)。
-
-**状态**：已完成。`Runtime` 维护 client registry、`current_client`、per-client eval
-context 与 `ReplyRoutes` 回复路由；client 断开时删除其 context buffer。
 
 ## 5. 多客户端与多会话（多会话不在本次范围）
 
@@ -237,19 +227,7 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 6. 单写者：只有 owner 线程修改 model；同一时刻只有一个 client eval 在途。
 7. 多会话隔离（后续）：cwd、buffer、version 不串。
 
-## 7. 迁移阶段
-
-| 阶段 | 内容 | 状态 |
-|---|---|---|
-| P0 | Chrome 下沉 `Editor`；`build_frame(&Editor)` 纯化；Runtime 拆 finalize/view/publish；`%next-event` 发布；每会话 cwd | 完成 |
-| P1 | `zako-protocol`；进程内消息化；TUI 变纯 renderer；`--cli` | 完成 |
-| P2 | modeline / severity / LSP 调度归 Scheme；`%check-interrupt` | 完成 |
-| P2.5 | 异步 task 原语；`%task-await`（accept-process-output 语义）；LSP hover/definition 任务化 | 完成 |
-| P3 | `(zako-state)` + 查询路径 + 一次性 CLI | 完成 |
-| P4 | daemon + 本地传输（socket / named pipe / tcp）+ 私有 context buffer + 回复路由 + `--connect` | 完成；TUI 端到端已由 PTY 测试覆盖，named pipe 沙箱外复测待做 |
-| P5 | 多会话启用与压测（本次只记录设计） | 未开始 |
-
-## 8. 已记录的偏差
+## 7. 已记录的偏差
 
 | 行为 | 常见做法 | zako | 理由 |
 |---|---|---|---|
@@ -257,16 +235,3 @@ cwd + LSP。已确认可行，但**本次不实现**，只保证基础设施不�
 | 渲染时机 | update 返回值驱动 | runtime 在让出点发布 | 嵌套循环下统一刷新，且查询可复用已提交快照 |
 | 副作用 | update 返回 Cmd | native 直接执行 | 编辑器是解释器，natives 就是 effect |
 | daemon | 默认常驻 | 可选，默认单进程 | 降低日常启动复杂度；协议只是恰好能跨进程 |
-
-## 9. 后续要单独设计的点
-
-- 多 frame（每 client 一个 frame）与 per-window point。
-- 扩展框架：服务依赖、生命周期、热重载；LSP 的设计作为单独文档。
-- `recursive-edit` 等需要真正状态机的交互；isearch 与 query-replace 已用嵌套
-  Scheme 循环落地，见 [`isearch.md`](isearch.md)、
-  [`query-replace.md`](query-replace.md)。
-- `unread-command-events` 式的输入回放：复杂 modal 交互需要；isearch 用嵌套循环
-  避开，task await 不需要，因为它不消费输入。
-- 测试迁移到命令级 Scheme 脚本；`.zkeys` 执行器已删除。
-- 确定性重放（消息日志 + 副作用录制）。
-- daemon 崩溃后的会话恢复 / autosave。

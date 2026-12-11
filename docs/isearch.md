@@ -1,12 +1,9 @@
 # isearch 设计：buffer 内增量搜索
 
-状态：已实现（字面量 2026-12-10；regexp 同日扩展；可见范围内全匹配高亮同日补上）。
-
 本文覆盖 **当前 buffer 内的字面量与 regexp 增量搜索**（`C-s` / `C-r`、
 `C-M-s` / `C-M-r`）。`query-replace` 见 [`query-replace.md`](query-replace.md)；
 项目级全局搜索、`occur`、多 buffer 搜索不在本轮范围。行为规范以本文为准；
-[`design.md`](design.md) 的 M4 与偏离表已同步，实现取舍见
-[`impl.md`](impl.md) §6.7。
+实现落点见本文第 3–6 节。
 
 ## 1. 目标与不变量
 
@@ -287,108 +284,7 @@ overlay id 列表放在一个 box 里，供 `isearch-run` 的异常清理读取�
   不互相清空。
 - Rust 不持有搜索状态；颜色和“哪些匹配用什么 face”仍由 Scheme 决定。
 
-## 7. 测试计划
-
-### 7.1 Rust 单测
-
-放在搜索原语旁（`crates/zako-lisp/src/search.rs` 或 `native/search.rs` 的
-`#[cfg(test)]`）：
-
-搜索模块目前 21 个 Rust 单测（`crates/zako-lisp/src/search.rs`；其中 3 个是
-query-replace 的捕获组测试）：
-
-- 基本前后向、边界（0、末尾）。
-- 大小写敏感/不敏感（含 `É`/`é`）；smart-case 由 Scheme 测。
-- CJK、emoji：返回的 char index 不按字节切坏。
-- 非重叠重复：`"aaa"` 里搜 `"aa"`，重复前进只命中一次。
-- 空查询、越界 start 的行为。
-- literal 不解释正则元字符；regexp 命中字符类/数字，非法语法返回错误。
-- regexp 的 Unicode 大小写折叠、零宽前进、backward 跳过边界零宽匹配。
-- `find_all_in`：非重叠、`START <= start < END` 裁剪、跨 `END` 匹配、CJK/emoji
-  offset、limit、零宽跳过、非法 regexp。
-- `editor.rs`：`follow_point` 只改垂直起点、`visible_range` 覆盖 `text_rows` 行。
-- `%overlay-remove` 由 core-test 断言“删一次成功、再删返回 `#f`”。
-
-### 7.2 `lisp/tests/core-test.scm`
-
-- 原语级：CJK 前后向范围、空查询、`%overlay-remove` 的幂等性。
-- `%window-visible-range`：两元素 vector、从首行开始、覆盖 buffer。
-- `%buffer-search-all`：全量、区间裁剪、limit；regexp 版本的零宽跳过。
-- 不依赖按键。
-
-### 7.3 `lisp/tests/collab/isearch.scm`
-
-- 直接调 `search-forward` / `search-backward` / `search-forward-regexp` /
-  `search-backward-regexp`：point、返回值、smart-case、非法 regexp 抛错。
-- 直接调 `isearch-transition`：追加/退格/C-s/C-r/Enter/C-g 的状态变化；回绕、失败、
-  regexp 模式、非法 regexp 恢复、零宽匹配前进。
-- 取消/接受的状态断言；交互层的 echo/overlay 由 TUI PTY 覆盖。
-- `lookup-key-exact` 断言 `C-M-s` / `C-M-r` 绑定。
-
-### 7.4 TUI PTY
-
-`crates/zako/tests/tui/` 的 7 个用例：
-
-- `tui_isearch_finds_and_accepts`：`C-s` + 输入 + Enter；光标落在匹配 start；
-  重复 `C-s` 前进。
-- `tui_isearch_highlights_visible_matches`：输入后 active 背景亮黄、其他可见匹配
-  灰色；Enter 后都恢复默认；失败时 lazy 清除，最后成功匹配保留红底。
-- `tui_isearch_lazy_highlights_follow_scrolling`：重复 `C-s` 滚到远处匹配后，
-  新视口里的 active/lazy 底色正确，旧视口不残留。
-- `tui_isearch_cancels_with_c_g`：搜索中光标跟随匹配，`C-g` 回到起点。
-- `tui_isearch_reports_failure_and_wrap`：`[Wrapped]` 瞬时提示、失败提示与光标保持；
-  失败后切方向不漂移。
-- `tui_isearch_regexp_recovers_from_an_invalid_pattern`：`M-x` 进入 regexp 搜索、
-  非法 `(` 提示、Backspace 恢复、重复命中第二个数字。
-- `tui_isearch_regexp_binding_starts_regexp_mode`：PTY 直接发 `C-M-s`，确认终端解码
-  和 keymap 生效。
-
-`C-r` 的方向切换由 collab 状态机断言覆盖，未单独做 PTY 用例。
-
-### 7.5 人工验收
-
-```powershell
-target\debug\zako.exe lisp\tests\fixtures\cjk.txt
-# C-s 输入片段；C-s 重复；C-r 反向；Backspace；Enter；再 C-s 用上次查询；C-g
-# C-M-s 输入 [0-9]+ 或 ( ，观察命中 / Invalid regexp 恢复
-
-target\debug\zako.exe lisp\tests\fixtures\lines-100.txt
-# C-s 输入 line：可见行全部高亮，当前项亮黄、其余灰；重复 C-s 滚动时高亮跟着视口换；
-# Enter/C-g 清空；再输入失败查询，观察 lazy 清空、最后匹配保留红底
-```
-
-用 `--dump-frame=ansi` 可复核颜色。
-
-## 8. 文档更新
-
-已同步：
-
-- [`design.md`](design.md)：M4 状态；“偏离”表 isearch 高亮条目改为可见范围
-  active/lazy 高亮（非重叠匹配、忽略其他键、Esc 取消、Rust regexp 语法与零宽规则
-  不变）。
-- [`impl.md`](impl.md)：M4 状态与 §6.7 实现取舍（批量搜索、可见范围、point 跟随）。
-- [`architecture.md`](architecture.md) §9：标注 isearch 已用嵌套循环落地。
-- [`testing.md`](testing.md)：新脚本、TUI 用例与实现位置；TUI harness 会移除
-  `NO_COLOR` 以便断言 cell 颜色。
-- `README.md` / `README.zh-CN.md`：快捷键与功能列表。
-
-## 9. 实施顺序（已完成）
-
-1. **原语**：`regex` 依赖、搜索纯函数、`%buffer-search-*`、`%overlay-remove`，
-   带 Rust 单测。
-2. **face 与状态机**：`faces.scm` 的 `isearch` / `isearch-fail`（后续补
-   `isearch-lazy`）；`isearch.scm` 的 transition/run-query/apply；collab 脚本测纯函数。
-3. **交互循环**：`C-s`/`C-r` 绑定、Enter/C-g/Backspace/paste/忽略键、回绕与失败、
-   清理路径；TUI PTY 用例。
-4. **文档与验证**：同步上述文档，`cargo xtask check --offline` 与
-   `cargo xtask test --offline` 通过。
-5. **regexp 扩展**：`SearchMode::Regexp`、四个原语、状态机 `mode`/`error`、
-   `C-M-s`/`C-M-r`；非法正则与零宽匹配单独测试。
-6. **可见范围高亮**：`find_all_in` / `%buffer-search-all`、`%window-visible-range`、
-   `follow_point`/`visible_range`、`isearch-lazy` face；每键按可见区间重建 lazy +
-   active overlay，失败/退出清空。测试补 Rust、core-test 与 TUI 配色。
-
-## 10. 风险与开放问题
+## 7. 风险与开放问题
 
 - **regex 依赖**：已确认并加入 workspace（`=1.13.2`），用于 Unicode 大小写折叠。
 - **regexp 语法**：使用 Rust `regex`，不支持反向引用和 lookaround；这是已记录的

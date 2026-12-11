@@ -1,15 +1,13 @@
-# 手工验收清单（2026-12-08）
+# 手工验收清单
 
 zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust 单测、Scheme 命令级
 断言、整屏快照和 fake LSP；按键不再回放，keymap 绑定用 `lookup-key-exact` 断言。
 剩下**只能在真终端里由人确认**的行为都列在这里。
 
-> 本表的 `实测`/`结论` 是 2026-12-08 记录的。2026-12-09 的 P0–P4 重构改动了渲染、
-> 输入与客户端路径，未回填的条目应重新跑一遍再采信。
-
-终端能力本身的差异（kitty 协议、ambiguous width、alternate screen 恢复契约）在
-[`tui-spike.md`](tui-spike.md) 有实测记录，本文不重复；这里只验**编辑器**的表现。
-实现细节见 [`impl.md`](impl.md)、[`language.md`](language.md)、[`scheme-mode.md`](scheme-mode.md)。
+本文只验**编辑器**在真终端里的表现；终端能力本身的差异（kitty 协议、ambiguous
+width、alternate screen 恢复契约）按实际终端判断。实现细节见
+[`design.md`](design.md)、[`architecture.md`](architecture.md)、
+[`scheme-mode.md`](scheme-mode.md)。
 
 ## 怎么用
 
@@ -36,7 +34,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 
 截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
 自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。已被
-`lisp/tests/collab/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
+`lisp/tests/integration/**/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
 
 ## 0. 环境
 
@@ -65,7 +63,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：`*scratch*` 里输入几个字，按 `C-x C-c`。
   - 期望：回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
-    已知限制：未关联文件的 buffer 被直接放弃、不提示（`impl.md` 第 8 节第 7 条）——
+    已知限制：未关联文件的 buffer 被直接放弃、不提示——
     确认这就是实际行为。
   - 实测：![](assets/2026-12-08-19-00-45-image.png)![](assets/2026-12-08-19-01-04-image.png)
   - 结论：通过，但是退出时是有prompt提示的
@@ -121,7 +119,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：输入 `🙂`，再输入 ZWJ family `👨‍👩‍👧‍👦`（输入法支持的话）。
   - 期望：按 `unicode-width` 布局（ZWJ family 记 2 列）；WezTerm 实际约 8 列，
-    后续字符会偏移——已接受的偏差（`impl.md` 第 8 节第 3 条）。记录偏移列数。
+    后续字符会偏移——已接受的偏差。记录偏移列数。
   - 实测：
   - 结论：无法测试，无法输入
 
@@ -149,7 +147,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 - [ ] **B6 长行横向滚动**
   
   - 操作：输入 200+ 显示列的一行中文，把光标移到行尾。
-  - 期望：不做 soft wrap（`impl.md` 明确不做），视图横向滚动（hscroll），
+  - 期望：不做 soft wrap，视图横向滚动（hscroll），
     行首缩进/对齐不错位。
   - 实测：![](assets/2026-12-08-19-15-09-image.png)![](assets/2026-12-08-19-15-41-image.png)
   - 结论：从超长行M-f到下一行时，左侧显示不全
@@ -190,7 +188,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 - [x] **C4 鼠标**
   
   - 操作：左键点击文本、拖动、滚轮。
-  - 期望：**当前不开启鼠标捕获**（`impl.md` M5：保留终端原生选择）；所以点击不会移动
+  - 期望：**当前不开启鼠标捕获**（保留终端原生选择）；所以点击不会移动
     point、拖动是终端选区、滚轮滚终端历史。确认没有半开状态（不乱码、不跳行）。
   - 实测：![](assets/2026-12-08-19-20-30-image.png)![](assets/2026-12-08-19-20-45-image.png)
   - 结论：滚乱的上下会报Undefined，点击确实不会移动
@@ -220,7 +218,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：`M-x lsp-start`（未启动 server 时）或 `C-c C-h` hover 期间按 `C-g`。
   - 期望：尽量中断；已知 LSP 请求是同步等待（最长 3 s），期间 `C-g` 不生效
-    （`impl.md` 第 8 节第 13 条）——记录实际等待时长与手感。
+    ——记录实际等待时长与手感。
   - 实测：![](assets/2026-12-08-19-24-46-image.png)
   - 结论：无法测试
 
@@ -238,7 +236,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：输入一行字，按 `C-x u`；再 `M-x redo`。
   - 期望：一次 undo 撤销连续自插入（合并成一组）；redo 恢复；`C-/`、`C-_` **未绑定**
-    （README 说明）。已知：连续 Backspace 每次一个 boundary（`impl.md` 第 8 节第 5 条）——
+    （README 说明）。已知：连续 Backspace 每次一个 boundary——
     确认手感。
   - 实测：符合预期
   - 结论：通过
@@ -374,7 +372,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：`C-x o` 若干次。
   - 期望：焦点按顺序轮转，活动高亮跟随。point 是 **per-buffer**：两个窗口看同一
-    buffer 时共享 point（`impl.md` 第 6 节第 5 条）——确认行为一致。
+    buffer 时共享 point——确认行为一致。
   - 实测：
   - 结论：
 
@@ -406,7 +404,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
   
   - 操作：`M-x` 输入 `lsp-` 按 TAB；再输入 `lp` 按 TAB。
   - 期望：补全到公共前缀（`lsp-` 已是公共前缀，TAB 不再变化）；没有 `*Completions*`
-    （`impl.md` 第 6 节第 7 条）；无匹配时记录提示文案。
+    ；无匹配时记录提示文案。
   - 实测：
   - 结论：
 
@@ -471,7 +469,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 - [ ] **H4 `C-c C-l`**
   
   - 操作：在打开的 core 文件里 `C-c C-l`。
-  - 期望：已加载过的模块**只在首次生效**（模块缓存，`impl.md` 第 8 节第 10 条）——
+  - 期望：已加载过的模块**只在首次生效**（模块缓存）——
     记录实际行为，确认是否可接受。
   - 实测：
   - 结论：
@@ -664,7 +662,7 @@ zako 0.1 原型的真人验收表。自动化（`cargo xtask ci`）覆盖 Rust �
 - [ ] **K6 阻塞手感**
   
   - 操作：server 正常时连续 `M-.`/`C-c C-h`，期间按 `C-g`。
-  - 期望：正常时毫秒级返回；同步等待期间 `C-g` 不生效（`impl.md` 第 8 节第 13 条）——
+  - 期望：正常时毫秒级返回；同步等待期间 `C-g` 不生效——
     记录是否可感知。
   - 实测：
   - 结论：
