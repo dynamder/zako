@@ -21,7 +21,7 @@ pub struct RemoteClient {
     writer: Mutex<Connection>,
     messages: Receiver<ServerMessage>,
     interrupt: InterruptFn,
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
 }
 
 impl RemoteClient {
@@ -57,6 +57,8 @@ impl RemoteClient {
 
         let reader = connection.try_clone()?;
         let (tx, messages) = unbounded();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let reader_stopped = stopped.clone();
         std::thread::Builder::new()
             .name(format!("zako-client-{}", client.0))
             .spawn(move || {
@@ -66,6 +68,7 @@ impl RemoteClient {
                         break;
                     }
                 }
+                reader_stopped.store(true, Ordering::SeqCst);
             })
             .map_err(io::Error::other)?;
 
@@ -75,7 +78,7 @@ impl RemoteClient {
             writer: Mutex::new(connection),
             messages,
             interrupt,
-            stopped: AtomicBool::new(false),
+            stopped,
         }))
     }
 }

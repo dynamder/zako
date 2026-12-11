@@ -148,7 +148,10 @@ fn spawn_frame_publisher(render: Arc<RenderSlot>, routes: ReplyRoutes) {
             loop {
                 render.wait_timeout(Duration::from_millis(50));
                 if render.is_quit() {
-                    break;
+                    // The session is the daemon's only job. Exiting closes every
+                    // client connection, so attached TUIs and CLIs see EOF and
+                    // stop instead of waiting for frames that never come.
+                    std::process::exit(0);
                 }
                 let Some(frame) = render.take() else {
                     continue;
