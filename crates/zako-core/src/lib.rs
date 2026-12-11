@@ -23,6 +23,7 @@ pub mod overlay;
 pub mod pos;
 pub mod rect;
 pub mod undo;
+pub mod virtuals;
 pub mod window;
 
 #[cfg(test)]
@@ -42,6 +43,10 @@ pub use ids::{
     BufferId, ClientId, FrameId, WindowId, buffer_from_u64, key_to_u64, window_from_u64,
 };
 pub use options::DisplayOptions;
-pub use pos::{BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange};
+pub use pos::{BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, RealPos, SourcePos};
 pub use rect::Rect;
+pub use virtuals::{
+    RealBias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
+    VirtualSet, VirtualSpan,
+};
 pub use window::Window;

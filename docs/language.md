@@ -7,6 +7,9 @@
 > 按 `(buffer, language)` 失效的 `Document`、`Result` 错误传播，以及 LSP 的
 > `ServerSpec`、多会话、能力/位置编码协商、`didOpen/didChange/didSave/didClose`
 > 已落地。当前实现状态见架构文档 §13.4；本文以下内容保持 M6 原貌。
+>
+> 虚拟内容（inlay hint / 折叠所需的可编辑文本层）的设计见
+> [`virtual-content.md`](virtual-content.md)，尚未实现。
 
 本文是 M6 阶段的详细设计。决策输入见对话记录：tree-sitter 作为**唯一语法源**；
 grammar 采用「静态核心 + 动态扩展」，当前只做 Scheme；LSP 首期做**诊断 + 跳转 + hover**；

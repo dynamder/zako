@@ -1,0 +1,1032 @@
+//! Virtual content attached to a buffer's display text.
+//!
+//! The buffer stores one display rope; a `VirtualSet` annotates ranges of it.
+//! An `Insert` span is display-only text; a `Replace` span is a display
+//! stand-in for a hidden source string. The source and real projections are
+//! derived on demand, never stored. Positions in this module are display char
+//! indices unless the type says `SourcePos` or `RealPos`.
+
+use ropey::Rope;
+use thiserror::Error;
+
+use crate::face::FaceId;
+use crate::pos::{CharPos, CharRange, RealPos, SourcePos};
+
+/// Stable handle for one virtual span. Ids are never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SpanId(u32);
+
+impl SpanId {
+    pub const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Read/write policy for a span. `Editable` implies the cursor may enter;
+/// `ReadOnly` can still be enterable or skipped entirely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VirtualAccess {
+    Editable,
+    ReadOnly { enterable: bool },
+}
+
+impl VirtualAccess {
+    pub const fn editable(self) -> bool {
+        matches!(self, Self::Editable)
+    }
+
+    pub const fn enterable(self) -> bool {
+        match self {
+            Self::Editable => true,
+            Self::ReadOnly { enterable } => enterable,
+        }
+    }
+}
+
+/// What the display text in a span means for the source projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpanKind {
+    /// The display text is not part of source.
+    Insert,
+    /// The display text replaces `hidden`; source keeps `hidden` at this spot.
+    Replace { hidden: String },
+}
+
+impl SpanKind {
+    pub fn is_insert(&self) -> bool {
+        matches!(self, Self::Insert)
+    }
+
+    pub fn hidden(&self) -> Option<&str> {
+        match self {
+            Self::Insert => None,
+            Self::Replace { hidden } => Some(hidden),
+        }
+    }
+}
+
+/// One annotated display range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtualSpan {
+    pub id: SpanId,
+    pub kind: SpanKind,
+    /// Display chars covered by the virtual content; may be empty for a pure fold.
+    pub range: CharRange,
+    pub face: Option<FaceId>,
+    pub access: VirtualAccess,
+}
+
+impl VirtualSpan {
+    pub fn is_insert(&self) -> bool {
+        self.kind.is_insert()
+    }
+
+    pub fn source_len(&self) -> usize {
+        self.kind
+            .hidden()
+            .map(|hidden| hidden.chars().count())
+            .unwrap_or(0)
+    }
+}
+
+/// Input for [`VirtualSet::add`].
+#[derive(Clone, Debug)]
+pub struct SpanSpec {
+    pub kind: SpanKind,
+    pub range: CharRange,
+    pub face: Option<FaceId>,
+    pub access: VirtualAccess,
+}
+
+impl SpanSpec {
+    pub fn insert(range: CharRange, face: Option<FaceId>, access: VirtualAccess) -> Self {
+        Self {
+            kind: SpanKind::Insert,
+            range,
+            face,
+            access,
+        }
+    }
+
+    pub fn replace(
+        range: CharRange,
+        hidden: impl Into<String>,
+        face: Option<FaceId>,
+        access: VirtualAccess,
+    ) -> Self {
+        Self {
+            kind: SpanKind::Replace {
+                hidden: hidden.into(),
+            },
+            range,
+            face,
+            access,
+        }
+    }
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum VirtualError {
+    #[error("virtual span range {start}..{end} is out of bounds (len {len})")]
+    BadRange {
+        start: usize,
+        end: usize,
+        len: usize,
+    },
+    #[error("virtual span overlaps an existing span at {start}")]
+    Overlap { start: usize },
+    #[error("insert virtual text is empty")]
+    EmptyInsert,
+    #[error("no such virtual span: {0}")]
+    UnknownSpan(u32),
+    #[error("virtual span ids are exhausted")]
+    IdExhausted,
+}
+
+/// Sorted, non-overlapping spans. Adjacent ranges are allowed.
+#[derive(Clone, Debug, Default)]
+pub struct VirtualSet {
+    spans: Vec<VirtualSpan>,
+    next_id: u32,
+}
+
+impl VirtualSet {
+    pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
+        let start = spec.range.start.get();
+        let end = spec.range.end.get();
+        if start > end || end > display_len {
+            return Err(VirtualError::BadRange {
+                start,
+                end,
+                len: display_len,
+            });
+        }
+        if spec.kind.is_insert() && start == end {
+            return Err(VirtualError::EmptyInsert);
+        }
+        if self
+            .spans
+            .iter()
+            .any(|span| ranges_conflict(span.range, spec.range))
+        {
+            return Err(VirtualError::Overlap { start });
+        }
+        let id = SpanId::new(self.next_id);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or(VirtualError::IdExhausted)?;
+        let index = self
+            .spans
+            .partition_point(|span| span.range.start < spec.range.start);
+        self.spans.insert(
+            index,
+            VirtualSpan {
+                id,
+                kind: spec.kind,
+                range: spec.range,
+                face: spec.face,
+                access: spec.access,
+            },
+        );
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: SpanId) -> Option<VirtualSpan> {
+        let index = self.spans.iter().position(|span| span.id == id)?;
+        Some(self.spans.remove(index))
+    }
+
+    pub fn clear(&mut self) {
+        self.spans.clear();
+    }
+
+    pub fn get(&self, id: SpanId) -> Option<&VirtualSpan> {
+        self.spans.iter().find(|span| span.id == id)
+    }
+
+    pub fn set_access(&mut self, id: SpanId, access: VirtualAccess) -> Result<(), VirtualError> {
+        let span = self
+            .spans
+            .iter_mut()
+            .find(|span| span.id == id)
+            .ok_or(VirtualError::UnknownSpan(id.get()))?;
+        span.access = access;
+        Ok(())
+    }
+
+    pub fn iter(&self) -> std::slice::Iter<'_, VirtualSpan> {
+        self.spans.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.spans.is_empty()
+    }
+
+    /// Half-open containment; a boundary belongs to the span starting there.
+    pub fn span_at(&self, pos: CharPos) -> Option<&VirtualSpan> {
+        self.spans
+            .iter()
+            .find(|span| span.range.start <= pos && pos < span.range.end)
+    }
+
+    /// Spans that start or end at `pos`, in display order.
+    pub fn boundary_spans(&self, pos: CharPos) -> impl Iterator<Item = &VirtualSpan> {
+        self.spans
+            .iter()
+            .filter(move |span| span.range.start == pos || span.range.end == pos)
+    }
+
+    pub fn overlapping(&self, start: CharPos, end: CharPos) -> impl Iterator<Item = &VirtualSpan> {
+        self.spans
+            .iter()
+            .filter(move |span| span.range.start < end && span.range.end > start)
+    }
+
+    /// The span whose text strictly contains `pos`; boundaries are not inside.
+    pub fn strictly_containing(&self, pos: CharPos) -> Option<&VirtualSpan> {
+        self.spans
+            .iter()
+            .find(|span| span.range.start < pos && pos < span.range.end)
+    }
+
+    /// Force a cursor position back into the invariant described by `Region`.
+    /// A removed or non-enterable virtual region falls back to Real; a Real
+    /// position strictly inside a span snaps to the nearest boundary.
+    pub fn normalize_region(
+        &self,
+        pos: CharPos,
+        region: Region,
+        display_len: usize,
+    ) -> (CharPos, Region) {
+        let limit = CharPos::new(display_len);
+        let pos = pos.min(limit);
+        match region {
+            Region::Virtual(id) => match self.get(id) {
+                Some(span) if span.access.enterable() => {
+                    if pos < span.range.start {
+                        (span.range.start, Region::Virtual(id))
+                    } else if pos > span.range.end {
+                        (span.range.end, Region::Virtual(id))
+                    } else {
+                        (pos, Region::Virtual(id))
+                    }
+                }
+                _ => (self.snap_real(pos), Region::Real),
+            },
+            Region::Real => (self.snap_real(pos), Region::Real),
+        }
+    }
+
+    fn snap_real(&self, pos: CharPos) -> CharPos {
+        match self.strictly_containing(pos) {
+            Some(span) => {
+                let to_start = pos - span.range.start;
+                let to_end = span.range.end - pos;
+                if to_start <= to_end {
+                    span.range.start
+                } else {
+                    span.range.end
+                }
+            }
+            None => pos,
+        }
+    }
+
+    /// Real/display insertion at a display gap. Spans starting at or after the
+    /// gap shift; a span strictly containing the gap grows (used only for raw
+    /// edits that the region state normally prevents).
+    pub fn after_insert_gap(&mut self, pos: CharPos, len: usize) {
+        if len == 0 {
+            return;
+        }
+        for span in &mut self.spans {
+            if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+    }
+
+    /// Insertion into a span's own text; the span grows at its end.
+    pub fn after_insert_virtual(&mut self, id: SpanId, len: usize) -> Result<(), VirtualError> {
+        let span = self
+            .spans
+            .iter_mut()
+            .find(|span| span.id == id)
+            .ok_or(VirtualError::UnknownSpan(id.get()))?;
+        span.range.end += len;
+        Ok(())
+    }
+
+    /// Adjust ranges after deleting display chars `[start, end)`. Insert spans
+    /// that become empty are kept for undo; provider removal is explicit.
+    pub fn after_delete(&mut self, start: CharPos, end: CharPos) {
+        if start >= end {
+            return;
+        }
+        let removed = end - start;
+        for span in &mut self.spans {
+            if span.range.end <= start {
+                continue;
+            }
+            if span.range.start >= end {
+                span.range.start -= removed;
+                span.range.end -= removed;
+                continue;
+            }
+            let new_start = if span.range.start < start {
+                span.range.start
+            } else {
+                start
+            };
+            let new_end = if span.range.end > end {
+                span.range.end - removed
+            } else {
+                start
+            };
+            span.range = CharRange::new(new_start, new_end.max(new_start));
+        }
+    }
+}
+
+/// How to resolve a real offset that sits on a span boundary: map it before or
+/// after the virtual block. Movement uses its direction; editing uses the
+/// display point directly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RealBias {
+    Before,
+    After,
+}
+
+/// Cursor region. `Virtual` must refer to an existing enterable span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Real,
+    Virtual(SpanId),
+}
+
+/// Read-only view that derives source and real text from display text + spans.
+pub struct TextProjection<'a> {
+    display: &'a Rope,
+    spans: &'a VirtualSet,
+}
+
+impl<'a> TextProjection<'a> {
+    pub fn new(display: &'a Rope, spans: &'a VirtualSet) -> Self {
+        Self { display, spans }
+    }
+
+    pub fn display_len(&self) -> usize {
+        self.display.len_chars()
+    }
+
+    pub fn source_len(&self) -> usize {
+        let mut total = 0;
+        let mut cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            if start > cursor {
+                total += start - cursor;
+            }
+            total += span.source_len();
+            cursor = span.range.end.get().max(cursor);
+        }
+        total + self.display_len().saturating_sub(cursor)
+    }
+
+    pub fn real_len(&self) -> usize {
+        let mut total = 0;
+        let mut cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            if start > cursor {
+                total += start - cursor;
+            }
+            cursor = span.range.end.get().max(cursor);
+        }
+        total + self.display_len().saturating_sub(cursor)
+    }
+
+    pub fn source_text(&self) -> String {
+        let mut out = String::new();
+        let mut cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            if start > cursor {
+                out.push_str(&self.display.slice(cursor..start).to_string());
+            }
+            if let Some(hidden) = span.kind.hidden() {
+                out.push_str(hidden);
+            }
+            cursor = span.range.end.get().max(cursor);
+        }
+        out.push_str(&self.display.slice(cursor..self.display_len()).to_string());
+        out
+    }
+
+    pub fn real_text(&self) -> String {
+        let mut out = String::new();
+        let mut cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            if start > cursor {
+                out.push_str(&self.display.slice(cursor..start).to_string());
+            }
+            cursor = span.range.end.get().max(cursor);
+        }
+        out.push_str(&self.display.slice(cursor..self.display_len()).to_string());
+        out
+    }
+
+    /// Source offset for a display position. A position strictly inside virtual
+    /// text has no source position; boundaries map before/after the span.
+    pub fn source_of_display(&self, pos: CharPos) -> Option<SourcePos> {
+        if pos.get() > self.display_len() {
+            return None;
+        }
+        let mut display_cursor = 0;
+        let mut source_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            let gap = start - display_cursor;
+            if pos.get() <= start {
+                return Some(SourcePos::new(source_cursor + (pos.get() - display_cursor)));
+            }
+            if pos.get() < end {
+                return None;
+            }
+            source_cursor += gap + span.source_len();
+            display_cursor = end;
+            if pos.get() == end {
+                return Some(SourcePos::new(source_cursor));
+            }
+        }
+        Some(SourcePos::new(source_cursor + (pos.get() - display_cursor)))
+    }
+
+    /// Clamp a display position to the nearest source position. Used for
+    /// diagnostics/highlights that fall inside virtual text.
+    pub fn source_of_display_clamped(&self, pos: CharPos) -> SourcePos {
+        let display_len = self.display_len();
+        if pos.get() <= display_len
+            && let Some(source) = self.source_of_display(pos)
+        {
+            return source;
+        }
+        let pos = pos.min(CharPos::new(display_len));
+        for span in self.spans.iter() {
+            if span.range.start < pos && pos < span.range.end {
+                return self
+                    .source_of_display(span.range.start)
+                    .unwrap_or(SourcePos::ZERO);
+            }
+        }
+        SourcePos::new(self.source_len())
+    }
+
+    /// Display gap for a source position. Positions inside a replacement's
+    /// hidden text are not visible and return `None`.
+    pub fn display_of_source(&self, pos: SourcePos) -> Option<CharPos> {
+        if pos.get() > self.source_len() {
+            return None;
+        }
+        let mut display_cursor = 0;
+        let mut source_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            let gap = start - display_cursor;
+            let gap_end = source_cursor + gap;
+            if pos.get() <= gap_end {
+                return Some(CharPos::new(display_cursor + (pos.get() - source_cursor)));
+            }
+            source_cursor = gap_end;
+            match &span.kind {
+                SpanKind::Insert => {
+                    display_cursor = end;
+                }
+                SpanKind::Replace { hidden } => {
+                    let hidden_end = source_cursor + hidden.chars().count();
+                    if pos.get() < hidden_end {
+                        return None;
+                    }
+                    if pos.get() == hidden_end {
+                        return Some(CharPos::new(end));
+                    }
+                    source_cursor = hidden_end;
+                    display_cursor = end;
+                }
+            }
+        }
+        Some(CharPos::new(display_cursor + (pos.get() - source_cursor)))
+    }
+
+    /// Real offset for a display position; positions inside a span have none.
+    pub fn real_of_display(&self, pos: CharPos) -> Option<RealPos> {
+        if pos.get() > self.display_len() {
+            return None;
+        }
+        let mut display_cursor = 0;
+        let mut real_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            let gap = start - display_cursor;
+            if pos.get() <= start {
+                return Some(RealPos::new(real_cursor + (pos.get() - display_cursor)));
+            }
+            if pos.get() < end {
+                return None;
+            }
+            real_cursor += gap;
+            display_cursor = end;
+            if pos.get() == end {
+                return Some(RealPos::new(real_cursor));
+            }
+        }
+        Some(RealPos::new(real_cursor + (pos.get() - display_cursor)))
+    }
+
+    /// Display gap for a real offset. Real offsets adjacent to a span can map
+    /// before or after the virtual block; `bias` picks the side.
+    pub fn display_of_real(&self, pos: RealPos, bias: RealBias) -> Option<CharPos> {
+        if pos.get() > self.real_len() {
+            return None;
+        }
+        let mut display_cursor = 0;
+        let mut real_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            let gap = start - display_cursor;
+            let gap_end = real_cursor + gap;
+            if pos.get() < gap_end {
+                return Some(CharPos::new(display_cursor + (pos.get() - real_cursor)));
+            }
+            if pos.get() == gap_end {
+                return Some(match bias {
+                    RealBias::Before => span.range.start,
+                    RealBias::After => span.range.end,
+                });
+            }
+            real_cursor = gap_end;
+            display_cursor = end;
+        }
+        Some(CharPos::new(display_cursor + (pos.get() - real_cursor)))
+    }
+}
+
+fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
+    if !a.is_empty() && !b.is_empty() {
+        return a.start < b.end && b.start < a.end;
+    }
+    if a.is_empty() {
+        b.start <= a.start && a.start <= b.end
+    } else {
+        a.start <= b.start && b.start <= a.end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn access() -> VirtualAccess {
+        VirtualAccess::ReadOnly { enterable: false }
+    }
+
+    fn insert(set: &mut VirtualSet, start: usize, end: usize, len: usize) -> SpanId {
+        set.add(
+            SpanSpec::insert(
+                CharRange::new(CharPos::new(start), CharPos::new(end)),
+                None,
+                access(),
+            ),
+            len,
+        )
+        .expect("insert span")
+    }
+
+    fn replace(set: &mut VirtualSet, start: usize, end: usize, hidden: &str, len: usize) -> SpanId {
+        set.add(
+            SpanSpec::replace(
+                CharRange::new(CharPos::new(start), CharPos::new(end)),
+                hidden,
+                None,
+                access(),
+            ),
+            len,
+        )
+        .expect("replace span")
+    }
+
+    #[test]
+    fn insert_span_projections_and_mapping() {
+        let display = Rope::from_str("abXYcd");
+        let mut spans = VirtualSet::default();
+        insert(&mut spans, 2, 4, display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_text(), "abcd");
+        assert_eq!(projection.real_text(), "abcd");
+        assert_eq!(projection.source_len(), 4);
+        assert_eq!(projection.real_len(), 4);
+
+        assert_eq!(
+            projection.source_of_display(CharPos::new(0)),
+            Some(SourcePos::new(0))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(2)),
+            Some(SourcePos::new(2))
+        );
+        assert_eq!(projection.source_of_display(CharPos::new(3)), None);
+        assert_eq!(
+            projection.source_of_display(CharPos::new(4)),
+            Some(SourcePos::new(2))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(5)),
+            Some(SourcePos::new(3))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(6)),
+            Some(SourcePos::new(4))
+        );
+
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(2)),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(3)),
+            Some(CharPos::new(5))
+        );
+
+        assert_eq!(
+            projection.real_of_display(CharPos::new(2)),
+            Some(RealPos::new(2))
+        );
+        assert_eq!(projection.real_of_display(CharPos::new(3)), None);
+        assert_eq!(
+            projection.real_of_display(CharPos::new(4)),
+            Some(RealPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_real(RealPos::new(2), RealBias::Before),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_real(RealPos::new(2), RealBias::After),
+            Some(CharPos::new(4))
+        );
+    }
+
+    #[test]
+    fn replace_span_projections_and_mapping() {
+        let display = Rope::from_str("abZcd");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 2, 3, "XY", display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_text(), "abXYcd");
+        assert_eq!(projection.real_text(), "abcd");
+        assert_eq!(projection.source_len(), 6);
+        assert_eq!(projection.real_len(), 4);
+
+        assert_eq!(
+            projection.source_of_display(CharPos::new(1)),
+            Some(SourcePos::new(1))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(2)),
+            Some(SourcePos::new(2))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(3)),
+            Some(SourcePos::new(4))
+        );
+        assert_eq!(
+            projection.source_of_display(CharPos::new(4)),
+            Some(SourcePos::new(5))
+        );
+
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(2)),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(projection.display_of_source(SourcePos::new(3)), None);
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(4)),
+            Some(CharPos::new(3))
+        );
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(5)),
+            Some(CharPos::new(4))
+        );
+
+        assert_eq!(
+            projection.source_of_display_clamped(CharPos::new(2)),
+            SourcePos::new(2)
+        );
+        assert_eq!(
+            projection.source_of_display_clamped(CharPos::new(3)),
+            SourcePos::new(4)
+        );
+    }
+
+    #[test]
+    fn clamps_positions_inside_virtual_text() {
+        let display = Rope::from_str("abZWcd");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 2, 4, "XY", display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_of_display(CharPos::new(3)), None);
+        assert_eq!(
+            projection.source_of_display_clamped(CharPos::new(3)),
+            SourcePos::new(2)
+        );
+    }
+
+    #[test]
+    fn empty_replace_keeps_hidden_source() {
+        let display = Rope::from_str("abc");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 1, 1, "XY", display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_text(), "aXYbc");
+        assert_eq!(projection.real_text(), "abc");
+        assert_eq!(projection.source_len(), 5);
+        assert_eq!(
+            projection.source_of_display(CharPos::new(1)),
+            Some(SourcePos::new(1))
+        );
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(1)),
+            Some(CharPos::new(1))
+        );
+        assert_eq!(
+            projection.display_of_source(SourcePos::new(3)),
+            Some(CharPos::new(1))
+        );
+    }
+
+    #[test]
+    fn rejects_overlap_and_empty_insert() {
+        let mut spans = VirtualSet::default();
+        insert(&mut spans, 2, 4, 6);
+        assert_eq!(
+            spans.add(
+                SpanSpec::insert(
+                    CharRange::new(CharPos::new(3), CharPos::new(5)),
+                    None,
+                    access()
+                ),
+                6
+            ),
+            Err(VirtualError::Overlap { start: 3 })
+        );
+        insert(&mut spans, 4, 6, 6);
+        assert_eq!(
+            spans.add(
+                SpanSpec::insert(
+                    CharRange::new(CharPos::new(5), CharPos::new(5)),
+                    None,
+                    access()
+                ),
+                6
+            ),
+            Err(VirtualError::EmptyInsert)
+        );
+    }
+
+    #[test]
+    fn adjusts_ranges_on_edits() {
+        let mut spans = VirtualSet::default();
+        let first = insert(&mut spans, 2, 4, 10);
+        let second = replace(&mut spans, 6, 8, "XY", 10);
+
+        spans.after_insert_gap(CharPos::new(0), 2);
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(4), CharPos::new(6))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(8), CharPos::new(10))
+        );
+
+        spans.after_insert_gap(CharPos::new(5), 1);
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(4), CharPos::new(7))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(9), CharPos::new(11))
+        );
+
+        spans.after_insert_virtual(first, 1).unwrap();
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(4), CharPos::new(8))
+        );
+
+        spans.after_delete(CharPos::new(0), CharPos::new(2));
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(2), CharPos::new(6))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(7), CharPos::new(9))
+        );
+    }
+
+    #[test]
+    fn normalizes_regions_at_boundaries_and_fallbacks() {
+        let mut spans = VirtualSet::default();
+        let enterable = spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(CharPos::new(2), CharPos::new(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                8,
+            )
+            .unwrap();
+        let strict = spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(CharPos::new(5), CharPos::new(7)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                8,
+            )
+            .unwrap();
+
+        assert_eq!(
+            spans.normalize_region(CharPos::new(3), Region::Real, 8),
+            (CharPos::new(2), Region::Real)
+        );
+        assert_eq!(
+            spans.normalize_region(CharPos::new(1), Region::Virtual(enterable), 8),
+            (CharPos::new(2), Region::Virtual(enterable))
+        );
+        assert_eq!(
+            spans.normalize_region(CharPos::new(6), Region::Virtual(strict), 8),
+            (CharPos::new(5), Region::Real)
+        );
+        spans.remove(enterable);
+        assert_eq!(
+            spans.normalize_region(CharPos::new(3), Region::Virtual(enterable), 8),
+            (CharPos::new(3), Region::Real)
+        );
+    }
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *seed >> 33
+    }
+
+    fn reference_texts(display: &Rope, spans: &VirtualSet) -> (String, String) {
+        let chars: Vec<char> = display.chars().collect();
+        let mut virtual_char = vec![false; chars.len()];
+        let mut hidden_at = vec![String::new(); chars.len() + 1];
+        for span in spans.iter() {
+            for index in span.range.start.get()..span.range.end.get() {
+                virtual_char[index] = true;
+            }
+            if let Some(hidden) = span.kind.hidden() {
+                hidden_at[span.range.start.get()].push_str(hidden);
+            }
+        }
+        let mut source = String::new();
+        let mut real = String::new();
+        for (index, ch) in chars.iter().enumerate() {
+            source.push_str(&hidden_at[index]);
+            if !virtual_char[index] {
+                source.push(*ch);
+                real.push(*ch);
+            }
+        }
+        source.push_str(&hidden_at[chars.len()]);
+        (source, real)
+    }
+
+    #[test]
+    fn random_projections_match_the_reference_model() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15;
+        for case in 0..300 {
+            let len = 1 + (next(&mut seed) % 40) as usize;
+            let text: String = (0..len)
+                .map(|index| (b'a' + (index % 26) as u8) as char)
+                .collect();
+            let display = Rope::from_str(&text);
+            let mut spans = VirtualSet::default();
+            let mut pos = (next(&mut seed) % 3) as usize;
+            while pos < len {
+                let span_len = 1 + (next(&mut seed) % 4) as usize;
+                if pos + span_len > len {
+                    break;
+                }
+                let range = CharRange::new(CharPos::new(pos), CharPos::new(pos + span_len));
+                let spec = if next(&mut seed) % 2 == 0 {
+                    SpanSpec::insert(range, None, access())
+                } else {
+                    let hidden_len = 1 + (next(&mut seed) % 3) as usize;
+                    let hidden: String = (0..hidden_len)
+                        .map(|_| (b'A' + (next(&mut seed) % 26) as u8) as char)
+                        .collect();
+                    SpanSpec::replace(range, hidden, None, access())
+                };
+                if spans.add(spec, len).is_err() {
+                    break;
+                }
+                pos += span_len + (next(&mut seed) % 3) as usize;
+            }
+
+            let projection = TextProjection::new(&display, &spans);
+            let (source, real) = reference_texts(&display, &spans);
+            assert_eq!(projection.source_text(), source, "case {case}");
+            assert_eq!(projection.real_text(), real, "case {case}");
+            assert_eq!(
+                projection.source_len(),
+                source.chars().count(),
+                "case {case}"
+            );
+            assert_eq!(projection.real_len(), real.chars().count(), "case {case}");
+
+            for gap in 0..=len {
+                let display_pos = CharPos::new(gap);
+                if let Some(source_pos) = projection.source_of_display(display_pos) {
+                    let back = projection.display_of_source(source_pos).unwrap_or_else(|| {
+                        panic!("case {case}: source {source_pos} has no display")
+                    });
+                    assert_eq!(
+                        projection.source_of_display(back),
+                        Some(source_pos),
+                        "case {case}: source round trip at display {gap}"
+                    );
+                }
+                if let Some(real_pos) = projection.real_of_display(display_pos) {
+                    for bias in [RealBias::Before, RealBias::After] {
+                        let back =
+                            projection
+                                .display_of_real(real_pos, bias)
+                                .unwrap_or_else(|| {
+                                    panic!("case {case}: real {real_pos} has no display")
+                                });
+                        assert_eq!(
+                            projection.real_of_display(back),
+                            Some(real_pos),
+                            "case {case}: real round trip at display {gap}, {bias:?}"
+                        );
+                    }
+                }
+            }
+
+            for source_pos in 0..=projection.source_len() {
+                if let Some(display_pos) = projection.display_of_source(SourcePos::new(source_pos))
+                {
+                    assert_eq!(
+                        projection.source_of_display(display_pos),
+                        Some(SourcePos::new(source_pos)),
+                        "case {case}: source {source_pos}"
+                    );
+                }
+            }
+
+            for real_pos in 0..=projection.real_len() {
+                for bias in [RealBias::Before, RealBias::After] {
+                    let display_pos = projection
+                        .display_of_real(RealPos::new(real_pos), bias)
+                        .unwrap_or_else(|| panic!("case {case}: real {real_pos} has no display"));
+                    assert_eq!(
+                        projection.real_of_display(display_pos),
+                        Some(RealPos::new(real_pos)),
+                        "case {case}: real {real_pos}, {bias:?}"
+                    );
+                }
+            }
+        }
+    }
+}

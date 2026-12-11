@@ -111,6 +111,10 @@ macro_rules! position {
 position!(CharPos, "ch");
 position!(BytePos, "B");
 position!(CellPos, "col");
+// Char index in the persisted source projection, not in the display buffer.
+position!(SourcePos, "src");
+// Char index in the real projection (display text with every virtual span removed).
+position!(RealPos, "real");
 
 /// Half-open char range.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
