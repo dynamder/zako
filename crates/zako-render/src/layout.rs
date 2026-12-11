@@ -104,10 +104,22 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                     })
                 })
                 .collect();
+            let span_faces: Vec<HighlightRun> = buffer
+                .spans
+                .overlapping(start, end)
+                .filter_map(|span| {
+                    span.face.map(|face| HighlightRun {
+                        start: span.range.start,
+                        end: span.range.end,
+                        face,
+                    })
+                })
+                .collect();
             let line_text = buffer.rope().slice(start.get()..end.get()).to_string();
             render_line(LineRender {
                 text: &line_text,
                 base: start,
+                span_faces: &span_faces,
                 highlight: &highlight,
                 diagnostics: &diagnostics,
                 overlays: &overlays,
@@ -136,6 +148,7 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 struct LineRender<'a> {
     text: &'a str,
     base: CharPos,
+    span_faces: &'a [HighlightRun],
     highlight: &'a [HighlightRun],
     diagnostics: &'a [HighlightRun],
     overlays: &'a [Overlay],
@@ -156,6 +169,7 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
     let LineRender {
         text,
         base,
+        span_faces,
         highlight,
         diagnostics,
         overlays,
@@ -215,14 +229,24 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
         visible += advance;
     }
 
-    if cells.is_empty() || (highlight.is_empty() && diagnostics.is_empty() && overlays.is_empty()) {
+    if cells.is_empty()
+        || (span_faces.is_empty()
+            && highlight.is_empty()
+            && diagnostics.is_empty()
+            && overlays.is_empty())
+    {
         return (out, Vec::new());
     }
 
     let mut faces = vec![None; cell_cursor];
-    let layers = highlight
+    let layers = span_faces
         .iter()
         .map(|run| (run.start.get()..run.end.get(), run.face))
+        .chain(
+            highlight
+                .iter()
+                .map(|run| (run.start.get()..run.end.get(), run.face)),
+        )
         .chain(
             diagnostics
                 .iter()
@@ -515,6 +539,32 @@ mod tests {
         let window = &frame.windows[0];
         assert!(window.lines[0].text.starts_with("def") || window.lines[0].text.len() <= 6);
         assert!(frame.cursor.is_some());
+    }
+
+    #[test]
+    fn virtual_span_face_paints_its_cells() {
+        use zako_core::virtuals::VirtualAccess;
+        use zako_core::{Color, Face};
+
+        let mut editor = editor_with("abcd\n", (20, 6));
+        let accent = editor.faces.define("hint", Face::fg(Color::Green));
+        let id = editor.current_buffer_id();
+        editor
+            .buffer_mut(id)
+            .unwrap()
+            .add_insert_span(
+                CharPos::new(2),
+                "XY",
+                Some(accent),
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+
+        let frame = build_frame(&editor);
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "abXYcd");
+        assert!(line.faces.iter().any(|run| run.face == accent
+            && run.cells == CellRange::new(CellPos::new(2), CellPos::new(4))));
     }
 
     #[test]

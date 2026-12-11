@@ -201,6 +201,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             })
         }
     });
+    prim(engine, &rt, "%virtual-count", |rt| {
+        move |buffer: usize| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .spans
+                .len())
+        }
+    });
     prim(engine, &rt, "%point-region", |rt| {
         move |buffer: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;

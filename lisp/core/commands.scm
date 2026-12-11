@@ -186,6 +186,31 @@
 (define (backward-word)
   (%buffer-move-word! (current-buffer) -1))
 
+;; Cross-region movement: compute the move in display space and switch to the
+;; region the target belongs to. Bound under C-c v.
+(define (forward-char-cross-region)
+  (%buffer-move-graphemes-display! (current-buffer) 1))
+
+(define (backward-char-cross-region)
+  (%buffer-move-graphemes-display! (current-buffer) -1))
+
+(define (next-line-cross-region)
+  (%buffer-move-vertical-display! (current-buffer) 1))
+
+(define (previous-line-cross-region)
+  (%buffer-move-vertical-display! (current-buffer) -1))
+
+(define (forward-word-cross-region)
+  (%buffer-move-word-display! (current-buffer) 1))
+
+(define (backward-word-cross-region)
+  (%buffer-move-word-display! (current-buffer) -1))
+
+(define (toggle-point-region)
+  (if (%toggle-point-region! (current-buffer))
+      #t
+      (message "No other region at point")))
+
 (define (beginning-of-buffer)
   (goto-char 0))
 
@@ -718,6 +743,21 @@
 (register-command! 'move-end-of-line "Move to line end." end-of-line)
 (register-command! 'forward-word "Move forward by one word." forward-word)
 (register-command! 'backward-word "Move backward by one word." backward-word)
+(register-command! 'forward-char-cross-region
+                   "Move into or across the next region." forward-char-cross-region)
+(register-command! 'backward-char-cross-region
+                   "Move into or across the previous region." backward-char-cross-region)
+(register-command! 'next-line-cross-region
+                   "Move to the next line across regions." next-line-cross-region)
+(register-command! 'previous-line-cross-region
+                   "Move to the previous line across regions." previous-line-cross-region)
+(register-command! 'forward-word-cross-region
+                   "Move a word across regions." forward-word-cross-region)
+(register-command! 'backward-word-cross-region
+                   "Move a word back across regions." backward-word-cross-region)
+(register-command! 'toggle-point-region
+                   "Switch the cursor to the region on the other side of a boundary."
+                   toggle-point-region)
 (register-command! 'move-beginning-of-buffer "Move to buffer start." beginning-of-buffer)
 (register-command! 'move-end-of-buffer "Move to buffer end." end-of-buffer)
 (register-command! 'scroll-up "Scroll forward a screenful." scroll-up)
@@ -764,17 +804,21 @@
 (register-command! 'view-messages "Show the *messages* log." view-messages)
 
 (provide
-  append-next-kill backward-char backward-kill-word backward-word
+  append-next-kill backward-char backward-char-cross-region backward-kill-word
+  backward-word backward-word-cross-region
   beginning-of-buffer beginning-of-line
   copy-region delete-backward-char delete-char
   delete-other-windows eval-last-sexp execute-extended-command find-file
-  backward-node describe-node forward-char forward-node forward-word
+  backward-node describe-node forward-char forward-char-cross-region
+  forward-node forward-word forward-word-cross-region
   handle-event handle-key indent-for-tab-command mark-node up-node
   insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
   kill-region kill-store kill-text kill-word last-command load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
-  move-end-of-line newline newline-and-indent next-line previous-line
-  recenter-top-bottom record-command! this-command view-messages
+  move-end-of-line newline newline-and-indent next-line
+  next-line-cross-region previous-line previous-line-cross-region
+  recenter-top-bottom record-command! this-command toggle-point-region
+  view-messages
   run-command running? save-buffer save-buffer-object save-buffers-and-quit
   scroll-down
   scroll-up self-insert set-mark-command set-running!

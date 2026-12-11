@@ -19,6 +19,14 @@
 
 ;; Mode-line content is UI policy, so it lives here. Rust only clips and
 ;; colours the string that Scheme writes into the window.
+(define (window-modeline-region buffer)
+  (if (> (%virtual-count buffer) 0)
+      (let ((region (%point-region buffer)))
+        (if region
+            (string-append "  [V" (number->string region) "]")
+            "  [R]"))
+      ""))
+
 (define (window-modeline-text window)
   (let* ((buffer (window-buffer window))
          (point (%buffer-point buffer))
@@ -29,7 +37,8 @@
       " " (%buffer-name buffer)
       "  " (%buffer-mode-name buffer)
       "  L" (number->string line) ":" (number->string col)
-      "  " modified)))
+      "  " modified
+      (window-modeline-region buffer))))
 
 (define (refresh-modelines)
   (for-each

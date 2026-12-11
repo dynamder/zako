@@ -19,7 +19,7 @@ use crate::highlight::HighlightLayer;
 use crate::ids::ClientId;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
-use crate::pos::{CellPos, CharPos, CharRange, SourcePos};
+use crate::pos::{CellPos, CharPos, CharRange, RealPos, SourcePos};
 use crate::undo::{Edit, UndoGroup, UndoLog, UndoTarget};
 use crate::virtuals::{
     Bias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
@@ -202,6 +202,14 @@ impl Buffer {
 
     pub fn display_of_source(&self, pos: SourcePos) -> Option<CharPos> {
         self.projection().display_of_source(pos)
+    }
+
+    pub fn real_of_display(&self, pos: CharPos) -> Option<RealPos> {
+        self.projection().real_of_display(pos)
+    }
+
+    pub fn display_of_real(&self, pos: RealPos, bias: Bias) -> Option<CharPos> {
+        self.projection().display_of_real(pos, bias)
     }
 
     pub fn point_region(&self) -> Region {
@@ -932,26 +940,17 @@ impl Buffer {
     }
 
     fn validate_group(&self, group: &UndoGroup, forward: bool) -> Result<()> {
-        let source = self.source_text();
-        let source_len = source.chars().count();
+        let source_len = self.source_len();
         for edit in &group.edits {
-            let expected = if forward {
-                &edit.removed
+            let expected_len = if forward {
+                edit.removed_len()
             } else {
-                &edit.inserted
+                edit.inserted_len()
             };
-            let expected_len = expected.chars().count();
             match edit.target {
                 UndoTarget::Source { offset, bias } => {
                     if offset > source_len || offset + expected_len > source_len {
                         return Err(CoreError::StaleUndoTarget);
-                    }
-                    if expected_len > 0 {
-                        let actual: String =
-                            source.chars().skip(offset).take(expected_len).collect();
-                        if &actual != expected {
-                            return Err(CoreError::StaleUndoTarget);
-                        }
                     }
                     let projection = self.projection();
                     if projection
@@ -975,16 +974,6 @@ impl Buffer {
                     let len = span.range.end - span.range.start;
                     if offset > len || offset + expected_len > len {
                         return Err(CoreError::StaleUndoTarget);
-                    }
-                    if expected_len > 0 {
-                        let start = span.range.start + offset;
-                        let actual = self
-                            .rope
-                            .slice(start.get()..start.get() + expected_len)
-                            .to_string();
-                        if &actual != expected {
-                            return Err(CoreError::StaleUndoTarget);
-                        }
                     }
                 }
             }
@@ -1162,104 +1151,337 @@ impl Buffer {
         ))
     }
 
-    pub fn move_graphemes(&mut self, delta: isize) -> CharPos {
-        let mut pos = self.point;
-        if delta >= 0 {
-            for _ in 0..delta {
-                pos = self.next_boundary(pos);
-            }
-        } else {
-            for _ in 0..(-delta) {
-                pos = self.prev_boundary(pos);
+    fn span_chain_starting_at(&self, pos: CharPos) -> Option<CharPos> {
+        let start = pos;
+        let mut pos = pos;
+        loop {
+            let next = self
+                .spans
+                .boundary_spans(pos)
+                .filter(|span| span.range.start == pos && span.range.end > pos)
+                .map(|span| span.range.end)
+                .max();
+            match next {
+                Some(end) if end > pos => pos = end,
+                _ => break,
             }
         }
-        self.point = pos;
+        if pos != start { Some(pos) } else { None }
+    }
+
+    fn next_real_boundary(&self, pos: CharPos) -> Option<CharPos> {
+        let mut pos = pos;
+        loop {
+            if let Some(end) = self.span_chain_starting_at(pos) {
+                pos = end;
+                continue;
+            }
+            let next = self.next_boundary(pos);
+            if next <= pos {
+                return None;
+            }
+            if let Some(end) = self.span_chain_starting_at(next) {
+                return Some(end);
+            }
+            if let Some(span) = self.spans.strictly_containing(next) {
+                pos = span.range.end;
+                continue;
+            }
+            return Some(next);
+        }
+    }
+
+    fn prev_real_boundary(&self, pos: CharPos) -> Option<CharPos> {
+        let mut pos = pos;
+        loop {
+            let skip = self
+                .spans
+                .boundary_spans(pos)
+                .filter(|span| span.range.end == pos && span.range.start < pos)
+                .map(|span| span.range.start)
+                .min();
+            if let Some(start) = skip
+                && start < pos
+            {
+                pos = start;
+                continue;
+            }
+            let prev = self.prev_boundary(pos);
+            if prev >= pos {
+                return None;
+            }
+            if let Some(span) = self.spans.strictly_containing(prev) {
+                pos = span.range.start;
+                continue;
+            }
+            return Some(prev);
+        }
+    }
+
+    pub fn move_graphemes(&mut self, delta: isize) -> CharPos {
+        let region = self.point_region;
+        let mut pos = self.point;
+        for _ in 0..delta.unsigned_abs() {
+            let next = match region {
+                Region::Virtual(id) => self.spans.get(id).and_then(|span| {
+                    if delta >= 0 {
+                        let next = self.next_boundary(pos);
+                        (next > pos && next <= span.range.end).then_some(next)
+                    } else {
+                        let prev = self.prev_boundary(pos);
+                        (prev < pos && prev >= span.range.start).then_some(prev)
+                    }
+                }),
+                Region::Real => {
+                    if delta >= 0 {
+                        self.next_real_boundary(pos)
+                    } else {
+                        self.prev_real_boundary(pos)
+                    }
+                }
+            };
+            match next {
+                Some(next) => pos = next,
+                None => break,
+            }
+        }
+        self.set_point_region(pos, region);
+        self.point
+    }
+
+    fn display_target(&self, pos: CharPos, forward: bool) -> (CharPos, Region) {
+        if let Some(span) = self.spans.strictly_containing(pos) {
+            if span.access.enterable() {
+                return (pos, Region::Virtual(span.id));
+            }
+            return if forward {
+                (span.range.end, Region::Real)
+            } else {
+                (span.range.start, Region::Real)
+            };
+        }
+        let boundary = if forward {
+            self.spans
+                .boundary_spans(pos)
+                .find(|span| span.range.start == pos && span.access.enterable())
+        } else {
+            self.spans
+                .boundary_spans(pos)
+                .find(|span| span.range.end == pos && span.access.enterable())
+        };
+        match boundary {
+            Some(span) => (pos, Region::Virtual(span.id)),
+            None => (pos, Region::Real),
+        }
+    }
+
+    pub fn move_graphemes_display(&mut self, delta: isize) -> CharPos {
+        if delta == 0 {
+            return self.point;
+        }
+        let forward = delta >= 0;
+        let mut pos = self.point;
+        for _ in 0..delta.unsigned_abs() {
+            pos = if forward {
+                self.next_boundary(pos)
+            } else {
+                self.prev_boundary(pos)
+            };
+        }
+        let (pos, region) = self.display_target(pos, forward);
+        self.set_point_region(pos, region);
         self.point
     }
 
     pub fn beginning_of_line(&mut self) -> CharPos {
-        let line = self.char_line(self.point);
-        let (start, _) = self.line_bounds(line);
-        self.point = start;
+        let region = self.point_region;
+        let pos = match region {
+            Region::Virtual(id) => self.spans.get(id).map(|span| {
+                let text: String = self
+                    .rope
+                    .slice(span.range.start.get()..span.range.end.get())
+                    .to_string();
+                let offset = self.point - span.range.start;
+                let (start, _) = line_bounds_text(&text, offset);
+                span.range.start + start
+            }),
+            Region::Real => {
+                let Some(offset) = self.real_of_display(self.point) else {
+                    return self.point;
+                };
+                let text = self.real_text();
+                let (start, _) = line_bounds_text(&text, offset.get());
+                self.projection()
+                    .display_of_real(RealPos::new(start), Bias::After)
+            }
+        };
+        if let Some(pos) = pos {
+            self.set_point_region(pos, region);
+        }
         self.point
     }
 
     pub fn end_of_line(&mut self) -> CharPos {
-        let line = self.char_line(self.point);
-        let (_, end) = self.line_bounds(line);
-        self.point = end;
+        let region = self.point_region;
+        let pos = match region {
+            Region::Virtual(id) => self.spans.get(id).map(|span| {
+                let text: String = self
+                    .rope
+                    .slice(span.range.start.get()..span.range.end.get())
+                    .to_string();
+                let offset = self.point - span.range.start;
+                let (_, end) = line_bounds_text(&text, offset);
+                span.range.start + end
+            }),
+            Region::Real => {
+                let Some(offset) = self.real_of_display(self.point) else {
+                    return self.point;
+                };
+                let text = self.real_text();
+                let (_, end) = line_bounds_text(&text, offset.get());
+                self.projection()
+                    .display_of_real(RealPos::new(end), Bias::Before)
+            }
+        };
+        if let Some(pos) = pos {
+            self.set_point_region(pos, region);
+        }
         self.point
     }
 
-    /// Move `delta` visual lines, trying to keep the display column.
+    /// Move `delta` visual lines inside the current region, trying to keep the
+    /// display column.
     pub fn move_vertical(&mut self, delta: isize, tab_width: usize) -> CharPos {
-        let line = self.char_line(self.point) as isize;
-        let target = (line + delta).clamp(0, self.line_count().saturating_sub(1) as isize) as usize;
-        if target == line as usize {
+        if delta == 0 {
             return self.point;
         }
-        let column = self.display_col(self.point, tab_width).get();
-        let (start, end) = self.line_bounds(target);
-        let slice = self.rope.slice(start.get()..end.get()).to_string();
-        let mut pos = start;
-        let mut column_now = 0;
-        for grapheme in slice.graphemes(true) {
-            let width = if grapheme == "\t" {
-                tab_width.max(1) - (column_now % tab_width.max(1))
-            } else {
-                UnicodeWidthStr::width(grapheme)
-            };
-            if column_now + width > column {
-                break;
+        let region = self.point_region;
+        match region {
+            Region::Virtual(id) => {
+                let Some(span) = self.spans.get(id) else {
+                    return self.point;
+                };
+                let text: String = self
+                    .rope
+                    .slice(span.range.start.get()..span.range.end.get())
+                    .to_string();
+                let offset = self.point - span.range.start;
+                let target = vertical_offset(&text, offset, delta, tab_width);
+                self.set_point_region(span.range.start + target, region);
             }
-            column_now += width;
-            pos += grapheme.chars().count();
+            Region::Real => {
+                let Some(offset) = self.real_of_display(self.point) else {
+                    return self.point;
+                };
+                let text = self.real_text();
+                let target = vertical_offset(&text, offset.get(), delta, tab_width);
+                let Some(display) = self
+                    .projection()
+                    .display_of_real(RealPos::new(target), vertical_bias(delta))
+                else {
+                    return self.point;
+                };
+                self.set_point_region(display, region);
+            }
         }
-        self.point = pos;
+        self.point
+    }
+
+    pub fn move_vertical_display(&mut self, delta: isize, tab_width: usize) -> CharPos {
+        if delta == 0 {
+            return self.point;
+        }
+        let text = self.text();
+        let target = vertical_offset(&text, self.point.get(), delta, tab_width);
+        let (pos, region) = self.display_target(CharPos::new(target), delta >= 0);
+        self.set_point_region(pos, region);
         self.point
     }
 
     /// Simple word movement: runs of alphanumeric/underscore are one word.
-    /// Scans the rope directly so large buffers do not need a full copy.
     pub fn move_word(&mut self, direction: isize) -> CharPos {
-        let len = self.len();
-        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let mut pos = self.point;
-        if direction >= 0 {
-            while pos.get() < len && !is_word(self.rope.char(pos.get())) {
-                pos += 1;
+        let region = self.point_region;
+        match region {
+            Region::Virtual(id) => {
+                let Some(span) = self.spans.get(id) else {
+                    return self.point;
+                };
+                let text: String = self
+                    .rope
+                    .slice(span.range.start.get()..span.range.end.get())
+                    .to_string();
+                let offset = self.point - span.range.start;
+                let target = word_offset(&text, offset, direction);
+                self.set_point_region(span.range.start + target, region);
             }
-            while pos.get() < len && is_word(self.rope.char(pos.get())) {
-                pos += 1;
-            }
-        } else {
-            while pos > CharPos::ZERO && !is_word(self.rope.char(pos.get() - 1)) {
-                pos -= 1;
-            }
-            while pos > CharPos::ZERO && is_word(self.rope.char(pos.get() - 1)) {
-                pos -= 1;
+            Region::Real => {
+                let Some(offset) = self.real_of_display(self.point) else {
+                    return self.point;
+                };
+                let text = self.real_text();
+                let target = word_offset(&text, offset.get(), direction);
+                let Some(display) = self
+                    .projection()
+                    .display_of_real(RealPos::new(target), vertical_bias(direction))
+                else {
+                    return self.point;
+                };
+                self.set_point_region(display, region);
             }
         }
-        self.point = pos;
+        self.point
+    }
+
+    pub fn move_word_display(&mut self, direction: isize) -> CharPos {
+        let text = self.text();
+        let target = word_offset(&text, self.point.get(), direction);
+        let (pos, region) = self.display_target(CharPos::new(target), direction >= 0);
+        self.set_point_region(pos, region);
         self.point
     }
 
     pub fn delete_backward(&mut self) -> Result<Option<String>> {
-        if self.point == CharPos::ZERO {
+        let region = self.point_region;
+        let start = match region {
+            Region::Virtual(id) => {
+                let Some(span) = self.spans.get(id) else {
+                    return Ok(None);
+                };
+                let prev = self.prev_boundary(self.point);
+                if prev >= self.point || prev < span.range.start {
+                    None
+                } else {
+                    Some(prev)
+                }
+            }
+            Region::Real => self.prev_real_boundary(self.point),
+        };
+        let Some(start) = start else {
             return Ok(None);
-        }
-        let start = self.prev_boundary(self.point);
-        let removed = self.delete(start, self.point)?;
-        Ok(Some(removed))
+        };
+        self.delete_region(start, self.point, region).map(Some)
     }
 
     pub fn delete_forward(&mut self) -> Result<Option<String>> {
-        if self.point >= self.end() {
+        let region = self.point_region;
+        let end = match region {
+            Region::Virtual(id) => {
+                let Some(span) = self.spans.get(id) else {
+                    return Ok(None);
+                };
+                let next = self.next_boundary(self.point);
+                if next <= self.point || next > span.range.end {
+                    None
+                } else {
+                    Some(next)
+                }
+            }
+            Region::Real => self.next_real_boundary(self.point),
+        };
+        let Some(end) = end else {
             return Ok(None);
-        }
-        let end = self.next_boundary(self.point);
-        let removed = self.delete(self.point, end)?;
-        Ok(Some(removed))
+        };
+        self.delete_region(self.point, end, region).map(Some)
     }
 
     pub fn save(&mut self) -> Result<usize> {
@@ -1351,6 +1573,97 @@ impl Buffer {
     pub fn mode_name(&self) -> &str {
         &self.mode_name
     }
+}
+
+fn vertical_bias(delta: isize) -> Bias {
+    if delta >= 0 {
+        Bias::After
+    } else {
+        Bias::Before
+    }
+}
+
+fn line_bounds_text(text: &str, offset: usize) -> (usize, usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let offset = offset.min(chars.len());
+    let start = chars[..offset]
+        .iter()
+        .rposition(|ch| *ch == '\n')
+        .map(|index| index + 1)
+        .unwrap_or(0);
+    let end = chars[offset..]
+        .iter()
+        .position(|ch| *ch == '\n')
+        .map(|index| offset + index)
+        .unwrap_or(chars.len());
+    (start, end)
+}
+
+fn vertical_offset(text: &str, offset: usize, delta: isize, tab_width: usize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let offset = offset.min(len);
+    if len == 0 {
+        return 0;
+    }
+    let mut starts = vec![0];
+    let mut ends = Vec::new();
+    for (index, ch) in chars.iter().enumerate() {
+        if *ch == '\n' {
+            ends.push(index);
+            starts.push(index + 1);
+        }
+    }
+    ends.push(len);
+    let line = starts
+        .partition_point(|start| *start <= offset)
+        .saturating_sub(1);
+    let target = (line as isize + delta).clamp(0, starts.len() as isize - 1) as usize;
+    if target == line {
+        return offset;
+    }
+    let before: String = chars[starts[line]..offset].iter().collect();
+    let column = crate::grapheme::display_width_with_tabs(&before, tab_width);
+    let line_text: String = chars[starts[target]..ends[target]].iter().collect();
+    let mut pos = starts[target];
+    let mut column_now = 0;
+    let tab_width = tab_width.max(1);
+    for grapheme in line_text.graphemes(true) {
+        let width = if grapheme == "\t" {
+            tab_width - (column_now % tab_width)
+        } else {
+            UnicodeWidthStr::width(grapheme)
+        };
+        if column_now + width > column {
+            break;
+        }
+        column_now += width;
+        pos += grapheme.chars().count();
+    }
+    pos
+}
+
+fn word_offset(text: &str, offset: usize, direction: isize) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut pos = offset.min(len);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    if direction >= 0 {
+        while pos < len && !is_word(chars[pos]) {
+            pos += 1;
+        }
+        while pos < len && is_word(chars[pos]) {
+            pos += 1;
+        }
+    } else {
+        while pos > 0 && !is_word(chars[pos - 1]) {
+            pos -= 1;
+        }
+        while pos > 0 && is_word(chars[pos - 1]) {
+            pos -= 1;
+        }
+    }
+    pos
 }
 
 #[cfg(test)]
@@ -1746,6 +2059,171 @@ mod tests {
         assert_eq!(buffer.point_region(), Region::Real);
         assert_eq!(buffer.set_point_region(p(1), Region::Virtual(span)), p(2));
         assert_eq!(buffer.point_region(), Region::Virtual(span));
+    }
+
+    #[test]
+    fn real_movement_skips_virtual_spans() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(1));
+
+        assert_eq!(buffer.point_region(), Region::Real);
+        assert_eq!(buffer.move_graphemes(1), p(4));
+        assert_eq!(buffer.move_graphemes(-1), p(1));
+    }
+
+    #[test]
+    fn virtual_movement_stays_inside_the_span() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point_region(p(2), Region::Virtual(span));
+
+        assert_eq!(buffer.move_graphemes(3), p(4));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+        assert_eq!(buffer.move_graphemes(-1), p(3));
+    }
+
+    #[test]
+    fn cross_region_grapheme_movement_enters_and_leaves() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(2));
+
+        assert_eq!(buffer.move_graphemes_display(1), p(3));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+        assert_eq!(buffer.move_graphemes_display(1), p(4));
+        assert_eq!(buffer.point_region(), Region::Real);
+    }
+
+    #[test]
+    fn single_character_spans_are_skipped_by_cross_region_grapheme_movement() {
+        let mut buffer = Buffer::from_text("t", "abXcd");
+        buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(3)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(2));
+
+        assert_eq!(buffer.move_graphemes_display(1), p(3));
+        assert_eq!(buffer.point_region(), Region::Real);
+    }
+
+    #[test]
+    fn toggle_cycles_between_real_and_enterable_spans() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(2));
+
+        assert!(buffer.toggle_point_region());
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+        assert!(buffer.toggle_point_region());
+        assert_eq!(buffer.point_region(), Region::Real);
+    }
+
+    #[test]
+    fn region_local_delete_skips_other_regions() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(CharRange::new(p(2), p(4)), None, VirtualAccess::Editable),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(4));
+        buffer.point_region = Region::Real;
+
+        assert_eq!(buffer.delete_backward().unwrap(), Some("b".to_string()));
+        assert_eq!(buffer.text(), "aXYcd");
+        assert_eq!(buffer.source_text(), "acd");
+        assert!(buffer.spans.get(span).is_some());
+    }
+
+    #[test]
+    fn virtual_vertical_movement_uses_the_span_text() {
+        let mut buffer = Buffer::from_text("t", "abX\nYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(5)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point_region(p(2), Region::Virtual(span));
+
+        assert_eq!(buffer.move_vertical(1, 8), p(4));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+    }
+
+    #[test]
+    fn real_word_movement_skips_virtual_spans() {
+        let mut buffer = Buffer::from_text("t", "abXY cd");
+        buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(0));
+
+        assert_eq!(buffer.move_word(1), p(4));
+        assert_eq!(buffer.point_region(), Region::Real);
     }
 
     #[test]

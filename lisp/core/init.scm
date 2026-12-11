@@ -49,6 +49,15 @@
   (define-key global-map (kbd "M-v") 'scroll-down)
   (define-key global-map (kbd "C-l") 'recenter)
 
+  ;; Cross-region movement (C-v/M-v stay scroll-up/down).
+  (define-key global-map (kbd "C-c v C-f") 'forward-char-cross-region)
+  (define-key global-map (kbd "C-c v C-b") 'backward-char-cross-region)
+  (define-key global-map (kbd "C-c v C-n") 'next-line-cross-region)
+  (define-key global-map (kbd "C-c v C-p") 'previous-line-cross-region)
+  (define-key global-map (kbd "C-c v M-f") 'forward-word-cross-region)
+  (define-key global-map (kbd "C-c v M-b") 'backward-word-cross-region)
+  (define-key global-map (kbd "C-c v C-SPC") 'toggle-point-region)
+
   ;; Editing
   (define-key global-map (kbd "C-d") 'delete-char)
   (define-key global-map (kbd "Backspace") 'delete-backward-char)

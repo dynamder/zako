@@ -420,6 +420,34 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(buffer.move_word(direction).get())
         }
     });
+    prim(engine, &rt, "%buffer-move-graphemes-display!", |rt| {
+        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id).map_err(core_err)?;
+            Ok(buffer.move_graphemes_display(delta).get())
+        }
+    });
+    prim(engine, &rt, "%buffer-move-vertical-display!", |rt| {
+        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
+            let mut editor = rt.editor.lock();
+            let tab_width = editor.options.tab_width;
+            let buffer = editor.buffer_mut(id).map_err(core_err)?;
+            Ok(buffer.move_vertical_display(delta, tab_width).get())
+        }
+    });
+    prim(engine, &rt, "%buffer-move-word-display!", |rt| {
+        move |id: usize, direction: i64| -> Result<usize, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let direction = if direction < 0 { -1 } else { 1 };
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id).map_err(core_err)?;
+            Ok(buffer.move_word_display(direction).get())
+        }
+    });
     prim(engine, &rt, "%buffer-beginning-of-line!", |rt| {
         move |id: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;

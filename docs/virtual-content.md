@@ -4,7 +4,10 @@
 > `Region` normalize；`Buffer` 接入 `spans` / `point_region` / `source_version`，
 > 保存与 `source_text()` 走投影；region 局部 `insert_region` / `delete_region`，
 > 以及 `Source{offset,bias}` / `Virtual{span,offset}` 的路由 undo。
-> P2（原语/键位）、P3（Replace 功能）、P4（语言层）、P5（demo）仍待做。
+> P2a/P2b 已落地：provider 增删/替换 span、`%virtual-*` / `%source-*` 原语、
+> `C-c v` 跨区域移动与边界切换、region 局部的 grapheme/word/line 移动和
+> Backspace/Delete、span face 渲染、mode-line region 标签、collab 脚本。
+> P2c（range 命令 region 局部）、P3、P4、P5 仍待做。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -474,6 +477,7 @@ struct RoutedEdit {
   ```scheme
   (%region-prev-boundary buffer pos region) -> pos
   (%region-next-boundary buffer pos region) -> pos
+  (%virtual-count      buffer) -> integer
   ```
 - 新增 display 空间变体，供 `C-c v` 命令使用；它们同时更新 point 和 region：
   ```scheme
@@ -606,13 +610,14 @@ undo 栈并报错，不做半执行。
 | 阶段 | 内容 | 退出条件 |
 |---|---|---|
 | P1 | `VirtualSet` + 区间调整 + display/source/real 投影 + region 状态与 normalize + 路由 undo + 版本拆分 | 已完成；无 span 时现有测试全绿，投影/映射属性测试通过 |
-| P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | collab 脚本覆盖进出 region、编辑隔离、undo、保存 |
+| P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | 已完成移动/键位/face/mode-line/编辑；range 命令待做 |
 | P3 | `Replace` + hidden + 折叠/占位 + 恢复 | 保存写回 hidden；remove 恢复；region 状态正确 |
 | P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | fake server、高亮、搜索测试通过 |
 | P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 人工可跑；`design.md` / `language.md` / `impl.md` 更新 |
 
 P1 是核心重写，先在 `zako-core` 内用参考模型做属性测试，再改 `Buffer`；
-每一步保持“无 span 时行为等于现状”。P1c 的 region 编辑与路由 undo 已落地，
+每一步保持“无 span 时行为等于现状”。P1c 的 region 编辑与路由 undo 已落地；P2b 的跨区域移动、边界切换、
+region 局部 grapheme/word/line 与 Backspace、span face、mode-line 标签已落地。
 新增测试覆盖 Real delete 跳过 span、virtual edit 不改 source、只读拒绝、
 provider 位移后的光标恢复和 span 消失后的 undo 预校验失败。
 
