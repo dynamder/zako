@@ -66,10 +66,16 @@ impl Workspace {
     /// 受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`），而 rustdoc 的
     /// doctest 临时目录、rustc 的中间文件都走 `TMP`/`TEMP`。工作区内可写，
     /// 也方便一起清理；建不出来就退回继承的环境。
+    ///
+    /// 钉住的目录在 workspace 内，所以原始临时目录另记进 `ZAKO_HOST_TEMP`，
+    /// 给需要 workspace 外文件的集成测试用。
     pub fn pin_temp(&self, command: &mut Command) {
         let dir = self.temp_dir();
         if std::fs::create_dir_all(&dir).is_ok() {
-            command.env("TMP", &dir).env("TEMP", &dir);
+            command
+                .env("ZAKO_HOST_TEMP", std::env::temp_dir())
+                .env("TMP", &dir)
+                .env("TEMP", &dir);
         }
     }
 

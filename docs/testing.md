@@ -115,6 +115,9 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 - 二进制编码、超大文件由 Rust 测试先写进 `target/`，再调用对应 collab 脚本；
   脚本用 `file-exists?` 判断是否执行，这样单独跑整个 collab 目录也不会失败。
 - 临时目录统一 `target/`，CI 不提交。
+- 需要 workspace 外路径的夹具（如 LSP 越界写入用例）用 Rust 测试写进
+  `ZAKO_HOST_TEMP` 指向的目录：`cargo xtask` 把 `TMP`/`TEMP` 钉在 `target/tmp`
+  后仍在 workspace 内，所以另记原始临时目录；裸 `cargo test` 直接用系统临时目录。
 
 ### 2.5 LSP
 

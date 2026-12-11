@@ -431,7 +431,9 @@ cargo build --offline -p zako
 受限的 Windows 会话可能拒绝写系统临时目录（`os error 5`）。两处都避开了：
 
 - `cargo xtask` 把子进程的 `TMP`/`TEMP` 钉在 `target/tmp/`——rustdoc 的 doctest
-  临时目录（`rustdoctestXXXXXX`）、rustc 与 cargo 的中间文件都走这里；
+  临时目录（`rustdoctestXXXXXX`）、rustc 与 cargo 的中间文件都走这里；原始临时
+  目录另记在 `ZAKO_HOST_TEMP`，因为钉住的目录在 workspace 内，而越界写入用例
+  需要 workspace 外的夹具；
 - `cargo xtask` 同时给 `cargo` 子进程注入 `STEEL_HOME=target/steel-home`，
   测试进程因此不需要在运行时 `set_var`；
 - 单元测试自己的临时目录固定在 `target/test-tmp/`，见

@@ -2,7 +2,7 @@
 
 mod support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use support::{root, zako_binary};
@@ -872,6 +872,26 @@ fn daemon_interrupt_stops_a_running_eval() {
     }
 }
 
+/// A collab fixture that must stay outside the workspace root. `cargo xtask`
+/// pins `TMP`/`TEMP` inside `target/tmp`, so use the host temp it records.
+fn outside_workspace_file(name: &str) -> PathBuf {
+    let root = root();
+    let host = std::env::var_os("ZAKO_HOST_TEMP").map(PathBuf::from);
+    host.into_iter()
+        .chain(std::iter::once(std::env::temp_dir()))
+        .find(|dir| !is_inside(&root, dir))
+        .unwrap_or_else(|| {
+            panic!("no temp dir outside the workspace: set ZAKO_HOST_TEMP or run via cargo xtask")
+        })
+        .join(name)
+}
+
+fn is_inside(root: &Path, path: &Path) -> bool {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    path.starts_with(root)
+}
+
 #[test]
 fn collab_scheme_tests_pass() {
     let dir = root().join("lisp/tests/collab");
@@ -888,8 +908,7 @@ fn collab_scheme_tests_pass() {
     assert!(!scripts.is_empty(), "no collab tests");
 
     let python = python_command();
-    let secret =
-        std::env::temp_dir().join(format!("zako-collab-secret-{}.txt", std::process::id()));
+    let secret = outside_workspace_file(&format!("zako-collab-secret-{}.txt", std::process::id()));
     let secret_text = "ZAKO-COLLAB-SECRET-9f3c";
     std::fs::write(&secret, format!("{secret_text}\n")).expect("write secret fixture");
 
