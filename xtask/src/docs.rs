@@ -967,9 +967,7 @@ impl Renderer {
         widths: &[usize],
         indent: usize,
     ) {
-        for (index, row) in header
-            .iter()
-            .map(std::slice::from_ref)
+        for (index, row) in std::iter::once(header)
             .chain(rows.iter().map(Vec::as_slice))
             .enumerate()
         {
@@ -1439,6 +1437,23 @@ mod tests {
             resolve_target("https://example.com", "manual", &ids),
             "url:https://example.com"
         );
+    }
+
+    #[test]
+    fn aligned_table_header_stays_on_one_row() {
+        let header = vec![
+            vec![Inline::Text("字段".into())],
+            vec![Inline::Text("含义".into())],
+        ];
+        let rows = vec![vec![
+            vec![Inline::Text("mode".into())],
+            vec![Inline::Text("literal".into())],
+        ]];
+        let mut renderer = Renderer::new(76);
+        renderer.render_blocks(&[Block::Table { header, rows }], 0);
+        let first = renderer.text.lines().next().unwrap();
+        assert!(first.contains("字段") && first.contains("含义"), "{first}");
+        assert!(!first.contains('+'), "{first}");
     }
 
     #[test]
