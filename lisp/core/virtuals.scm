@@ -27,6 +27,9 @@
 (define (virtual-span-at buffer pos)
   (%virtual-span-at buffer pos))
 
+(define (virtual-spans buffer)
+  (%virtual-spans buffer))
+
 (define (source-text buffer)
   (%source-text buffer))
 
@@ -75,4 +78,4 @@
   region-end region-line-bounds region-substring selection-region
   set-point-region! source-line-range source-pos source-text toggle-point-region!
   virtual-insert virtual-policy! virtual-range virtual-remove virtual-span-at
-  virtual-text virtual-replace)
+  virtual-spans virtual-text virtual-replace)

@@ -334,6 +334,7 @@ crossterm 在 raw 模式下对字节的改写：
 | 退格 | `DEL` / `C-h`（终端擦除字符为 `^H` 时） | `Backspace` 与 `C-h` 都绑 `delete-backward-char` | 复刻 Emacs `normal-erase-is-backspace` 对 `erase=^H` 终端的处理 |
 | 取消 | `ESC ESC ESC` | `Esc`、`C-g` | 终端里 Esc 是独立命名键；Emacs 的三连 Esc 在终端上同样受 ESC 前缀影响 |
 | 结构节点移动 | `C-M-n/p/u` = 前进列表 / 后退列表 / 上一层列表 | `C-M-n/p/u` = forward-node / backward-node / up-node | Emacs 没有通用语法节点导航；`C-M-u` 语义与上一层一致 |
+| 虚拟内容 | Emacs 无对应功能 | `C-c v` 前缀：跨区移动、作者命令；`C-c C-f` 折叠 | `C-c v` 是新增 global prefix，避开 `C-v` / `M-v` 的翻页 |
 | scm-mode 的 `C-c` 命令组 | scheme-mode 的 binding 更杂 | `C-c C-e/r/b/l/k/p/i` | 这些是 zako 特有的求值/加载命令 |
 
 #### 层级沿用 Emacs

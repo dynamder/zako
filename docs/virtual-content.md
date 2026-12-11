@@ -17,6 +17,7 @@
 > hint，Virtual 只在 span 内匹配，替换用 region 局部删除/插入。
 > P5 已落地：`fold-toggle` / `fold-open-all` 用 `Replace` span 做 source-preserving
 > 折叠，demo 见 `lisp/demo/fold.scm`。
+> 作者命令已落地：`C-c v i/v/r/t/d/n/p` 提供插入、虚拟化、实体化、删除和跳转。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -355,6 +356,28 @@ Virtual 里只插入换行，不调用 source-based indent。
   写回文件；嵌套/重叠折叠由 `VirtualSet` 的 overlap 校验拒绝。
 - v1 不支持嵌套折叠；`folds` 的 source 行号直接来自 LSP/tree-sitter。
 
+### 6.9 作者命令与键位
+
+| 键 | 命令 | 行为 |
+|---|---|---|
+| `C-c v i` | `insert-virtual-content` | 在 point 插入可编辑/可进入的 `Insert` span，文本从 minibuffer 读取 |
+| `C-c v v` | `virtualize-region` | 把选区（无选区时当前行）转成同文本的 `Replace` span；source 不变 |
+| `C-c v r` | `realize-virtual-region` | 把 point 处 span 的当前 display 文本写入真实 source，再删除 span |
+| `C-c v t` | `toggle-virtual-region` | point 在 span 上则 realize，否则 virtualize |
+| `C-c v d` | `delete-virtual-region` | 删除 point 处 span；`Replace` 恢复 hidden，`Insert` 丢弃虚拟文本 |
+| `C-c v n` / `p` | `next-/previous-virtual-region` | 按 display 起点跳到下/上一个 span，循环；可进入的 span 同时切到 Virtual |
+
+- `virtualize-region` 只处理纯 Real 区域：区域内已有 span 时拒绝，避免把 hint/折叠
+  吸收进新 `Replace`；空区域也拒绝。
+- `realize` 与 `delete` 不同：`realize` 保留当前虚拟文本并把它变成 source；
+  `delete` 对 `Replace` 是撤销（恢复 hidden），对 `Insert` 是丢弃文本。
+- `realize` 只有在 display 文本与 hidden 不同时才产生 source 编辑；相同则只是
+  移除 span，不置 `modified`。`realize` 一个 `Insert` span 会把它的文本写成真实
+  source，这是“接受虚拟内容”的显式操作。
+- 跳转需要枚举 span，因此新增 `%virtual-spans`；输出按 display 起点排序。
+- 这些命令只做视图/作者操作，不改变“provider 刷新不进 undo”的约定；`realize`
+  产生的真实文本编辑正常进 undo。
+
 ## 7. undo
 
 现有 `UndoLog` 存 display 下标，provider 刷新会让下标错位，所以改成**路由后的
@@ -503,6 +526,7 @@ struct RoutedEdit {
   (%region-next-boundary buffer pos region) -> pos
   (%virtual-count      buffer) -> integer
   (%virtual-range      buffer id) -> #(start end) | #()
+  (%virtual-spans      buffer) -> #(#(id start end enterable) ...)
   (%source-line-range  buffer line) -> #(start end) | #()  ; 不含行尾换行
   ```
 - 新增 display 空间变体，供 `C-c v` 命令使用；它们同时更新 point 和 region：
@@ -523,6 +547,10 @@ next-line-cross-region     previous-line-cross-region
 forward-word-cross-region  backward-word-cross-region
 toggle-point-region
 fold-toggle                fold-open-all
+insert-virtual-content     virtualize-region
+realize-virtual-region     toggle-virtual-region
+delete-virtual-region      next-virtual-region
+previous-virtual-region
 ```
 
 `lisp/core/init.scm`：
@@ -535,6 +563,13 @@ fold-toggle                fold-open-all
 (define-key global-map (kbd "C-c v M-f") 'forward-word-cross-region)
 (define-key global-map (kbd "C-c v M-b") 'backward-word-cross-region)
 (define-key global-map (kbd "C-c v C-SPC") 'toggle-point-region)
+(define-key global-map (kbd "C-c v i") 'insert-virtual-content)
+(define-key global-map (kbd "C-c v v") 'virtualize-region)
+(define-key global-map (kbd "C-c v r") 'realize-virtual-region)
+(define-key global-map (kbd "C-c v t") 'toggle-virtual-region)
+(define-key global-map (kbd "C-c v d") 'delete-virtual-region)
+(define-key global-map (kbd "C-c v n") 'next-virtual-region)
+(define-key global-map (kbd "C-c v p") 'previous-virtual-region)
 (define-key global-map (kbd "C-c C-f") 'fold-toggle)
 ```
 
@@ -616,6 +651,8 @@ undo 栈并报错，不做半执行。
 - `C-k` 在 Real 里不删 hint，在 Virtual 里只删 span 文本；跨 region `C-w` 报错；
 - `C-c C-f` 折叠后 display 是 `…\n`、source 完整；再按一次展开恢复；折叠不置
   modified，保存写回 hidden，Real 搜索看不到 hidden；`fold-open-all` 清理多个折叠；
+- `C-c v i` 插入的文本只出现在 display；`C-c v v` 行虚拟化后 display/source 相同；
+  `C-c v r` 把虚拟编辑写入 source，`C-c v d` 恢复 hidden；`C-c v n/p` 循环跳转；
 - replace + remove 后 display/source/real 都恢复；
 - 保存到 `target/` 后读文件断言虚拟内容不在、hidden 在；
 - 两个 provider 的 span 互不清理（`virtual-refresh!` 按 key）。
@@ -675,6 +712,7 @@ provider 位移后的光标恢复和 span 消失后的 undo 预校验失败。
 - `lisp/core/commands.scm`、`lisp/core/init.scm`：`*-cross-region` 命令与 `C-c v` 键位；
 - `lisp/core/virtuals.scm`：薄封装与 `virtual-refresh!`；
 - `lisp/core/fold.scm`：`fold-toggle` / `fold-open-all`、buffer-local 折叠表；
+- `lisp/core/virtual-commands.scm`：插入、虚拟化、实体化、删除与 span 跳转；
 - `lisp/demo/fold.scm`：可 dump-frame 的折叠 demo；
 - `lisp/core/window.scm`：mode-line 的 `[R]` / `[V<id>]`；
 - `crates/zako-lang/src/*`、`crates/zako-lsp-host/src/*`：source 投影接入；

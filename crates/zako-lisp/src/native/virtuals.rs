@@ -352,6 +352,27 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .get())
         }
     });
+    prim(engine, &rt, "%virtual-spans", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let editor = rt.editor.lock();
+            let target = editor.buffer(buffer).map_err(core_err)?;
+            Ok(vector(
+                target
+                    .spans
+                    .iter()
+                    .map(|span| {
+                        vector(vec![
+                            n(span.id.get() as usize),
+                            n(span.range.start.get()),
+                            n(span.range.end.get()),
+                            SteelVal::BoolV(span.access.enterable()),
+                        ])
+                    })
+                    .collect(),
+            ))
+        }
+    });
     prim(engine, &rt, "%virtual-count", |rt| {
         move |buffer: usize| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;

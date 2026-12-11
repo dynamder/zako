@@ -18,6 +18,7 @@
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "commands.scm")
+(require "virtual-commands.scm")
 (require "isearch.scm")
 (require "query-replace.scm")
 (require "tasks.scm")
@@ -58,6 +59,13 @@
   (define-key global-map (kbd "C-c v M-f") 'forward-word-cross-region)
   (define-key global-map (kbd "C-c v M-b") 'backward-word-cross-region)
   (define-key global-map (kbd "C-c v C-SPC") 'toggle-point-region)
+  (define-key global-map (kbd "C-c v i") 'insert-virtual-content)
+  (define-key global-map (kbd "C-c v v") 'virtualize-region)
+  (define-key global-map (kbd "C-c v r") 'realize-virtual-region)
+  (define-key global-map (kbd "C-c v t") 'toggle-virtual-region)
+  (define-key global-map (kbd "C-c v d") 'delete-virtual-region)
+  (define-key global-map (kbd "C-c v n") 'next-virtual-region)
+  (define-key global-map (kbd "C-c v p") 'previous-virtual-region)
 
   ;; Editing
   (define-key global-map (kbd "C-d") 'delete-char)
