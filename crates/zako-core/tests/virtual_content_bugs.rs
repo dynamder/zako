@@ -1,9 +1,6 @@
-//! Known virtual-content defects, expressed as executable tests.
-//!
-//! Each test asserts the behavior `docs/virtual-content.md` promises. They are
-//! expected to fail until the corresponding item in
-//! `docs/audit-2026-12-11-virtual-content.md` is fixed; this suite is
-//! intentionally red.
+//! Regression tests for virtual-content defects fixed after the 2026-12-11
+//! audit. Each test asserts the behavior `docs/virtual-content.md` promises.
+//! See `docs/audit-2026-12-11-virtual-content.md` for the original report.
 
 use zako_core::virtuals::{SpanSpec, VirtualAccess};
 use zako_core::{Buffer, CharPos, CharRange, Region, SourcePos, TextEdit, VirtualSet};
@@ -74,6 +71,31 @@ fn source_insertion_after_a_pure_fold_stays_after_the_hidden_text() {
         "abcX",
         "an LSP insertion at the end of hidden text must follow it"
     );
+
+    buffer.undo().expect("undo").expect("an undo group");
+    assert_eq!(buffer.source_text(), "abc");
+    assert_eq!(buffer.text(), "a");
+    assert_eq!(buffer.spans.len(), 1, "the fold survives undo");
+}
+
+#[test]
+fn emptied_insert_span_is_an_invisible_undo_tombstone() {
+    let mut buffer = Buffer::from_text("t", "abcd");
+    let span = buffer
+        .add_insert_span(CharPos::new(2), "XY", None, VirtualAccess::Editable)
+        .expect("insert span");
+
+    buffer
+        .delete_region(CharPos::new(2), CharPos::new(4), Region::Virtual(span))
+        .expect("delete the span text");
+
+    assert!(buffer.spans.is_empty(), "an emptied Insert is not visible");
+    assert_eq!(buffer.spans.len(), 0);
+    assert!(buffer.spans.get(span).is_some(), "undo can still reach it");
+
+    buffer.undo().expect("undo").expect("an undo group");
+    assert_eq!(buffer.text(), "abXYcd");
+    assert_eq!(buffer.spans.len(), 1);
 }
 
 #[test]
@@ -113,7 +135,7 @@ fn an_empty_span_allows_a_neighbour_starting_at_its_gap() {
         .add(
             SpanSpec::replace(
                 CharRange::new(CharPos::new(1), CharPos::new(1)),
-                "",
+                "x",
                 None,
                 VirtualAccess::ReadOnly { enterable: true },
             ),

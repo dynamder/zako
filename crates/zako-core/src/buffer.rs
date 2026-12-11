@@ -207,6 +207,10 @@ impl Buffer {
         self.projection().display_of_source(pos)
     }
 
+    pub fn display_of_source_biased(&self, pos: SourcePos, bias: Bias) -> Option<CharPos> {
+        self.projection().display_of_source_biased(pos, bias)
+    }
+
     pub fn real_of_display(&self, pos: CharPos) -> Option<RealPos> {
         self.projection().real_of_display(pos)
     }
@@ -300,6 +304,34 @@ impl Buffer {
             Bias::Before
         };
         UndoTarget::Source { offset, bias }
+    }
+
+    /// Source offset a Real insertion at `display` lands on. A pure fold sits on
+    /// the same display gap as the text after its hidden string, so insertion
+    /// goes after that hidden text.
+    fn source_insert_offset(&self, display: CharPos) -> Option<usize> {
+        let mut offset = self.source_of_display(display)?.get();
+        for span in self.spans.boundary_spans(display) {
+            if span.range.is_empty() {
+                offset += span.source_len();
+            }
+        }
+        Some(offset)
+    }
+
+    fn insert_source_target(&self, display: CharPos, offset: usize) -> UndoTarget {
+        if self
+            .spans
+            .boundary_spans(display)
+            .any(|span| span.range.is_empty())
+        {
+            UndoTarget::Source {
+                offset,
+                bias: Bias::After,
+            }
+        } else {
+            self.source_target_at(display, offset)
+        }
     }
 
     fn source_segment_target(&self, display: CharRange, offset: usize) -> SegmentTarget {
@@ -464,6 +496,12 @@ impl Buffer {
                 let text = self.real_text();
                 let (start, end) = line_bounds_text(&text, offset.get());
                 let projection = self.projection();
+                if start == end {
+                    let at = projection
+                        .display_of_real(RealPos::new(start), Bias::After)
+                        .ok_or(CoreError::RegionMismatch)?;
+                    return Ok((at, at));
+                }
                 let start = projection
                     .display_of_real(RealPos::new(start), Bias::After)
                     .ok_or(CoreError::RegionMismatch)?;
@@ -597,11 +635,12 @@ impl Buffer {
                     return Err(CoreError::RegionMismatch);
                 }
                 let source = self
-                    .source_of_display(pos)
+                    .source_insert_offset(pos)
                     .ok_or(CoreError::RegionMismatch)?;
-                self.raw_insert(pos, text);
+                let target = self.insert_source_target(pos, source);
+                self.raw_insert(pos, text, Bias::After);
                 self.undo.record(
-                    self.source_target_at(pos, source.get()),
+                    target,
                     text,
                     "",
                     point_before,
@@ -824,7 +863,7 @@ impl Buffer {
             return Err(CoreError::RegionMismatch);
         }
         let spec = SpanSpec::insert(CharRange::new(at, at + inserted), face, access);
-        self.provider_insert_display(at, text);
+        self.provider_insert_display(at, text, Bias::Before);
         match self.spans.add(spec, self.len()) {
             Ok(id) => Ok(id),
             Err(error) => {
@@ -858,6 +897,11 @@ impl Buffer {
         if start > end {
             return Err(CoreError::RegionMismatch);
         }
+        if self.spans.iter().any(|span| {
+            span.range.is_empty() && start <= span.range.start && span.range.start <= end
+        }) {
+            return Err(VirtualError::Overlap { start: start.get() }.into());
+        }
         let mut absorbed = Vec::new();
         for span in self.spans.overlapping(start, end) {
             if span.is_insert() && start <= span.range.start && span.range.end <= end {
@@ -872,19 +916,27 @@ impl Buffer {
             .skip(source_start.get())
             .take(source_end.get() - source_start.get())
             .collect();
-        for id in absorbed {
-            self.spans.remove(id);
-        }
-        self.provider_delete_display(start, end);
         let inserted = text.chars().count();
-        self.provider_insert_display(start, text);
         let spec = SpanSpec::replace(
             CharRange::new(start, start + inserted),
             hidden,
             face,
             access,
         );
-        Ok(self.spans.add(spec, self.len())?)
+        let new_len = self.len() - (end - start) + inserted;
+        let mut probe = self.spans.clone();
+        for id in &absorbed {
+            probe.remove(*id);
+        }
+        probe.validate_add(&spec, new_len)?;
+        let id = self.spans.reserve_id()?;
+        for id in absorbed {
+            self.spans.remove(id);
+        }
+        self.provider_delete_display(start, end);
+        self.provider_insert_display(start, text, Bias::After);
+        self.spans.insert_span(id, spec);
+        Ok(id)
     }
 
     /// Provider operation: remove a span. `Insert` text disappears; a
@@ -901,7 +953,7 @@ impl Buffer {
             }
             SpanKind::Replace { hidden } => {
                 self.provider_delete_display(span.range.start, span.range.end);
-                self.provider_insert_display(span.range.start, &hidden);
+                self.provider_insert_display(span.range.start, &hidden, Bias::Before);
             }
         }
         Ok(())
@@ -954,7 +1006,7 @@ impl Buffer {
         })
     }
 
-    fn provider_insert_display(&mut self, pos: CharPos, text: &str) {
+    fn provider_insert_display(&mut self, pos: CharPos, text: &str, bias: Bias) {
         let inserted = text.chars().count();
         if inserted == 0 {
             return;
@@ -962,7 +1014,7 @@ impl Buffer {
         self.rope.insert(pos.get(), text);
         self.markers.after_insert(pos, inserted);
         self.overlays.after_insert(pos, inserted);
-        self.spans.after_insert_gap(pos, inserted);
+        self.spans.after_insert_gap(pos, inserted, bias);
         if pos < self.point {
             self.point += inserted;
         }
@@ -1026,12 +1078,12 @@ impl Buffer {
         Ok(())
     }
 
-    fn raw_insert(&mut self, pos: CharPos, text: &str) {
+    fn raw_insert(&mut self, pos: CharPos, text: &str, bias: Bias) {
         let inserted = text.chars().count();
         self.rope.insert(pos.get(), text);
         self.markers.after_insert(pos, inserted);
         self.overlays.after_insert(pos, inserted);
-        self.spans.after_insert_gap(pos, inserted);
+        self.spans.after_insert_gap(pos, inserted, bias);
         if pos <= self.point {
             self.point += inserted;
         }
@@ -1222,7 +1274,7 @@ impl Buffer {
                     .projection()
                     .display_of_source_biased(SourcePos::new(offset), bias)
                     .ok_or(CoreError::StaleUndoTarget)?;
-                self.raw_insert(point, text);
+                self.raw_insert(point, text, bias);
                 Ok(())
             }
             UndoTarget::Virtual { span, offset } => {
@@ -1476,56 +1528,16 @@ impl Buffer {
 
     pub fn beginning_of_line(&mut self) -> CharPos {
         let region = self.point_region;
-        let pos = match region {
-            Region::Virtual(id) => self.spans.get(id).map(|span| {
-                let text: String = self
-                    .rope
-                    .slice(span.range.start.get()..span.range.end.get())
-                    .to_string();
-                let offset = self.point - span.range.start;
-                let (start, _) = line_bounds_text(&text, offset);
-                span.range.start + start
-            }),
-            Region::Real => {
-                let Some(offset) = self.real_of_display(self.point) else {
-                    return self.point;
-                };
-                let text = self.real_text();
-                let (start, _) = line_bounds_text(&text, offset.get());
-                self.projection()
-                    .display_of_real(RealPos::new(start), Bias::After)
-            }
-        };
-        if let Some(pos) = pos {
-            self.set_point_region(pos, region);
+        if let Ok((start, _)) = self.region_line_bounds(self.point, region) {
+            self.set_point_region(start, region);
         }
         self.point
     }
 
     pub fn end_of_line(&mut self) -> CharPos {
         let region = self.point_region;
-        let pos = match region {
-            Region::Virtual(id) => self.spans.get(id).map(|span| {
-                let text: String = self
-                    .rope
-                    .slice(span.range.start.get()..span.range.end.get())
-                    .to_string();
-                let offset = self.point - span.range.start;
-                let (_, end) = line_bounds_text(&text, offset);
-                span.range.start + end
-            }),
-            Region::Real => {
-                let Some(offset) = self.real_of_display(self.point) else {
-                    return self.point;
-                };
-                let text = self.real_text();
-                let (_, end) = line_bounds_text(&text, offset.get());
-                self.projection()
-                    .display_of_real(RealPos::new(end), Bias::Before)
-            }
-        };
-        if let Some(pos) = pos {
-            self.set_point_region(pos, region);
+        if let Ok((_, end)) = self.region_line_bounds(self.point, region) {
+            self.set_point_region(end, region);
         }
         self.point
     }
@@ -2549,19 +2561,14 @@ mod tests {
         buffer.insert(p(2), "X").unwrap();
         assert_eq!(buffer.point(), p(3));
 
-        let span = buffer
-            .spans
-            .add(
-                SpanSpec::replace(
-                    CharRange::new(p(0), p(0)),
-                    "",
-                    None,
-                    VirtualAccess::ReadOnly { enterable: false },
-                ),
-                buffer.len(),
+        buffer
+            .add_insert_span(
+                p(0),
+                "ZZ",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
             )
             .unwrap();
-        buffer.raw_insert_virtual(span, p(0), "ZZ").unwrap();
         assert_eq!(buffer.text(), "ZZabXcd");
         assert_eq!(buffer.point(), p(5));
 

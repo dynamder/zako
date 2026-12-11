@@ -141,6 +141,8 @@ pub enum VirtualError {
     Overlap { start: usize },
     #[error("insert virtual text is empty")]
     EmptyInsert,
+    #[error("replace span hides and shows nothing")]
+    EmptyReplace,
     #[error("no such virtual span: {0}")]
     UnknownSpan(u32),
     #[error("virtual span ids are exhausted")]
@@ -168,8 +170,13 @@ impl VirtualSet {
         if spec.kind.is_insert() && start == end {
             return Err(VirtualError::EmptyInsert);
         }
+        if let SpanKind::Replace { hidden } = &spec.kind
+            && start == end
+            && hidden.is_empty()
+        {
+            return Err(VirtualError::EmptyReplace);
+        }
         if self
-            .spans
             .iter()
             .any(|span| ranges_conflict(span.range, spec.range))
         {
@@ -180,14 +187,27 @@ impl VirtualSet {
 
     pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
         self.validate_add(&spec, display_len)?;
+        let id = self.reserve_id()?;
+        self.insert_span(id, spec);
+        Ok(id)
+    }
+
+    /// Allocate the next id without inserting a span. Callers validate first and
+    /// use this to make multi-step provider operations atomic.
+    pub(crate) fn reserve_id(&mut self) -> Result<SpanId, VirtualError> {
         let id = SpanId::new(self.next_id);
         self.next_id = self
             .next_id
             .checked_add(1)
             .ok_or(VirtualError::IdExhausted)?;
-        let index = self
-            .spans
-            .partition_point(|span| span.range.start < spec.range.start);
+        Ok(id)
+    }
+
+    /// Insert a span that already passed [`Self::validate_add`]. Ids are not
+    /// checked here so a caller can reserve one before mutating display text.
+    pub(crate) fn insert_span(&mut self, id: SpanId, spec: SpanSpec) {
+        let order = (spec.range.start, u8::from(!spec.range.is_empty()));
+        let index = self.spans.partition_point(|span| span_order(span) < order);
         self.spans.insert(
             index,
             VirtualSpan {
@@ -198,7 +218,6 @@ impl VirtualSet {
                 access: spec.access,
             },
         );
-        Ok(id)
     }
 
     pub fn remove(&mut self, id: SpanId) -> Option<VirtualSpan> {
@@ -224,42 +243,41 @@ impl VirtualSet {
         Ok(())
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, VirtualSpan> {
-        self.spans.iter()
+    /// Visible spans. An emptied `Insert` span is kept in the set as an undo
+    /// tombstone, but it no longer participates in projection, navigation or
+    /// provider conflict checks.
+    pub fn iter(&self) -> impl Iterator<Item = &VirtualSpan> {
+        self.spans.iter().filter(|span| !is_tombstone(span))
     }
 
     pub fn len(&self) -> usize {
-        self.spans.len()
+        self.iter().count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.spans.is_empty()
+        self.iter().next().is_none()
     }
 
     /// Half-open containment; a boundary belongs to the span starting there.
     pub fn span_at(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        self.spans
-            .iter()
+        self.iter()
             .find(|span| span.range.start <= pos && pos < span.range.end)
     }
 
     /// Spans that start or end at `pos`, in display order.
     pub fn boundary_spans(&self, pos: CharPos) -> impl Iterator<Item = &VirtualSpan> {
-        self.spans
-            .iter()
+        self.iter()
             .filter(move |span| span.range.start == pos || span.range.end == pos)
     }
 
     pub fn overlapping(&self, start: CharPos, end: CharPos) -> impl Iterator<Item = &VirtualSpan> {
-        self.spans
-            .iter()
+        self.iter()
             .filter(move |span| span.range.start < end && span.range.end > start)
     }
 
     /// The span whose text strictly contains `pos`; boundaries are not inside.
     pub fn strictly_containing(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        self.spans
-            .iter()
+        self.iter()
             .find(|span| span.range.start < pos && pos < span.range.end)
     }
 
@@ -306,15 +324,21 @@ impl VirtualSet {
         }
     }
 
-    /// Real/display insertion at a display gap. Spans starting at or after the
-    /// gap shift; a span strictly containing the gap grows (used only for raw
-    /// edits that the region state normally prevents).
-    pub fn after_insert_gap(&mut self, pos: CharPos, len: usize) {
+    /// Real/display insertion at a display gap. Non-empty spans starting at or
+    /// after the gap shift; a non-empty span strictly containing the gap grows.
+    /// An empty span at the gap stays on `Bias::After` (the text goes after its
+    /// hidden source) and shifts on `Bias::Before`.
+    pub fn after_insert_gap(&mut self, pos: CharPos, len: usize, bias: Bias) {
         if len == 0 {
             return;
         }
         for span in &mut self.spans {
-            if pos <= span.range.start {
+            if span.range.is_empty() {
+                if span.range.start > pos || (span.range.start == pos && bias == Bias::Before) {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
                 span.range.start += len;
                 span.range.end += len;
             } else if pos < span.range.end {
@@ -581,7 +605,9 @@ impl<'a> TextProjection<'a> {
     }
 
     /// Display gap for a real offset. Real offsets adjacent to a span can map
-    /// before or after the virtual block; `bias` picks the side.
+    /// before or after the virtual block; `bias` picks the side. `After` skips
+    /// every span touching the same real gap, so adjacent spans map as one
+    /// block instead of landing between them.
     pub fn display_of_real(&self, pos: RealPos, bias: Bias) -> Option<CharPos> {
         if pos.get() > self.real_len() {
             return None;
@@ -597,10 +623,14 @@ impl<'a> TextProjection<'a> {
                 return Some(CharPos::new(display_cursor + (pos.get() - real_cursor)));
             }
             if pos.get() == gap_end {
-                return Some(match bias {
-                    Bias::Before => span.range.start,
-                    Bias::After => span.range.end,
-                });
+                match bias {
+                    Bias::Before => return Some(span.range.start),
+                    Bias::After => {
+                        display_cursor = end;
+                        real_cursor = gap_end;
+                        continue;
+                    }
+                }
             }
             real_cursor = gap_end;
             display_cursor = end;
@@ -609,14 +639,20 @@ impl<'a> TextProjection<'a> {
     }
 }
 
+fn is_tombstone(span: &VirtualSpan) -> bool {
+    span.is_insert() && span.range.is_empty()
+}
+
+fn span_order(span: &VirtualSpan) -> (CharPos, u8) {
+    (span.range.start, u8::from(!span.range.is_empty()))
+}
+
 fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
-    if !a.is_empty() && !b.is_empty() {
-        return a.start < b.end && b.start < a.end;
-    }
-    if a.is_empty() {
-        b.start <= a.start && a.start <= b.end
-    } else {
-        a.start <= b.start && b.start <= a.end
+    match (a.is_empty(), b.is_empty()) {
+        (false, false) => a.start < b.end && b.start < a.end,
+        (true, false) => b.start < a.start && a.start < b.end,
+        (false, true) => a.start < b.start && b.start < a.end,
+        (true, true) => a.start == b.start,
     }
 }
 
@@ -858,7 +894,7 @@ mod tests {
         let first = insert(&mut spans, 2, 4, 10);
         let second = replace(&mut spans, 6, 8, "XY", 10);
 
-        spans.after_insert_gap(CharPos::new(0), 2);
+        spans.after_insert_gap(CharPos::new(0), 2, Bias::Before);
         assert_eq!(
             spans.get(first).unwrap().range,
             CharRange::new(CharPos::new(4), CharPos::new(6))
@@ -868,7 +904,7 @@ mod tests {
             CharRange::new(CharPos::new(8), CharPos::new(10))
         );
 
-        spans.after_insert_gap(CharPos::new(5), 1);
+        spans.after_insert_gap(CharPos::new(5), 1, Bias::Before);
         assert_eq!(
             spans.get(first).unwrap().range,
             CharRange::new(CharPos::new(4), CharPos::new(7))

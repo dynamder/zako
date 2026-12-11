@@ -427,11 +427,11 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let params = document_uri_params(&rt, buffer)?;
             let line_count = {
                 let editor = rt.editor.lock();
-                editor
+                let source = editor
                     .buffer(id_of(buffer))
                     .map_err(core_err)?
-                    .rope()
-                    .len_lines()
+                    .source_text();
+                source.matches('\n').count() + 1
             };
             let result = session
                 .request("textDocument/foldingRange", params)

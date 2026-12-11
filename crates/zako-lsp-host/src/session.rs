@@ -570,7 +570,7 @@ pub fn apply_diagnostics(
         return;
     };
     if let Some(version) = params.get("version").and_then(Value::as_u64)
-        && version < buffer.version
+        && version < buffer.source_version
     {
         return;
     }
@@ -814,6 +814,7 @@ mod tests {
             buffer.set_text("abc\n");
             buffer.file = Some(path.clone());
             buffer.version = 3;
+            buffer.source_version = 3;
         }
 
         let notification = |version: u64, message: &str| {
