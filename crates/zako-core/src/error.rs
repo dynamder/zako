@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::virtuals::VirtualError;
+
 #[derive(Debug, Error)]
 pub enum CoreError {
     #[error("no such buffer: {0}")]
@@ -24,6 +26,14 @@ pub enum CoreError {
     LastWindow,
     #[error("window is too small to split")]
     WindowTooSmall,
+    #[error("virtual content: {0}")]
+    Virtual(#[from] VirtualError),
+    #[error("virtual span {0} is read-only")]
+    VirtualReadOnly(u32),
+    #[error("edit does not belong to the requested region")]
+    RegionMismatch,
+    #[error("undo target is no longer valid")]
+    StaleUndoTarget,
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("encoding: {0}")]

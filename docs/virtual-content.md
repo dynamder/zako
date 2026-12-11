@@ -1,9 +1,10 @@
 # 虚拟内容：可编辑的显示文本层
 
-> 状态：设计稿（2026-12-11）。P1a/P1b 已落地：`virtuals.rs` 的 `VirtualSet`、
-> display/source/real 三投影与映射、`Region` normalize；`Buffer` 接入
-> `spans` / `point_region` / `source_version`，保存与 `source_text()` 走投影。
-> P1c（region 局部编辑与路由 undo）、原语与语言层仍待做。
+> 状态：设计稿（2026-12-11）。P1a–P1c 已落地：`VirtualSet`、三投影与映射、
+> `Region` normalize；`Buffer` 接入 `spans` / `point_region` / `source_version`，
+> 保存与 `source_text()` 走投影；region 局部 `insert_region` / `delete_region`，
+> 以及 `Source{offset,bias}` / `Virtual{span,offset}` 的路由 undo。
+> P2（原语/键位）、P3（Replace 功能）、P4（语言层）、P5（demo）仍待做。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -194,6 +195,9 @@ source:   (foo bar)              → 保存；hidden = "bar"
   用于诊断、高亮等“只能贴到附近”的场景。
 - `display_pos(source_pos) -> Option<CharPos>`：位置落在 `Replace` 的 hidden 内时
   返回 `None`（该文本当前不可见），clamp 版本返回 span 起点。
+- `display_of_source(pos)` 默认用 `Before` 边界；`display_of_source_biased(pos, bias)`
+  在 `Insert` span 起点选择 span 前/后。undo 的 source target 带 bias，因此
+  provider 刷新后仍能把文本放回原来的一侧。
 - 边界约定：span 起点的 source 映射在 span **之前**，span 终点的 source 映射在
   span **之后**；这样 `source_len` 与映射一致。具体规则和属性测试一起固化。
 
@@ -222,9 +226,9 @@ real 文本是“虚拟内容不存在”时用户能看见和编辑的文本：
 real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
 ```
 
-- `real_pos(display) -> Option<RealPos>` 与 `display_pos_real(real, bias)` 只在非
+- `real_pos(display) -> Option<RealPos>` 与 `display_of_real(real, bias)` 只在非
   span 区间内定义；落在 span 内时返回 `None`。real 空间在 span 边界处会合并，所以
-  `display_pos_real` 需要 `Before` / `After` bias：移动按方向取，编辑直接用当前
+  `display_of_real` 需要 `Before` / `After` bias：移动按方向取，编辑直接用当前
   display point，不靠 real 反查。
 - real 的行/列、word、line 由 real 文本自己计算；plain 移动、region 局部搜索、
   region 局部复制都用它。没有 span 时 real == display == source。
@@ -351,8 +355,10 @@ struct RoutedEdit {
   合法、source 目标是否落在 Replace 的 hidden 内）；全部通过后再执行，失败则整组
   不生效并报错。undo 不受只读限制——它恢复的是历史状态；provider 已移除的 span
   不在“历史状态”里，因此按失败处理而不是重建。
-- `UndoGroup` 的 `point_before` / `point_after` 同时记录 `(point, region)`；undo
-  恢复光标时也恢复 region。region 指向的 span 已不存在时退回 `Real` 并 clamp。
+- `UndoGroup` 的 `point_before` / `point_after` 也是路由 target（`Source{offset,
+  bias}` 或 `Virtual{span, offset}`），undo 时重新映射到 display；region 一并恢复。
+  provider 的 span 位移不会让光标落到错误的位置。region 指向的 span 已不存在时
+  退回 `Real` 并 clamp。
 - `UndoGroup` 记 `source_touched: bool`；apply/undo/redo 只在 `true` 时置
   `modified`。`source_version` 按实际 source 变化维护。
 - provider 操作（插入/替换/移除 span）不进 undo。若 provider 移除了某个 span，
@@ -528,6 +534,10 @@ toggle-point-region
 | `Nested` | 在同一 span 上再创建 span |
 | `BadSourceRange` | source 区间越界或映射不连续 |
 
+`Buffer` 层在 `CoreError` 里补了 `Virtual(#[from] VirtualError)`、
+`VirtualReadOnly`、`RegionMismatch`、`StaleUndoTarget`；undo 预校验失败时整组回到
+undo 栈并报错，不做半执行。
+
 其他约束：
 
 - span 不参与 `buffer-exists?` 之外的生命周期：buffer 被 kill 时自然消失。
@@ -595,14 +605,16 @@ toggle-point-region
 
 | 阶段 | 内容 | 退出条件 |
 |---|---|---|
-| P1 | `VirtualSet` + 区间调整 + display/source/real 投影 + region 状态与 normalize + 路由 undo + 版本拆分 | 无 span 时现有测试全绿；投影/映射属性测试通过 |
+| P1 | `VirtualSet` + 区间调整 + display/source/real 投影 + region 状态与 normalize + 路由 undo + 版本拆分 | 已完成；无 span 时现有测试全绿，投影/映射属性测试通过 |
 | P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | collab 脚本覆盖进出 region、编辑隔离、undo、保存 |
 | P3 | `Replace` + hidden + 折叠/占位 + 恢复 | 保存写回 hidden；remove 恢复；region 状态正确 |
 | P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | fake server、高亮、搜索测试通过 |
 | P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 人工可跑；`design.md` / `language.md` / `impl.md` 更新 |
 
 P1 是核心重写，先在 `zako-core` 内用参考模型做属性测试，再改 `Buffer`；
-每一步保持“无 span 时行为等于现状”。
+每一步保持“无 span 时行为等于现状”。P1c 的 region 编辑与路由 undo 已落地，
+新增测试覆盖 Real delete 跳过 span、virtual edit 不改 source、只读拒绝、
+provider 位移后的光标恢复和 span 消失后的 undo 预校验失败。
 
 ### 13.1 实现位置（计划）
 

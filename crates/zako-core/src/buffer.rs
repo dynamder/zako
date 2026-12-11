@@ -18,9 +18,9 @@ use crate::highlight::HighlightLayer;
 use crate::ids::ClientId;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
-use crate::pos::{CellPos, CharPos, SourcePos};
-use crate::undo::UndoLog;
-use crate::virtuals::{Region, TextProjection, VirtualSet};
+use crate::pos::{CellPos, CharPos, CharRange, SourcePos};
+use crate::undo::{Edit, UndoGroup, UndoLog, UndoTarget};
+use crate::virtuals::{Bias, Region, SpanId, TextProjection, VirtualSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferVisibility {
@@ -79,6 +79,19 @@ pub struct Buffer {
     /// Shared buffers are visible to every client; private buffers only to
     /// their owner. This is a UI visibility rule, not a security boundary.
     pub visibility: BufferVisibility,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SegmentTarget {
+    Source { offset: usize, bias: Bias },
+    Virtual { span: SpanId, offset: usize },
+}
+
+#[derive(Clone, Debug)]
+struct DeleteSegment {
+    display: CharRange,
+    target: SegmentTarget,
+    removed: String,
 }
 
 impl Buffer {
@@ -235,6 +248,84 @@ impl Buffer {
         self.point_region = region;
     }
 
+    fn cursor_target(&self, point: CharPos, region: Region) -> UndoTarget {
+        match region {
+            Region::Virtual(id) => match self.spans.get(id) {
+                Some(span) => UndoTarget::Virtual {
+                    span: id,
+                    offset: point.max(span.range.start).min(span.range.end) - span.range.start,
+                },
+                None => {
+                    let offset = self
+                        .source_of_display(point)
+                        .map(|pos| pos.get())
+                        .unwrap_or(0);
+                    self.source_target_at(point, offset)
+                }
+            },
+            Region::Real => {
+                let offset = self
+                    .source_of_display(point)
+                    .map(|pos| pos.get())
+                    .unwrap_or(0);
+                self.source_target_at(point, offset)
+            }
+        }
+    }
+
+    fn source_target_at(&self, display: CharPos, offset: usize) -> UndoTarget {
+        let projection = self.projection();
+        let pos = SourcePos::new(offset);
+        let bias = if projection.display_of_source_biased(pos, Bias::Before) == Some(display) {
+            Bias::Before
+        } else if projection.display_of_source_biased(pos, Bias::After) == Some(display) {
+            Bias::After
+        } else {
+            Bias::Before
+        };
+        UndoTarget::Source { offset, bias }
+    }
+
+    fn source_segment_target(&self, display: CharRange, offset: usize) -> SegmentTarget {
+        let projection = self.projection();
+        let end_offset = self
+            .source_of_display(display.end)
+            .map(|pos| pos.get())
+            .unwrap_or(offset);
+        let start = SourcePos::new(offset);
+        let end = SourcePos::new(end_offset);
+        let bias = if projection.display_of_source_biased(start, Bias::Before)
+            == Some(display.start)
+            && projection.display_of_source_biased(end, Bias::Before) == Some(display.end)
+        {
+            Bias::Before
+        } else if projection.display_of_source_biased(start, Bias::After) == Some(display.start)
+            && projection.display_of_source_biased(end, Bias::After) == Some(display.end)
+        {
+            Bias::After
+        } else {
+            Bias::Before
+        };
+        SegmentTarget::Source { offset, bias }
+    }
+
+    fn restore_cursor(&mut self, target: UndoTarget, region: Region) {
+        let point = match target {
+            UndoTarget::Source { offset, bias } => self
+                .projection()
+                .display_of_source_biased(SourcePos::new(offset), bias)
+                .unwrap_or_else(|| self.end()),
+            UndoTarget::Virtual { span, offset } => self
+                .spans
+                .get(span)
+                .map(|span| span.range.start + offset)
+                .unwrap_or_else(|| self.end()),
+        };
+        let (point, region) = self.spans.normalize_region(point, region, self.len());
+        self.point = point;
+        self.point_region = region;
+    }
+
     pub fn set_mark(&mut self, pos: CharPos) -> CharPos {
         let pos = self.clamp_pos(pos);
         if let Some(id) = self.mark_id {
@@ -272,8 +363,29 @@ impl Buffer {
         self.source_version = self.source_version.wrapping_add(1);
     }
 
-    /// Insert `text` at char position `pos`, returning the new position.
+    /// Insert at a display position. Callers that know the cursor region should
+    /// use [`Buffer::insert_region`]; this picks `Virtual` only when the
+    /// position is strictly inside an editable span.
     pub fn insert(&mut self, pos: CharPos, text: &str) -> Result<CharPos> {
+        if pos > self.end() {
+            return Err(CoreError::OutOfRange {
+                pos: pos.get(),
+                len: self.len(),
+            });
+        }
+        let region = match self.spans.strictly_containing(pos) {
+            Some(span) => {
+                if !span.access.editable() {
+                    return Err(CoreError::VirtualReadOnly(span.id.get()));
+                }
+                Region::Virtual(span.id)
+            }
+            None => Region::Real,
+        };
+        self.insert_region(pos, text, region)
+    }
+
+    pub fn insert_region(&mut self, pos: CharPos, text: &str, region: Region) -> Result<CharPos> {
         if pos > self.end() {
             return Err(CoreError::OutOfRange {
                 pos: pos.get(),
@@ -284,12 +396,56 @@ impl Buffer {
         if inserted == 0 {
             return Ok(pos);
         }
-        let point_before = self.point;
-        self.undo.record_insert(pos.get(), text, point_before.get());
-        self.raw_insert(pos, text);
+        let point_before = self.cursor_target(self.point, self.point_region);
+        let region_before = self.point_region;
+        match region {
+            Region::Real => {
+                if self.spans.strictly_containing(pos).is_some() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let source = self
+                    .source_of_display(pos)
+                    .ok_or(CoreError::RegionMismatch)?;
+                self.raw_insert(pos, text);
+                self.undo.record(
+                    self.source_target_at(pos, source.get()),
+                    text,
+                    "",
+                    point_before,
+                    self.cursor_target(self.point, self.point_region),
+                    region_before,
+                    self.point_region,
+                );
+            }
+            Region::Virtual(id) => {
+                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                if !span.access.enterable() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                if !span.access.editable() {
+                    return Err(CoreError::VirtualReadOnly(id.get()));
+                }
+                if pos < span.range.start || pos > span.range.end {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let offset = pos - span.range.start;
+                self.raw_insert_virtual(id, pos, text)?;
+                self.undo.record(
+                    UndoTarget::Virtual { span: id, offset },
+                    text,
+                    "",
+                    point_before,
+                    self.cursor_target(self.point, self.point_region),
+                    region_before,
+                    self.point_region,
+                );
+            }
+        }
         Ok(pos + inserted)
     }
 
+    /// Display-space delete used by language-server batches and legacy callers.
+    /// User commands should pass an explicit region to [`Buffer::delete_region`].
     pub fn delete(&mut self, start: CharPos, end: CharPos) -> Result<String> {
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
@@ -301,12 +457,155 @@ impl Buffer {
         if start == end {
             return Ok(String::new());
         }
-        let removed: String = self.rope.slice(start.get()..end.get()).to_string();
-        let point_before = self.point;
-        self.undo
-            .record_delete(start.get(), &removed, point_before.get());
-        self.raw_delete(start, end);
-        Ok(removed)
+        let segments = self.delete_segments(start, end)?;
+        Ok(self.commit_delete(segments))
+    }
+
+    pub fn delete_region(
+        &mut self,
+        start: CharPos,
+        end: CharPos,
+        region: Region,
+    ) -> Result<String> {
+        if start > end || end > self.end() {
+            return Err(CoreError::BadRange {
+                start: start.get(),
+                end: end.get(),
+                len: self.len(),
+            });
+        }
+        if start == end {
+            return Ok(String::new());
+        }
+        match region {
+            Region::Real => {
+                if self.spans.strictly_containing(start).is_some()
+                    || self.spans.strictly_containing(end).is_some()
+                {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let segments: Vec<DeleteSegment> = self
+                    .delete_segments(start, end)?
+                    .into_iter()
+                    .filter(|segment| matches!(segment.target, SegmentTarget::Source { .. }))
+                    .collect();
+                Ok(self.commit_delete(segments))
+            }
+            Region::Virtual(id) => {
+                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                if !span.access.enterable() {
+                    return Err(CoreError::RegionMismatch);
+                }
+                if !span.access.editable() {
+                    return Err(CoreError::VirtualReadOnly(id.get()));
+                }
+                if start < span.range.start || end > span.range.end {
+                    return Err(CoreError::RegionMismatch);
+                }
+                let removed = self.rope.slice(start.get()..end.get()).to_string();
+                let segment = DeleteSegment {
+                    display: CharRange::new(start, end),
+                    target: SegmentTarget::Virtual {
+                        span: id,
+                        offset: start - span.range.start,
+                    },
+                    removed,
+                };
+                Ok(self.commit_delete(vec![segment]))
+            }
+        }
+    }
+
+    fn delete_segments(&self, start: CharPos, end: CharPos) -> Result<Vec<DeleteSegment>> {
+        let mut segments = Vec::new();
+        let mut cursor = start;
+        for span in self.spans.overlapping(start, end) {
+            let segment_start = cursor.max(span.range.start);
+            if cursor < segment_start {
+                let source = self
+                    .source_of_display(cursor)
+                    .ok_or(CoreError::RegionMismatch)?;
+                let display = CharRange::new(cursor, segment_start);
+                segments.push(DeleteSegment {
+                    display,
+                    target: self.source_segment_target(display, source.get()),
+                    removed: self
+                        .rope
+                        .slice(display.start.get()..display.end.get())
+                        .to_string(),
+                });
+            }
+            let segment_end = span.range.end.min(end);
+            if segment_start < segment_end {
+                let display = CharRange::new(segment_start, segment_end);
+                segments.push(DeleteSegment {
+                    display,
+                    target: SegmentTarget::Virtual {
+                        span: span.id,
+                        offset: segment_start - span.range.start,
+                    },
+                    removed: self
+                        .rope
+                        .slice(display.start.get()..display.end.get())
+                        .to_string(),
+                });
+            }
+            cursor = cursor.max(segment_end);
+        }
+        if cursor < end {
+            let source = self
+                .source_of_display(cursor)
+                .ok_or(CoreError::RegionMismatch)?;
+            let display = CharRange::new(cursor, end);
+            segments.push(DeleteSegment {
+                display,
+                target: self.source_segment_target(display, source.get()),
+                removed: self
+                    .rope
+                    .slice(display.start.get()..display.end.get())
+                    .to_string(),
+            });
+        }
+        Ok(segments)
+    }
+
+    fn commit_delete(&mut self, segments: Vec<DeleteSegment>) -> String {
+        if segments.is_empty() {
+            return String::new();
+        }
+        let point_before = self.cursor_target(self.point, self.point_region);
+        let region_before = self.point_region;
+        for segment in segments.iter().rev() {
+            match segment.target {
+                SegmentTarget::Source { .. } => {
+                    self.raw_delete(segment.display.start, segment.display.end);
+                }
+                SegmentTarget::Virtual { .. } => {
+                    self.raw_delete_virtual(segment.display.start, segment.display.end);
+                }
+            }
+        }
+        let point_after = self.cursor_target(self.point, self.point_region);
+        let region_after = self.point_region;
+        for segment in segments.iter().rev() {
+            let target = match segment.target {
+                SegmentTarget::Source { offset, bias } => UndoTarget::Source { offset, bias },
+                SegmentTarget::Virtual { span, offset } => UndoTarget::Virtual { span, offset },
+            };
+            self.undo.record(
+                target,
+                "",
+                &segment.removed,
+                point_before,
+                point_after,
+                region_before,
+                region_after,
+            );
+        }
+        segments
+            .iter()
+            .map(|segment| segment.removed.as_str())
+            .collect()
     }
 
     /// Check a batch of edits before mutating anything. Ranges are sorted by
@@ -377,44 +676,220 @@ impl Buffer {
         removed
     }
 
-    pub fn undo(&mut self) -> Option<CharPos> {
-        let group = self.undo.undo()?;
-        for edit in group.edits.iter().rev() {
-            let inserted = edit.inserted_len();
-            if inserted > 0 {
-                let start = CharPos::new(edit.pos);
-                self.raw_delete(start, start + inserted);
-            }
-            if !edit.removed.is_empty() {
-                self.raw_insert(CharPos::new(edit.pos), &edit.removed);
-            }
+    fn raw_insert_virtual(&mut self, span: SpanId, pos: CharPos, text: &str) -> Result<()> {
+        let inserted = text.chars().count();
+        if inserted == 0 {
+            return Ok(());
         }
-        self.point = CharPos::new(group.point_before).min(self.end());
+        self.spans.after_insert_virtual(span, inserted)?;
+        self.rope.insert(pos.get(), text);
+        self.markers.after_insert(pos, inserted);
+        self.overlays.after_insert(pos, inserted);
+        if pos <= self.point {
+            self.point += inserted;
+        }
         self.normalize_cursor();
-        self.modified = true;
         self.version = self.version.wrapping_add(1);
-        self.source_version = self.source_version.wrapping_add(1);
-        Some(self.point)
+        Ok(())
     }
 
-    pub fn redo(&mut self) -> Option<CharPos> {
-        let group = self.undo.redo()?;
-        for edit in group.edits.iter() {
-            let removed = edit.removed.chars().count();
-            if removed > 0 {
-                let start = CharPos::new(edit.pos);
-                self.raw_delete(start, start + removed);
-            }
-            if !edit.inserted.is_empty() {
-                self.raw_insert(CharPos::new(edit.pos), &edit.inserted);
+    fn raw_delete_virtual(&mut self, start: CharPos, end: CharPos) {
+        self.rope.remove(start.get()..end.get());
+        self.markers.after_delete(start, end);
+        self.overlays.after_delete(start, end);
+        self.spans.after_delete(start, end);
+        if self.point >= end {
+            self.point -= end - start;
+        } else if self.point > start {
+            self.point = start;
+        }
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
+    }
+
+    pub fn undo(&mut self) -> Result<Option<CharPos>> {
+        let Some(group) = self.undo.undo() else {
+            return Ok(None);
+        };
+        if let Err(error) = self.validate_group(&group, false) {
+            self.undo.restore_undo(group);
+            return Err(error);
+        }
+        self.apply_group(&group, false)?;
+        self.restore_cursor(group.point_before, group.region_before);
+        if group.source_touched {
+            self.modified = true;
+        }
+        self.version = self.version.wrapping_add(1);
+        Ok(Some(self.point))
+    }
+
+    pub fn redo(&mut self) -> Result<Option<CharPos>> {
+        let Some(group) = self.undo.redo() else {
+            return Ok(None);
+        };
+        if let Err(error) = self.validate_group(&group, true) {
+            self.undo.restore_redo(group);
+            return Err(error);
+        }
+        self.apply_group(&group, true)?;
+        self.restore_cursor(group.point_after, group.region_after);
+        if group.source_touched {
+            self.modified = true;
+        }
+        self.version = self.version.wrapping_add(1);
+        Ok(Some(self.point))
+    }
+
+    fn validate_group(&self, group: &UndoGroup, forward: bool) -> Result<()> {
+        let source = self.source_text();
+        let source_len = source.chars().count();
+        for edit in &group.edits {
+            let expected = if forward {
+                &edit.removed
+            } else {
+                &edit.inserted
+            };
+            let expected_len = expected.chars().count();
+            match edit.target {
+                UndoTarget::Source { offset, bias } => {
+                    if offset > source_len || offset + expected_len > source_len {
+                        return Err(CoreError::StaleUndoTarget);
+                    }
+                    if expected_len > 0 {
+                        let actual: String =
+                            source.chars().skip(offset).take(expected_len).collect();
+                        if &actual != expected {
+                            return Err(CoreError::StaleUndoTarget);
+                        }
+                    }
+                    let projection = self.projection();
+                    if projection
+                        .display_of_source_biased(SourcePos::new(offset), bias)
+                        .is_none()
+                        || (expected_len > 0
+                            && projection
+                                .display_of_source_biased(
+                                    SourcePos::new(offset + expected_len),
+                                    bias,
+                                )
+                                .is_none())
+                    {
+                        return Err(CoreError::StaleUndoTarget);
+                    }
+                }
+                UndoTarget::Virtual { span, offset } => {
+                    let Some(span) = self.spans.get(span) else {
+                        return Err(CoreError::StaleUndoTarget);
+                    };
+                    let len = span.range.end - span.range.start;
+                    if offset > len || offset + expected_len > len {
+                        return Err(CoreError::StaleUndoTarget);
+                    }
+                    if expected_len > 0 {
+                        let start = span.range.start + offset;
+                        let actual = self
+                            .rope
+                            .slice(start.get()..start.get() + expected_len)
+                            .to_string();
+                        if &actual != expected {
+                            return Err(CoreError::StaleUndoTarget);
+                        }
+                    }
+                }
             }
         }
-        self.point = CharPos::new(group.point_after).min(self.end());
-        self.normalize_cursor();
-        self.modified = true;
-        self.version = self.version.wrapping_add(1);
-        self.source_version = self.source_version.wrapping_add(1);
-        Some(self.point)
+        Ok(())
+    }
+
+    fn apply_group(&mut self, group: &UndoGroup, forward: bool) -> Result<()> {
+        if forward {
+            for edit in &group.edits {
+                self.apply_edit(edit, true)?;
+            }
+        } else {
+            for edit in group.edits.iter().rev() {
+                self.apply_edit(edit, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_edit(&mut self, edit: &Edit, forward: bool) -> Result<()> {
+        let (delete_len, insert_text) = if forward {
+            (edit.removed_len(), edit.inserted.as_str())
+        } else {
+            (edit.inserted_len(), edit.removed.as_str())
+        };
+        if delete_len > 0 {
+            self.delete_target(edit.target, delete_len)?;
+        }
+        if !insert_text.is_empty() {
+            self.insert_target(edit.target, insert_text)?;
+        }
+        Ok(())
+    }
+
+    fn delete_target(&mut self, target: UndoTarget, len: usize) -> Result<()> {
+        match target {
+            UndoTarget::Source { offset, bias } => {
+                let projection = self.projection();
+                let start = projection
+                    .display_of_source_biased(SourcePos::new(offset), bias)
+                    .ok_or(CoreError::StaleUndoTarget)?;
+                let end = projection
+                    .display_of_source_biased(SourcePos::new(offset + len), bias)
+                    .ok_or(CoreError::StaleUndoTarget)?;
+                self.delete_source_range(start, end)
+            }
+            UndoTarget::Virtual { span, offset } => {
+                let span = self.spans.get(span).ok_or(CoreError::StaleUndoTarget)?;
+                let start = span.range.start + offset;
+                let end = start + len;
+                if end > span.range.end {
+                    return Err(CoreError::StaleUndoTarget);
+                }
+                self.raw_delete_virtual(start, end);
+                Ok(())
+            }
+        }
+    }
+
+    fn insert_target(&mut self, target: UndoTarget, text: &str) -> Result<()> {
+        match target {
+            UndoTarget::Source { offset, bias } => {
+                let point = self
+                    .projection()
+                    .display_of_source_biased(SourcePos::new(offset), bias)
+                    .ok_or(CoreError::StaleUndoTarget)?;
+                self.raw_insert(point, text);
+                Ok(())
+            }
+            UndoTarget::Virtual { span, offset } => {
+                let span = self.spans.get(span).ok_or(CoreError::StaleUndoTarget)?;
+                let point = span.range.start + offset;
+                if point > span.range.end {
+                    return Err(CoreError::StaleUndoTarget);
+                }
+                self.raw_insert_virtual(span.id, point, text)
+            }
+        }
+    }
+
+    fn delete_source_range(&mut self, start: CharPos, end: CharPos) -> Result<()> {
+        let segments = self.delete_segments(start, end)?;
+        let mut deleted = false;
+        for segment in segments.iter().rev() {
+            if matches!(segment.target, SegmentTarget::Source { .. }) {
+                self.raw_delete(segment.display.start, segment.display.end);
+                deleted = true;
+            }
+        }
+        if deleted {
+            Ok(())
+        } else {
+            Err(CoreError::StaleUndoTarget)
+        }
     }
 
     pub fn undo_boundary(&mut self) {
@@ -743,7 +1218,7 @@ mod tests {
             buffer.insert(p(index), &ch.to_string()).unwrap();
         }
         assert_eq!(buffer.text(), "abc");
-        let point = buffer.undo().unwrap();
+        let point = buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "");
         assert_eq!(point, p(0));
     }
@@ -942,7 +1417,7 @@ mod tests {
         ];
         buffer.apply_edits(&edits).unwrap();
         assert_eq!(buffer.text(), "AbC");
-        buffer.undo().unwrap();
+        buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "abc");
     }
 
@@ -1089,5 +1564,146 @@ mod tests {
         let before = buffer.source_version;
         buffer.insert(p(1), "b").unwrap();
         assert!(buffer.source_version > before);
+    }
+
+    #[test]
+    fn real_region_delete_skips_virtual_text() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point(p(1));
+
+        assert_eq!(
+            buffer.delete_region(p(1), p(5), Region::Real).unwrap(),
+            "bc"
+        );
+        assert_eq!(buffer.text(), "aXYd");
+        assert_eq!(buffer.source_text(), "ad");
+        assert_eq!(
+            buffer.spans.get(span).unwrap().range,
+            CharRange::new(p(1), p(3))
+        );
+
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "abXYcd");
+        assert_eq!(buffer.source_text(), "abcd");
+    }
+
+    #[test]
+    fn virtual_region_edits_are_display_only_and_undoable() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(CharRange::new(p(2), p(4)), None, VirtualAccess::Editable),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point_region(p(2), Region::Virtual(span));
+        let source_version = buffer.source_version;
+
+        buffer
+            .insert_region(p(3), "Q", Region::Virtual(span))
+            .unwrap();
+        assert_eq!(buffer.text(), "abXQYcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.source_version, source_version);
+        assert!(!buffer.modified);
+
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "abXYcd");
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+        assert!(!buffer.modified);
+
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "abXQYcd");
+        assert_eq!(buffer.source_version, source_version);
+    }
+
+    #[test]
+    fn read_only_virtual_edits_error_without_changes() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        let text = buffer.text();
+
+        assert!(matches!(
+            buffer.insert_region(p(3), "Q", Region::Virtual(span)),
+            Err(CoreError::VirtualReadOnly(_))
+        ));
+        assert_eq!(buffer.text(), text);
+        assert!(matches!(
+            buffer.delete_region(p(3), p(4), Region::Virtual(span)),
+            Err(CoreError::VirtualReadOnly(_))
+        ));
+        assert_eq!(buffer.text(), text);
+    }
+
+    #[test]
+    fn undo_restores_routed_cursor_after_a_span_shift() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        buffer.set_point(p(2));
+        buffer.insert(p(2), "X").unwrap();
+        assert_eq!(buffer.point(), p(3));
+
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::replace(
+                    CharRange::new(p(0), p(0)),
+                    "",
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.raw_insert_virtual(span, p(0), "ZZ").unwrap();
+        assert_eq!(buffer.text(), "ZZabXcd");
+        assert_eq!(buffer.point(), p(5));
+
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "ZZabcd");
+        assert_eq!(buffer.point(), p(4));
+    }
+
+    #[test]
+    fn undo_fails_when_the_virtual_span_is_gone() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(CharRange::new(p(2), p(4)), None, VirtualAccess::Editable),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point_region(p(3), Region::Virtual(span));
+        buffer
+            .insert_region(p(3), "Q", Region::Virtual(span))
+            .unwrap();
+        buffer.spans.remove(span);
+        let text = buffer.text();
+
+        assert!(matches!(buffer.undo(), Err(CoreError::StaleUndoTarget)));
+        assert_eq!(buffer.text(), text);
+        assert!(buffer.can_undo());
     }
 }

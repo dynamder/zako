@@ -464,14 +464,24 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
-            Ok(editor.buffer_mut(id).map_err(core_err)?.undo().is_some())
+            Ok(editor
+                .buffer_mut(id)
+                .map_err(core_err)?
+                .undo()
+                .map_err(core_err)?
+                .is_some())
         }
     });
     prim(engine, &rt, "%buffer-redo!", |rt| {
         move |id: usize| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
-            Ok(editor.buffer_mut(id).map_err(core_err)?.redo().is_some())
+            Ok(editor
+                .buffer_mut(id)
+                .map_err(core_err)?
+                .redo()
+                .map_err(core_err)?
+                .is_some())
         }
     });
     prim(engine, &rt, "%undo-boundary!", |rt| {

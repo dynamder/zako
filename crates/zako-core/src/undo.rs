@@ -1,12 +1,27 @@
 //! Inverse-operation undo log with explicit boundaries.
 //!
-//! Each command loop iteration closes a boundary except when it is part of a
-//! run of self-insert commands; within a boundary consecutive inserts at the
-//! same position are merged into one edit.
+//! Edits are stored as routed targets: source offsets or `(span, offset)` pairs.
+//! Provider-created virtual spans therefore never shift undo positions. Each
+//! command loop iteration closes a boundary except when it is part of a run of
+//! self-insert commands; within a boundary consecutive inserts at the same
+//! target are merged into one edit.
+
+use crate::virtuals::{Bias, Region, SpanId};
+
+/// Routed edit/cursor target. Source offsets survive provider span refreshes;
+/// virtual targets address one span's own text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoTarget {
+    /// Offset in the source projection, with the display side to use at a
+    /// virtual span boundary.
+    Source { offset: usize, bias: Bias },
+    /// Offset inside one virtual span's display text.
+    Virtual { span: SpanId, offset: usize },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
-    pub pos: usize,
+    pub target: UndoTarget,
     pub inserted: String,
     pub removed: String,
 }
@@ -15,13 +30,23 @@ impl Edit {
     pub fn inserted_len(&self) -> usize {
         self.inserted.chars().count()
     }
+
+    pub fn removed_len(&self) -> usize {
+        self.removed.chars().count()
+    }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UndoGroup {
     pub edits: Vec<Edit>,
-    pub point_before: usize,
-    pub point_after: usize,
+    /// Cursor before/after as routed targets, so provider spans can shift the
+    /// display without moving the restored cursor.
+    pub point_before: UndoTarget,
+    pub point_after: UndoTarget,
+    pub region_before: Region,
+    pub region_after: Region,
+    /// Any edit in this group changed persisted source text.
+    pub source_touched: bool,
 }
 
 #[derive(Debug, Default)]
@@ -32,64 +57,55 @@ pub struct UndoLog {
 }
 
 impl UndoLog {
-    pub fn record_insert(&mut self, pos: usize, text: &str, point_before: usize) {
-        if text.is_empty() {
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        target: UndoTarget,
+        inserted: &str,
+        removed: &str,
+        point_before: UndoTarget,
+        point_after: UndoTarget,
+        region_before: Region,
+        region_after: Region,
+    ) {
+        if inserted.is_empty() && removed.is_empty() {
             return;
         }
-        if self.open {
-            if let Some(group) = self.undo.last_mut() {
-                if let Some(last) = group.edits.last_mut() {
-                    if last.removed.is_empty() && last.pos + last.inserted_len() == pos {
-                        last.inserted.push_str(text);
-                        group.point_after = pos + text.chars().count();
-                        self.redo.clear();
-                        return;
-                    }
-                }
-            }
-        }
-        self.push(
-            Edit {
-                pos,
-                inserted: text.to_string(),
-                removed: String::new(),
-            },
-            point_before,
-        );
-        if let Some(group) = self.undo.last_mut() {
-            group.point_after = pos + text.chars().count();
-        }
-    }
-
-    pub fn record_delete(&mut self, pos: usize, removed: &str, point_before: usize) {
-        if removed.is_empty() {
+        let source_touched = matches!(target, UndoTarget::Source { .. });
+        if self.open
+            && let Some(group) = self.undo.last_mut()
+            && let Some(last) = group.edits.last_mut()
+            && last.removed.is_empty()
+            && removed.is_empty()
+            && contiguous(&last.target, target, last.inserted_len())
+        {
+            last.inserted.push_str(inserted);
+            group.point_after = point_after;
+            group.region_after = region_after;
+            group.source_touched |= source_touched;
+            self.redo.clear();
             return;
         }
-        self.push(
-            Edit {
-                pos,
-                inserted: String::new(),
-                removed: removed.to_string(),
-            },
-            point_before,
-        );
-        if let Some(group) = self.undo.last_mut() {
-            group.point_after = pos;
-        }
-    }
-
-    fn push(&mut self, edit: Edit, point_before: usize) {
         if !self.open || self.undo.is_empty() {
             self.undo.push(UndoGroup {
                 edits: Vec::new(),
                 point_before,
-                point_after: point_before,
+                point_after,
+                region_before,
+                region_after,
+                source_touched,
             });
             self.open = true;
         }
         let group = self.undo.last_mut().expect("group just pushed");
-        group.point_after = edit.pos + edit.inserted_len();
-        group.edits.push(edit);
+        group.point_after = point_after;
+        group.region_after = region_after;
+        group.source_touched |= source_touched;
+        group.edits.push(Edit {
+            target,
+            inserted: inserted.to_string(),
+            removed: removed.to_string(),
+        });
         self.redo.clear();
     }
 
@@ -98,7 +114,7 @@ impl UndoLog {
     }
 
     /// Close the group and hand it to the caller for inversion. The group is
-    /// kept on the redo side.
+    /// kept on the redo side. Call `restore_undo` if validation fails.
     pub fn undo(&mut self) -> Option<UndoGroup> {
         self.boundary();
         let group = self.undo.pop()?;
@@ -111,6 +127,22 @@ impl UndoLog {
         self.open = false;
         self.undo.push(group.clone());
         Some(group)
+    }
+
+    pub fn restore_undo(&mut self, group: UndoGroup) {
+        if self.redo.last() == Some(&group) {
+            self.redo.pop();
+        }
+        self.undo.push(group);
+        self.open = false;
+    }
+
+    pub fn restore_redo(&mut self, group: UndoGroup) {
+        if self.undo.last() == Some(&group) {
+            self.undo.pop();
+        }
+        self.redo.push(group);
+        self.open = false;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -128,32 +160,104 @@ impl UndoLog {
     }
 }
 
+fn contiguous(previous: &UndoTarget, next: UndoTarget, previous_len: usize) -> bool {
+    match (previous, next) {
+        (
+            UndoTarget::Source {
+                offset: previous, ..
+            },
+            UndoTarget::Source { offset: next, .. },
+        ) => previous + previous_len == next,
+        (
+            UndoTarget::Virtual {
+                span: previous_span,
+                offset: previous_offset,
+            },
+            UndoTarget::Virtual {
+                span: next_span,
+                offset: next_offset,
+            },
+        ) => previous_span == &next_span && previous_offset + previous_len == next_offset,
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn source(pos: usize) -> UndoTarget {
+        UndoTarget::Source {
+            offset: pos,
+            bias: Bias::Before,
+        }
+    }
+
+    fn group() -> (UndoTarget, UndoTarget, Region, Region) {
+        (source(0), source(1), Region::Real, Region::Real)
+    }
+
     #[test]
-    fn merges_contiguous_inserts() {
+    fn merges_contiguous_source_inserts() {
         let mut log = UndoLog::default();
-        log.record_insert(0, "a", 0);
-        log.record_insert(1, "b", 1);
-        log.record_insert(2, "c", 2);
+        let (before, after, region, region_after) = group();
+        log.record(source(0), "a", "", before, after, region, region_after);
+        log.record(source(1), "b", "", before, after, region, region_after);
+        log.record(source(2), "c", "", before, after, region, region_after);
         let group = log.undo().unwrap();
         assert_eq!(group.edits.len(), 1);
         assert_eq!(group.edits[0].inserted, "abc");
+        assert!(group.source_touched);
+    }
+
+    #[test]
+    fn merges_contiguous_virtual_inserts_but_not_across_spans() {
+        let mut log = UndoLog::default();
+        let (before, after, region, region_after) = group();
+        let first = UndoTarget::Virtual {
+            span: SpanId::new(1),
+            offset: 0,
+        };
+        let second = UndoTarget::Virtual {
+            span: SpanId::new(1),
+            offset: 1,
+        };
+        let other = UndoTarget::Virtual {
+            span: SpanId::new(2),
+            offset: 1,
+        };
+        log.record(first, "a", "", before, after, region, region_after);
+        log.record(second, "b", "", before, after, region, region_after);
+        log.record(other, "c", "", before, after, region, region_after);
+        let group = log.undo().unwrap();
+        assert_eq!(group.edits.len(), 2);
+        assert_eq!(group.edits[0].inserted, "ab");
+        assert!(!group.source_touched);
     }
 
     #[test]
     fn boundary_splits_groups() {
         let mut log = UndoLog::default();
-        log.record_insert(0, "a", 0);
+        let (before, after, region, region_after) = group();
+        log.record(source(0), "a", "", before, after, region, region_after);
         log.boundary();
-        log.record_insert(1, "b", 1);
+        log.record(source(1), "b", "", before, after, region, region_after);
         assert!(log.can_undo());
         let second = log.undo().unwrap();
         assert_eq!(second.edits[0].inserted, "b");
         let first = log.undo().unwrap();
         assert_eq!(first.edits[0].inserted, "a");
         assert!(!log.can_undo());
+    }
+
+    #[test]
+    fn restore_after_failed_validation_keeps_stacks() {
+        let mut log = UndoLog::default();
+        let (before, after, region, region_after) = group();
+        log.record(source(0), "a", "", before, after, region, region_after);
+        let group = log.undo().unwrap();
+        log.restore_undo(group);
+        assert!(log.can_undo());
+        assert!(!log.can_redo());
     }
 }

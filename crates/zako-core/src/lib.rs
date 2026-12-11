@@ -46,7 +46,7 @@ pub use options::DisplayOptions;
 pub use pos::{BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, RealPos, SourcePos};
 pub use rect::Rect;
 pub use virtuals::{
-    RealBias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
+    Bias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
     VirtualSet, VirtualSpan,
 };
 pub use window::Window;

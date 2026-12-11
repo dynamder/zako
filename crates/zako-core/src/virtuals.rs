@@ -364,7 +364,7 @@ impl VirtualSet {
 /// after the virtual block. Movement uses its direction; editing uses the
 /// display point directly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RealBias {
+pub enum Bias {
     Before,
     After,
 }
@@ -496,9 +496,15 @@ impl<'a> TextProjection<'a> {
         SourcePos::new(self.source_len())
     }
 
-    /// Display gap for a source position. Positions inside a replacement's
-    /// hidden text are not visible and return `None`.
+    /// Display gap for a source position, using the `Before` boundary
+    /// convention. Positions inside a replacement's hidden text return `None`.
     pub fn display_of_source(&self, pos: SourcePos) -> Option<CharPos> {
+        self.display_of_source_biased(pos, Bias::Before)
+    }
+
+    /// Display gap for a source position. At the start of an `Insert` span the
+    /// same source offset has two display gaps; `bias` picks the side.
+    pub fn display_of_source_biased(&self, pos: SourcePos, bias: Bias) -> Option<CharPos> {
         if pos.get() > self.source_len() {
             return None;
         }
@@ -509,8 +515,18 @@ impl<'a> TextProjection<'a> {
             let end = span.range.end.get();
             let gap = start - display_cursor;
             let gap_end = source_cursor + gap;
-            if pos.get() <= gap_end {
+            if pos.get() < gap_end {
                 return Some(CharPos::new(display_cursor + (pos.get() - source_cursor)));
+            }
+            if pos.get() == gap_end {
+                match (&span.kind, bias) {
+                    (SpanKind::Insert, Bias::After) => {
+                        source_cursor = gap_end;
+                        display_cursor = end;
+                        continue;
+                    }
+                    _ => return Some(CharPos::new(start)),
+                }
             }
             source_cursor = gap_end;
             match &span.kind {
@@ -561,7 +577,7 @@ impl<'a> TextProjection<'a> {
 
     /// Display gap for a real offset. Real offsets adjacent to a span can map
     /// before or after the virtual block; `bias` picks the side.
-    pub fn display_of_real(&self, pos: RealPos, bias: RealBias) -> Option<CharPos> {
+    pub fn display_of_real(&self, pos: RealPos, bias: Bias) -> Option<CharPos> {
         if pos.get() > self.real_len() {
             return None;
         }
@@ -577,8 +593,8 @@ impl<'a> TextProjection<'a> {
             }
             if pos.get() == gap_end {
                 return Some(match bias {
-                    RealBias::Before => span.range.start,
-                    RealBias::After => span.range.end,
+                    Bias::Before => span.range.start,
+                    Bias::After => span.range.end,
                 });
             }
             real_cursor = gap_end;
@@ -685,11 +701,11 @@ mod tests {
             Some(RealPos::new(2))
         );
         assert_eq!(
-            projection.display_of_real(RealPos::new(2), RealBias::Before),
+            projection.display_of_real(RealPos::new(2), Bias::Before),
             Some(CharPos::new(2))
         );
         assert_eq!(
-            projection.display_of_real(RealPos::new(2), RealBias::After),
+            projection.display_of_real(RealPos::new(2), Bias::After),
             Some(CharPos::new(4))
         );
     }
@@ -758,6 +774,23 @@ mod tests {
         assert_eq!(
             projection.source_of_display_clamped(CharPos::new(3)),
             SourcePos::new(2)
+        );
+    }
+
+    #[test]
+    fn source_bias_selects_the_side_of_an_insert_span() {
+        let display = Rope::from_str("abXYcd");
+        let mut spans = VirtualSet::default();
+        insert(&mut spans, 2, 4, display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(2), Bias::Before),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(2), Bias::After),
+            Some(CharPos::new(4))
         );
     }
 
@@ -988,7 +1021,7 @@ mod tests {
                     );
                 }
                 if let Some(real_pos) = projection.real_of_display(display_pos) {
-                    for bias in [RealBias::Before, RealBias::After] {
+                    for bias in [Bias::Before, Bias::After] {
                         let back =
                             projection
                                 .display_of_real(real_pos, bias)
@@ -1016,7 +1049,7 @@ mod tests {
             }
 
             for real_pos in 0..=projection.real_len() {
-                for bias in [RealBias::Before, RealBias::After] {
+                for bias in [Bias::Before, Bias::After] {
                     let display_pos = projection
                         .display_of_real(RealPos::new(real_pos), bias)
                         .unwrap_or_else(|| panic!("case {case}: real {real_pos} has no display"));
