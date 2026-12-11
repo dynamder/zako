@@ -1,9 +1,8 @@
-;;; BUG: `insert-virtual-content` leaves point at the span end, and the
-;;; interactive insert path writes to the real source at a virtual-region
-;;; boundary. Typing after C-c v i must keep the text virtual.
+;;; Typing at a virtual span boundary stays in the span instead of writing
+;;; the real source.
 
-(bug-start "27-virtual-insert-boundary")
-(let ((buffer (%buffer-create "bug27")))
+
+(let ((buffer (%buffer-create "case27")))
   (%buffer-insert! buffer 0 "abcd")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

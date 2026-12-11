@@ -1,8 +1,7 @@
-;;; BUG: author commands ignore the cursor region. At the boundary shared by
-;;; spans A and B, deleting while the region is A removes B instead.
+;;; Author commands act on the cursor region, not just on span-at-point.
 
-(bug-start "34-virtual-author-region")
-(let ((buffer (%buffer-create "bug34")))
+
+(let ((buffer (%buffer-create "case34")))
   (%buffer-insert! buffer 0 "abXY")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

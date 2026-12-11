@@ -1,8 +1,7 @@
-;;; BUG: a provider cannot insert a span at the display gap of an empty
-;;; Replace, although adjacent spans are documented as allowed.
+;;; A provider can insert a span at the display gap of a pure fold.
 
-(bug-start "40-virtual-provider-adjacent-empty")
-(let ((buffer (%buffer-create "bug40")))
+
+(let ((buffer (%buffer-create "case40")))
   (%buffer-insert! buffer 0 "abc")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

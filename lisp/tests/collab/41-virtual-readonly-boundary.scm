@@ -1,8 +1,8 @@
-;;; BUG: at a read-only virtual span's boundary the insert path chooses Real,
-;;; so typing bypasses the read-only policy and writes the real source.
+;;; Typing at a read-only span boundary is rejected without touching the
+;;; source.
 
-(bug-start "41-virtual-readonly-boundary")
-(let ((buffer (%buffer-create "bug41")))
+
+(let ((buffer (%buffer-create "case41")))
   (%buffer-insert! buffer 0 "abcd")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

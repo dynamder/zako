@@ -1,8 +1,8 @@
-;;; BUG: a line that consists only of a virtual span gives inverted Real line
-;;; bounds, so kill-line / line commands see a backwards range.
+;;; A line made only of a virtual span still has ordered Real line bounds
+;;; and a working kill-line.
 
-(bug-start "32-virtual-line-bounds")
-(let ((buffer (%buffer-create "bug32")))
+
+(let ((buffer (%buffer-create "case32")))
   (%buffer-insert! buffer 0 "XY\n")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

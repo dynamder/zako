@@ -1,8 +1,7 @@
-;;; BUG: virtualize-region adjacent to an empty Replace returns an error but
-;;; nevertheless reorders the hidden source text (abc -> acb) with modified #f.
+;;; A failed virtualize-region does not reorder hidden source text.
 
-(bug-start "31-virtual-author-atomic")
-(let ((buffer (%buffer-create "bug31")))
+
+(let ((buffer (%buffer-create "case31")))
   (%buffer-insert! buffer 0 "abc")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

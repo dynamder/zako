@@ -1,8 +1,8 @@
-;;; BUG: next-virtual-region cannot detect an empty Replace as the current
-;;; span, so it jumps back to the same fold instead of moving on.
+;;; next-virtual-region moves past a pure fold when the cursor region is the
+;;; fold.
 
-(bug-start "39-virtual-empty-fold-nav")
-(let ((buffer (%buffer-create "bug39")))
+
+(let ((buffer (%buffer-create "case39")))
   (%buffer-insert! buffer 0 "abc")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

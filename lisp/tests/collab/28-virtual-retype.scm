@@ -1,8 +1,8 @@
-;;; BUG: after one virtual insert the Scheme insert wrapper re-selects Real at
-;;; the span end, so the next typed character falls into the source.
+;;; Consecutive self-inserts inside an editable Insert span keep growing the
+;;; span and never touch the source.
 
-(bug-start "28-virtual-retype")
-(let ((buffer (%buffer-create "bug28")))
+
+(let ((buffer (%buffer-create "case28")))
   (%buffer-insert! buffer 0 "abcd")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

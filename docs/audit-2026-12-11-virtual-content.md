@@ -8,6 +8,21 @@
 > 纯 Rust 侧的发现落成 `crates/zako-core/tests/virtual_content_bugs.rs` 和
 > `session.rs` 里的普通失败用例，直接随 `cargo test` 运行并保持红灯。
 
+## 修复状态（2026-12-11 本轮修复之后）
+
+- 全部 P0、P1、P2 条目已修复：span 相邻校验、零宽空 `Replace` 拒绝、
+  `add_replace_span` 原子性、纯折叠的 source 插入顺序、Real 行边界、
+  `apply_edits` 覆盖的 `Insert` 变成不可见 undo 墓碑、相邻 span 的 real 映射、
+  diagnostics 按 `source_version` 门控、folding 按 source 行数裁剪、
+  tree/syntax 原语的 display↔source 换算，以及 Scheme 层的 region-aware
+  insert / 缩进 / 作者命令。
+- 27-41 号脚本已迁入 `lisp/tests/collab/` 并用 collab harness 跑；
+  `cargo test -p zako --test bugs` 现在只剩 `06-define-with-handler.scm`
+  （Steel 0.8.3 上游问题，带 `IGNORED`）。
+- `crates/zako-core/tests/virtual_content_bugs.rs` 与
+  `session.rs::diagnostics_survive_a_display_only_version_bump` 已转绿，保留为
+  回归测试。语义以 `docs/virtual-content.md` 为准。
+
 ## 0. 方法与基线
 
 - 现有基线：`cargo test -p zako-core --lib` 104 项通过；
@@ -280,15 +295,14 @@
 ## 6. 复现清单
 
 ```powershell
-# 全部命令级已知故障用例（含本轮 27-41）
-cargo test -p zako --test bugs -- --nocapture
+# 27-41 已迁入 collab，随 collab 套件跑
+cargo test -p zako --test headless collab_scheme_tests_pass -- --nocapture
 
 # 单条
 target\debug\zako.exe --load lisp/tests/collab/harness.scm `
-  --load lisp/tests/bugs/harness.scm `
-  --load lisp/tests/bugs/30-virtual-replace-atomic.scm
+  --load lisp/tests/collab/30-virtual-replace-atomic.scm
 
-# Rust 侧失败用例（没有 ignore，cargo test 直接失败）
+# Rust 回归用例
 cargo test -p zako-core --test virtual_content_bugs
 cargo test -p zako-lsp-host --lib diagnostics_survive
 ```

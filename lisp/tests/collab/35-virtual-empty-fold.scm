@@ -1,9 +1,7 @@
-;;; BUG: a pure fold (empty Replace span) cannot be found through
-;;; %virtual-span-at, so delete/toggle/next commands ignore it even when the
-;;; cursor region is that span.
+;;; A pure fold is found through the cursor region, so delete works on it.
 
-(bug-start "35-virtual-empty-fold")
-(let ((buffer (%buffer-create "bug35")))
+
+(let ((buffer (%buffer-create "case35")))
   (%buffer-insert! buffer 0 "abc")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

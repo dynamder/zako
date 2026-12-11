@@ -1,12 +1,12 @@
-;;; BUG: %lsp-folds clamps source folding ranges with the display line count,
-;;; so a valid range below a folded region is dropped.
+;;; LSP folding ranges are clamped with source line numbers, not display
+;;; lines.
 
-(bug-start "37-virtual-lsp-fold-lines")
+
 (define dir (test-dir "vfold"))
 (define file (string-append dir "doc.txt"))
 (test-write file "a\nb\nc\nd\ne\nf\n")
 (set-buffer (visit-file file))
-(define status (bug-lsp-start "bug37" "vfold"
+(define status (test-lsp-start "case37" "vfold"
                                (string-append dir "lsp.log") '()))
 (test-wait 600)
 ;; Hide source lines 0-1. The source still has 7 lines; the display has 5.

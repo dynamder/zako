@@ -134,8 +134,14 @@ pub enum VirtualAccess {
 - `VirtualAccess` 让 `editable && !enterable` 这种非法组合无法构造；primitive 收到
   该组合时在参数校验阶段报错。
 - `Insert` 在构造时区间必须非空；编辑后允许变空（用户删光内容时保留空 span 供 undo）。
-- `Replace` 的区间可以为空：表示只隐藏、不显示占位符（纯折叠）。
-- span 不重叠、不嵌套；相邻允许。`VirtualSet` 按 `range.start` 排序。
+  空的 `Insert` 是 undo 墓碑：仍可按 id 查询/移除/undo，但不再出现在
+  `VirtualSet::iter`、`len`、投影、导航或相邻校验里。
+- `Replace` 的区间可以为空：表示只隐藏、不显示占位符（纯折叠）。空区间必须
+  隐藏非空文本；零宽且 hidden 也是空的 `Replace` 既不改 display 也不改 source，
+  构造时报 `EmptyReplace`。
+- span 不重叠、不嵌套；边界相接允许，包括空 span 贴在相邻 span 的 start 或 end。
+  空 span 严格落在另一个 span 内部仍算重叠；两个空 span 在同一 gap 也冲突。
+  同一 start 上，空 span 排在非空 span 之前。
 - id 单调递增、不复用；删除后的 id 视为不存在。
 
 ### 3.1 编辑与区间调整
@@ -145,7 +151,10 @@ pub enum VirtualAccess {
 
 - **Real 插入**：在 display gap `p` 插入 source 文本。`span.start >= p` 的 span
   右移 `n`；`span.end <= p` 的 span 不动。gap 同时是前一个 span 的 end 和后一个
-  span 的 start 时，插入落在两者之间：前一个不动，后一个右移。
+  span 的 start 时，插入落在两者之间：前一个不动，后一个右移。空 span 同时是
+  前一个的 end 和后一个的 start，由调用方的 bias 决定：用户 Real 编辑用
+  `After`（文字落在 hidden 之后，span 不动），provider 插入用 `Before`（新
+  display 文本在 hidden 之前，span 右移）。
 - **Virtual(s) 插入**：在 span 内 offset 处插入，`span.end += n`；新字符属于该 span。
 - **Real 删除**：Real 文本不含任何 span 字符。删一个 grapheme 是单个 display
   区间；kill-word / kill-line / region 删除可能跨过 span，要拆成多段 display 删除
@@ -208,6 +217,9 @@ source:   (foo bar)              → 保存；hidden = "bar"
   用于诊断、高亮等“只能贴到附近”的场景。
 - `display_pos(source_pos) -> Option<CharPos>`：位置落在 `Replace` 的 hidden 内时
   返回 `None`（该文本当前不可见），clamp 版本返回 span 起点。
+- 纯折叠的 hidden 起点和终点共享同一个 display gap。`display_of_source` 默认
+  `Before`；Real 插入用 `After`，因此“折叠末尾”的 source 插入落在 hidden 之后，
+  不会插到 hidden 前面。
 - `display_of_source(pos)` 默认用 `Before` 边界；`display_of_source_biased(pos, bias)`
   在 `Insert` span 起点选择 span 前/后。undo 的 source target 带 bias，因此
   provider 刷新后仍能把文本放回原来的一侧。
@@ -242,7 +254,8 @@ real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
 - `real_pos(display) -> Option<RealPos>` 与 `display_of_real(real, bias)` 只在非
   span 区间内定义；落在 span 内时返回 `None`。real 空间在 span 边界处会合并，所以
   `display_of_real` 需要 `Before` / `After` bias：移动按方向取，编辑直接用当前
-  display point，不靠 real 反查。
+  display point，不靠 real 反查。同一个 real gap 上可能有多个相邻 span，
+  `After` 会跳过整段并返回最后一个 span 的 end，`Before` 返回第一个 span 的 start。
 - real 的行/列、word、line 由 real 文本自己计算；plain 移动、region 局部搜索、
   region 局部复制都用它。没有 span 时 real == display == source。
 - real 编辑最终落到 source；`Replace` 的 hidden 不在 real 文本里，因此 Real 编辑
@@ -436,7 +449,11 @@ struct RoutedEdit {
   hint 刷新不触发同步。
 - `publishDiagnostics`：诊断保持 LSP 给的 source 坐标存入 `Buffer.diagnostics`；
   渲染时由 `build_frame` 映射到 display。落在 hidden 内的诊断映射到对应 `Replace`
-  替身的 display 区间（折叠里的错误仍可见；纯折叠无替身时不显示）。
+  替身的 display 区间（折叠里的错误仍可见；纯折叠无替身时不显示）。过期判断比较
+  通知里的 `version` 与 `buffer.source_version`，display-only 的 span 刷新不会让
+  诊断过期。
+- `foldingRange`：LSP 的行号是 source 行号，裁剪时用 `source_text()` 的行数，
+  不能用 display rope 的行数（折叠会让 display 行数变少）。
 - hover / definition / documentSymbol 等返回的 source 位置，在跳转前映射到 display。
 - `workspace_edit`：source range → display range。v1 规则：
   - 完全落在可见 source：正常应用；
@@ -594,6 +611,7 @@ previous-virtual-region
 | `UnknownSpan` | 删除/查询不存在的 id |
 | `Overlap` | 新 span 与已有 span 相交 |
 | `EmptyInsert` | `Insert` 文本为空 |
+| `EmptyReplace` | 零宽 `Replace` 且 hidden 也为空（既不隐藏也不显示） |
 | `InvalidPolicy` | `editable = #t` 且 `enterable = #f` |
 | `ReadOnly` | 编辑 Virtual(只读 span)；Real 编辑不会触发 |
 | `InvalidRegion` | region 指向不存在/不可进入的 span，或与 point 不一致 |

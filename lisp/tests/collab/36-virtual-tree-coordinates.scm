@@ -1,9 +1,8 @@
-;;; BUG: tree-sitter navigation primitives receive display positions but parse
-;;; the source projection. With a hint at the front, forward-node moves into
-;;; the current form instead of past it.
+;;; Tree navigation converts display positions to source positions and maps
+;;; its results back.
 
-(bug-start "36-virtual-tree-coordinates")
-(let ((buffer (%buffer-create "bug36")))
+
+(let ((buffer (%buffer-create "case36")))
   (%buffer-insert! buffer 0 "(a) (b) (c)")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

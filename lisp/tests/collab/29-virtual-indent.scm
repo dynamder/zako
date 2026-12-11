@@ -1,8 +1,8 @@
-;;; BUG: scm-indent-line (TAB) runs inside a virtual Replace span. It deletes
-;;; the stand-in's indentation and inserts replacement spaces as real source.
+;;; TAB inside a virtual Replace span is a no-op: it changes neither the
+;;; stand-in nor the source.
 
-(bug-start "29-virtual-indent")
-(let ((buffer (%buffer-create "bug29")))
+
+(let ((buffer (%buffer-create "case29")))
   (%buffer-insert! buffer 0 "  (foo)\n")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

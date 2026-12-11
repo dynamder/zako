@@ -1,8 +1,7 @@
-;;; BUG: a Real match that starts right after two adjacent virtual spans is
-;;; rejected, so searching for the real text just after the spans fails.
+;;; Real text after adjacent virtual spans is still searchable.
 
-(bug-start "33-virtual-search-adjacent")
-(let ((buffer (%buffer-create "bug33")))
+
+(let ((buffer (%buffer-create "case33")))
   (%buffer-insert! buffer 0 "ABCDab")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

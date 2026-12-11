@@ -1,8 +1,7 @@
-;;; BUG: indent inside a virtual Replace span deletes the stand-in and inserts
-;;; the new indentation as real source text, making source and display diverge.
+;;; Indenting inside a virtual Replace span does not rewrite the source.
 
-(bug-start "38-virtual-indent-source")
-(let ((buffer (%buffer-create "bug38")))
+
+(let ((buffer (%buffer-create "case38")))
   (%buffer-insert! buffer 0 "(define (f)\n (foo))\n")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)

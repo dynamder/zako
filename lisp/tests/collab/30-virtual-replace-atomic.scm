@@ -1,8 +1,7 @@
-;;; BUG: %virtual-replace mutates the buffer before spans.add can reject the
-;;; new span next to an empty Replace. The error path must leave state intact.
+;;; A failed %virtual-replace leaves display, source and spans untouched.
 
-(bug-start "30-virtual-replace-atomic")
-(let ((buffer (%buffer-create "bug30")))
+
+(let ((buffer (%buffer-create "case30")))
   (%buffer-insert! buffer 0 "abc")
   (%set-buffer-modified! buffer #f)
   (%session-focus-buffer! buffer)
