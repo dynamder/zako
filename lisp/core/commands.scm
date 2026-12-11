@@ -669,33 +669,56 @@
                'canceled)))
           (begin (zako-quit) 'quit))))
 
+(define (quit-answer-action answer)
+  (cond
+    ((string-prefix? "y" answer) 'save)
+    ((string-prefix? "n" answer) 'discard)
+    (else 'cancel)))
+
+(define (discard-buffers-prompt)
+  (let* ((names (map buffer-name (modified-buffers)))
+         (count (length names)))
+    (string-append "Discard "
+                   (number->string count)
+                   (if (= count 1) " unsaved buffer (" " unsaved buffers (")
+                   (string-join names ", ")
+                   ")? (yes/no) ")))
+
 (define (save-buffers-and-quit-interactive)
   (if (null? (modified-buffers))
       (save-buffers-and-quit "n" '())
-      (let ((answer (read-from-minibuffer "Save modified buffers? (y/n) " "")))
-        (if (string-prefix? "y" answer)
-            (let loop ((paths '()))
-              (let ((result (save-buffers-and-quit answer paths)))
-                (cond
-                  ((and (pair? result) (eq? (car result) 'needs-path))
-                   (let* ((buffer (car (cdr result)))
-                          (path (read-from-minibuffer
-                                 (string-append "Save buffer "
-                                                (buffer-name buffer)
-                                                " to file: ")
-                                 "")))
-                     (loop (append paths (list path)))))
-                  ((stale-result? result)
-                   (if (string-prefix?
-                        "y"
-                        (read-from-minibuffer
-                         "File changed on disk; save anyway? (y/n) " ""))
-                       (begin
-                         (save-buffer-object (car (cdr result)) "" #t)
-                         (loop paths))
-                       (begin (message "save cancelled") 'canceled)))
-                  (else result))))
-            (save-buffers-and-quit answer '())))))
+      (let* ((answer (read-from-minibuffer "Save modified buffers? (y/n) " ""))
+             (action (quit-answer-action answer)))
+        (cond
+          ((eq? action 'save)
+           (let loop ((paths '()))
+             (let ((result (save-buffers-and-quit answer paths)))
+               (cond
+                 ((and (pair? result) (eq? (car result) 'needs-path))
+                  (let* ((buffer (car (cdr result)))
+                         (path (read-from-minibuffer
+                                (string-append "Save buffer "
+                                               (buffer-name buffer)
+                                               " to file: ")
+                                "")))
+                    (loop (append paths (list path)))))
+                 ((stale-result? result)
+                  (if (string-prefix?
+                       "y"
+                       (read-from-minibuffer
+                        "File changed on disk; save anyway? (y/n) " ""))
+                      (begin
+                        (save-buffer-object (car (cdr result)) "" #t)
+                        (loop paths))
+                      (begin (message "save cancelled") 'canceled)))
+                 (else result)))))
+          ((eq? action 'discard)
+           (if (string=? "yes" (read-from-minibuffer (discard-buffers-prompt) ""))
+               (save-buffers-and-quit "n" '())
+               (begin (message "Quit canceled") 'canceled)))
+          (else
+           (message "Quit canceled")
+           'canceled)))))
 
 ;; --- windows --------------------------------------------------------------
 
@@ -834,7 +857,7 @@
 (register-command! 'insert-file "Insert a file at point." insert-file-interactive)
 (register-command! 'switch-to-buffer "Switch to another buffer." switch-to-buffer-interactive)
 (register-command! 'kill-buffer "Kill a buffer." kill-buffer-interactive)
-(register-command! 'save-buffers-and-quit "Save and exit zako." save-buffers-and-quit-interactive)
+(register-command! 'save-buffers-and-quit "Save modified buffers, then exit; discarding needs confirmation." save-buffers-and-quit-interactive)
 (register-command! 'split-window-below "Split the selected window above/below." split-window-below)
 (register-command! 'split-window-right "Split the selected window side by side." split-window-right)
 (register-command! 'other-window "Select the next window." other-window)
@@ -851,7 +874,8 @@
   backward-word backward-word-cross-region
   beginning-of-buffer beginning-of-line
   copy-region delete-backward-char delete-char
-  delete-other-windows eval-last-sexp execute-extended-command find-file
+  delete-other-windows discard-buffers-prompt eval-last-sexp
+  execute-extended-command find-file
   backward-node describe-node forward-char forward-char-cross-region
   forward-node forward-word forward-word-cross-region
   handle-event handle-key indent-for-tab-command mark-node up-node
@@ -860,7 +884,8 @@
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line
   next-line-cross-region previous-line previous-line-cross-region
-  recenter-top-bottom record-command! this-command toggle-point-region
+  quit-answer-action recenter-top-bottom record-command! this-command
+  toggle-point-region
   view-messages
   run-command running? save-buffer save-buffer-object save-buffers-and-quit
   scroll-down
