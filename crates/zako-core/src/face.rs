@@ -77,9 +77,10 @@ impl FaceId {
     pub const MINIBUFFER_PROMPT: FaceId = FaceId(4);
     pub const ECHO: FaceId = FaceId(5);
     pub const ECHO_ERROR: FaceId = FaceId(6);
+    pub const REGION: FaceId = FaceId(7);
 
     /// Number of reserved ids; user faces start here.
-    pub const BUILTIN_COUNT: u16 = 7;
+    pub const BUILTIN_COUNT: u16 = 8;
 
     pub fn index(self) -> usize {
         self.0 as usize
@@ -95,6 +96,7 @@ const BUILTIN_NAMES: [&str; FaceId::BUILTIN_COUNT as usize] = [
     "minibuffer-prompt",
     "echo",
     "echo-error",
+    "region",
 ];
 
 /// Name → id registry plus the resolved faces themselves.
@@ -123,6 +125,7 @@ impl Default for FaceTable {
             Face::fg(Color::Cyan).bold(),
             Face::fg(Color::Gray),
             Face::fg(Color::LightRed),
+            Face::bg(Face::default(), Color::DarkGray),
         ];
         let mut names = HashMap::new();
         for (index, name) in BUILTIN_NAMES.iter().enumerate() {

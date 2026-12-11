@@ -4,6 +4,7 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color as RColor, Modifier, Style};
+use zako_core::pos::CellRange;
 use zako_render::{Color, Face, FaceId, FaceTable, FrameDisplay, TextLine};
 
 pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
@@ -32,6 +33,7 @@ pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Opti
                     &line.text,
                     FaceId::DEFAULT,
                     &line.faces,
+                    line.region,
                     &display.faces,
                 );
             }
@@ -104,6 +106,7 @@ fn paint_line(
     text: &str,
     face: FaceId,
     runs: &[zako_render::FaceRun],
+    region: Option<CellRange>,
     table: &FaceTable,
 ) {
     let area = buffer.area;
@@ -112,6 +115,17 @@ fn paint_line(
     }
     let style = to_style(table.get(face));
     buffer.set_stringn(x, y, text, width as usize, style);
+
+    if let Some(region) = region {
+        let start = region.start.get().min(width as usize);
+        let end = region.end.get().min(width as usize);
+        if start < end {
+            buffer.set_style(
+                Rect::new(x + start as u16, y, (end - start) as u16, 1),
+                to_style(table.get(FaceId::REGION)),
+            );
+        }
+    }
 
     for run in runs {
         let Some(part) = text.get(run.bytes.start.get()..run.bytes.end.get()) else {
@@ -151,7 +165,7 @@ fn paint_text_line(
         to_style(table.get(line.face)),
     );
     paint_line(
-        buffer, x, y, width, &line.text, line.face, &line.runs, table,
+        buffer, x, y, width, &line.text, line.face, &line.runs, None, table,
     );
 }
 
@@ -243,6 +257,40 @@ mod tests {
             .map(|x| buffer[(x, modeline_row)].symbol().to_string())
             .collect();
         assert!(line.contains("test.txt"));
+    }
+
+    #[test]
+    fn region_tint_sits_under_background_faces() {
+        use zako_core::pos::CharPos;
+        use zako_core::{Color as CoreColor, Face as CoreFace};
+
+        let mut editor = Editor::new((20, 6));
+        let id = editor.create_buffer("test.txt");
+        editor.buffer_mut(id).unwrap().set_text("abcdef\n");
+        editor.focus_buffer(id).unwrap();
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_point(CharPos::new(1));
+            buffer.set_mark(CharPos::new(4));
+        }
+        let highlight = editor
+            .faces
+            .define("highlight", CoreFace::default().bg(CoreColor::Red));
+        editor
+            .buffer_mut(id)
+            .unwrap()
+            .overlays
+            .add(CharPos::new(2), CharPos::new(3), highlight.0);
+        editor.ensure_point_visible(editor.selected_window_id());
+        let display = zako_render::build_frame(&editor);
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).unwrap();
+        terminal.draw(|frame| paint(frame, &display)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(1, 0)].bg, RColor::DarkGray);
+        assert_eq!(buffer[(2, 0)].bg, RColor::Red);
+        assert_eq!(buffer[(3, 0)].bg, RColor::DarkGray);
+        assert_eq!(buffer[(4, 0)].bg, RColor::Reset);
     }
 
     #[test]

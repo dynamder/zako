@@ -195,12 +195,23 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
     let width = window.rect().w as usize;
     let tab_width = editor.options.tab_width;
     let start_line = buffer.char_line(window.start());
+    let selection = buffer
+        .selection_region()
+        .ok()
+        .flatten()
+        .and_then(|_| buffer.region())
+        .map(|(start, end)| (start.get(), end.get()));
     let mut lines = Vec::with_capacity(rows);
 
     for row in 0..rows {
         let line_index = start_line + row;
-        let (text, faces) = if line_index < buffer.line_count() {
+        let (text, faces, region) = if line_index < buffer.line_count() {
             let (start, end) = buffer.line_bounds(line_index);
+            let region = selection.and_then(|(region_start, region_end)| {
+                let start = region_start.max(start.get());
+                let end = region_end.min(end.get());
+                (start < end).then_some(start..end)
+            });
             let overlays = buffer.overlays.overlapping(start, end);
             let segments = line_source_segments(buffer, start, end);
             let mut highlight = Vec::new();
@@ -231,17 +242,19 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                 highlight: &highlight,
                 diagnostics: &diagnostics,
                 overlays: &overlays,
+                region,
                 hscroll: window.hscroll().get(),
                 width,
                 tab_width,
             })
         } else {
-            (String::new(), Vec::new())
+            (String::new(), Vec::new(), None)
         };
         lines.push(LineDisplay {
             row: window.rect().y + row as u16,
             text,
             faces,
+            region,
         });
     }
     lines
@@ -260,6 +273,7 @@ struct LineRender<'a> {
     highlight: &'a [DisplayRun],
     diagnostics: &'a [DisplayRun],
     overlays: &'a [Overlay],
+    region: Option<std::ops::Range<usize>>,
     hscroll: usize,
     width: usize,
     tab_width: usize,
@@ -273,7 +287,7 @@ struct Cell {
     cells: std::ops::Range<usize>,
 }
 
-fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
+fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>, Option<CellRange>) {
     let LineRender {
         text,
         base,
@@ -281,12 +295,13 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
         highlight,
         diagnostics,
         overlays,
+        region,
         hscroll,
         width,
         tab_width,
     } = line;
     if width == 0 {
-        return (String::new(), Vec::new());
+        return (String::new(), Vec::new(), None);
     }
     let tab_width = tab_width.max(1);
     let mut out = String::new();
@@ -337,13 +352,15 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
         visible += advance;
     }
 
+    let region_cells = region.and_then(|range| region_cell_range(&cells, range));
     if cells.is_empty()
-        || (span_faces.is_empty()
+        || (region_cells.is_none()
+            && span_faces.is_empty()
             && highlight.is_empty()
             && diagnostics.is_empty()
             && overlays.is_empty())
     {
-        return (out, Vec::new());
+        return (out, Vec::new(), region_cells);
     }
 
     let mut faces = vec![None; cell_cursor];
@@ -369,7 +386,23 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>) {
         paint_cells(&mut faces, &cells, buffer, face);
     }
 
-    (out, face_runs(&cells, &faces))
+    (out, face_runs(&cells, &faces), region_cells)
+}
+
+/// Cell span covered by a buffer-char selection range on this line.
+fn region_cell_range(cells: &[Cell], range: std::ops::Range<usize>) -> Option<CellRange> {
+    let first = cells
+        .iter()
+        .position(|cell| cell.buffer.end > range.start)?;
+    let last = cells
+        .iter()
+        .rposition(|cell| cell.buffer.start < range.end)?;
+    (first <= last).then(|| {
+        CellRange::new(
+            CellPos::new(cells[first].cells.start),
+            CellPos::new(cells[last].cells.end),
+        )
+    })
 }
 
 /// Write `face` into the cell slots covered by `buffer`.
@@ -543,6 +576,44 @@ mod tests {
         assert_eq!(window.lines[0].text, "one");
         assert_eq!(window.lines[1].text, "two");
         assert!(window.modeline.is_some());
+    }
+
+    #[test]
+    fn selection_becomes_region_cells() {
+        let mut editor = editor_with("abcdef\n", (20, 6));
+        let id = editor.current_buffer_id();
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_point(CharPos::new(1));
+            buffer.set_mark(CharPos::new(4));
+        }
+        let frame = build_frame(&editor);
+        assert_eq!(
+            frame.windows[0].lines[0].region,
+            Some(CellRange::new(CellPos::new(1), CellPos::new(4)))
+        );
+    }
+
+    #[test]
+    fn region_covers_only_the_selected_part_of_each_line() {
+        let mut editor = editor_with("abcd\nefgh\n", (20, 6));
+        let id = editor.current_buffer_id();
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_point(CharPos::new(2));
+            buffer.set_mark(CharPos::new(8));
+        }
+        let frame = build_frame(&editor);
+        let lines = &frame.windows[0].lines;
+        assert_eq!(
+            lines[0].region,
+            Some(CellRange::new(CellPos::new(2), CellPos::new(4)))
+        );
+        assert_eq!(
+            lines[1].region,
+            Some(CellRange::new(CellPos::new(0), CellPos::new(3)))
+        );
+        assert_eq!(lines[2].region, None);
     }
 
     #[test]

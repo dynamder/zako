@@ -181,12 +181,15 @@ pub struct WindowDisplay {
 
 /// One visible line, already tab-expanded and clipped to the window width.
 /// `faces` index `text` by bytes and display cells; any cell without a run
-/// keeps the base face.
+/// keeps the base face. `region` marks the selected cells: the renderer paints
+/// its background first, so faces with their own background still win.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LineDisplay {
     pub row: u16,
     pub text: String,
     pub faces: Vec<FaceRun>,
+    #[serde(default)]
+    pub region: Option<CellRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
