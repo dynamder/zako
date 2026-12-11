@@ -1,11 +1,12 @@
 //! Single-session local daemon: one Editor/Engine, many clients.
 
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crossbeam_channel::{Receiver, unbounded};
+use crossbeam_channel::{Sender, unbounded};
 use parking_lot::Mutex;
 use zako_core::ClientId;
 use zako_core::Editor;
@@ -13,6 +14,7 @@ use zako_lisp::{OwnerOptions, OwnerSession};
 use zako_protocol::transport::{Connection, Listener, read_frame, write_frame};
 use zako_protocol::{
     ClientEnvelope, ClientMessage, ReplyRoutes, ServerEnvelope, ServerMessage, SessionId,
+    probe_daemon,
 };
 use zako_render::RenderSlot;
 
@@ -20,6 +22,11 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
     let endpoint =
         zako_platform::prepare_endpoint().map_err(|error| format!("endpoint: {error}"))?;
+
+    // Bind before the editor exists so a second daemon is refused immediately,
+    // and before the endpoint is announced so the refusal message is the only
+    // thing that reaches the log.
+    let listener = Listener::bind(&endpoint).map_err(|error| bind_error(&endpoint, error))?;
 
     let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
     let owner = zako_lisp::start(
@@ -46,15 +53,19 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
     // routes, so dropping the fallback receiver prevents dead-client replies
     // from accumulating.
     drop(replies);
-    let _keep_owner_alive = handle;
 
-    let listener =
-        Listener::bind(&endpoint).map_err(|error| format!("listen {endpoint}: {error}"))?;
     let bound = listener.local_endpoint().unwrap_or(endpoint);
     eprintln!("zako daemon listening on {bound}");
 
     spawn_frame_publisher(render, routes.clone());
+    spawn_owner_watch(handle);
 
+    let clients = Clients {
+        requests,
+        routes,
+        waiting,
+        interrupt,
+    };
     let next_client = AtomicU64::new(1);
     loop {
         let connection = match listener.accept() {
@@ -66,79 +77,126 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
             }
         };
         let id = ClientId(next_client.fetch_add(1, Ordering::SeqCst));
-        let (outbound, inbound) = unbounded();
-        routes.register(id, outbound);
-        install_client(
-            id,
-            connection,
-            inbound,
-            requests.clone(),
-            routes.clone(),
-            waiting.clone(),
-            interrupt.clone(),
-        );
+        clients.install(id, connection);
     }
 }
 
-fn install_client(
-    id: ClientId,
-    connection: Connection,
-    inbound: Receiver<ServerEnvelope>,
-    requests: crossbeam_channel::Sender<ClientEnvelope>,
+/// Turn a bind failure into the reason the user can act on.
+fn bind_error(endpoint: &str, error: io::Error) -> String {
+    if error.kind() != io::ErrorKind::AddrInUse {
+        return format!("listen {endpoint}: {error}");
+    }
+    match probe_daemon(endpoint) {
+        Ok(pid) => format!("daemon already running (pid {pid}) on {endpoint}"),
+        Err(_) => format!("endpoint {endpoint} is already in use: {error}"),
+    }
+}
+
+/// Per-client plumbing shared by every accepted connection.
+struct Clients {
+    requests: Sender<ClientEnvelope>,
     routes: ReplyRoutes,
     waiting: Arc<AtomicBool>,
     interrupt: zako_lisp::InterruptFn,
-) {
-    let writer = match connection.try_clone() {
-        Ok(connection) => connection,
-        Err(error) => {
-            eprintln!("zako daemon clone: {error}");
-            routes.remove(id);
-            return;
-        }
-    };
-    std::thread::Builder::new()
-        .name(format!("zako-writer-{}", id.0))
-        .spawn(move || {
-            let mut writer = writer;
-            while let Ok(message) = inbound.recv() {
-                if write_frame(&mut writer, &message).is_err() {
-                    break;
-                }
-            }
-        })
-        .expect("spawn daemon writer");
+}
 
-    std::thread::Builder::new()
-        .name(format!("zako-reader-{}", id.0))
-        .spawn(move || {
-            let mut reader = connection;
-            while let Ok(envelope) = read_frame::<_, ClientEnvelope>(&mut reader) {
-                if matches!(&envelope.body, ClientMessage::Interrupt) {
-                    // Mirror the in-process client: only interrupt while the
-                    // owner is busy. An idle owner handles C-g as a key.
-                    if !waiting.load(Ordering::SeqCst) {
-                        interrupt();
+impl Clients {
+    fn install(&self, id: ClientId, connection: Connection) {
+        let writer = match connection.try_clone() {
+            Ok(writer) => writer,
+            Err(error) => {
+                eprintln!("zako daemon clone: {error}");
+                return;
+            }
+        };
+        let (outbound, inbound) = unbounded();
+        self.routes.register(id, outbound.clone());
+
+        std::thread::Builder::new()
+            .name(format!("zako-writer-{}", id.0))
+            .spawn(move || {
+                let mut writer = writer;
+                while let Ok(message) = inbound.recv() {
+                    if write_frame(&mut writer, &message).is_err() {
+                        break;
                     }
-                    continue;
                 }
-                let envelope = ClientEnvelope {
+            })
+            .expect("spawn daemon writer");
+
+        let requests = self.requests.clone();
+        let routes = self.routes.clone();
+        let waiting = self.waiting.clone();
+        let interrupt = self.interrupt.clone();
+        std::thread::Builder::new()
+            .name(format!("zako-reader-{}", id.0))
+            .spawn(move || {
+                let mut reader = connection;
+                while let Ok(envelope) = read_frame::<_, ClientEnvelope>(&mut reader) {
+                    match &envelope.body {
+                        // Answered here, not by the owner, so liveness still
+                        // holds while a long command owns the session.
+                        ClientMessage::Probe => {
+                            let pong = ServerEnvelope {
+                                session: SessionId(0),
+                                body: ServerMessage::Pong {
+                                    pid: std::process::id(),
+                                },
+                            };
+                            let _ = outbound.send(pong);
+                            continue;
+                        }
+                        // Mirror the in-process client: only interrupt while
+                        // the owner is busy. An idle owner handles C-g as a key.
+                        ClientMessage::Interrupt => {
+                            if !waiting.load(Ordering::SeqCst) {
+                                interrupt();
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    let envelope = ClientEnvelope {
+                        session: SessionId(0),
+                        client: Some(id),
+                        body: envelope.body,
+                    };
+                    if requests.send(envelope).is_err() {
+                        break;
+                    }
+                }
+                let _ = requests.send(ClientEnvelope {
                     session: SessionId(0),
                     client: Some(id),
-                    body: envelope.body,
-                };
-                if requests.send(envelope).is_err() {
-                    break;
+                    body: ClientMessage::Detach,
+                });
+                routes.remove(id);
+            })
+            .expect("spawn daemon reader");
+    }
+}
+
+fn spawn_owner_watch(handle: std::thread::JoinHandle<Result<(), String>>) {
+    std::thread::Builder::new()
+        .name("zako-owner-watch".to_string())
+        .spawn(move || {
+            let failure = match handle.join() {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("owner thread panicked".to_string()),
+            };
+            match failure {
+                // The session is the daemon's only job: without an owner there
+                // is nothing left to serve, and attached clients would wait for
+                // replies that never come.
+                None => std::process::exit(0),
+                Some(error) => {
+                    eprintln!("zako daemon owner: {error}");
+                    std::process::exit(1);
                 }
             }
-            let _ = requests.send(ClientEnvelope {
-                session: SessionId(0),
-                client: Some(id),
-                body: ClientMessage::Detach,
-            });
-            routes.remove(id);
         })
-        .expect("spawn daemon reader");
+        .expect("spawn owner watch");
 }
 
 fn spawn_frame_publisher(render: Arc<RenderSlot>, routes: ReplyRoutes) {

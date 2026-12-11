@@ -25,7 +25,7 @@ pub mod remote;
 pub mod transport;
 
 pub use local::LocalClient;
-pub use remote::RemoteClient;
+pub use remote::{RemoteClient, probe_daemon};
 
 pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
 
@@ -140,6 +140,9 @@ pub enum ClientMessage {
         source: String,
     },
     Interrupt,
+    /// Liveness check answered by the daemon listener, never by the owner, so
+    /// it still works while a long command owns the thread.
+    Probe,
     /// Close this connection without stopping the session.
     Detach,
     /// Stop the whole session. Only the TUI/owner should send this.
@@ -158,6 +161,10 @@ pub enum ServerMessage {
         result: QueryResult,
     },
     Status(String),
+    /// Answer to [`ClientMessage::Probe`]: the daemon's process id.
+    Pong {
+        pid: u32,
+    },
     Detached,
 }
 

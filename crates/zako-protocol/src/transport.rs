@@ -34,6 +34,14 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T>
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
+/// `Listener::bind` failed because another process already serves the endpoint.
+fn already_running() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "another process is serving this endpoint",
+    )
+}
+
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
@@ -49,6 +57,9 @@ pub enum Listener {
     #[cfg(windows)]
     Pipe {
         name: Vec<u16>,
+        /// The bind-time instance, created exclusively so a second daemon
+        /// cannot own the same name.
+        pending: parking_lot::Mutex<Option<PipeHandle>>,
     },
 }
 
@@ -68,11 +79,17 @@ impl Listener {
         #[cfg(unix)]
         {
             let path = PathBuf::from(endpoint);
-            if path.exists() {
-                let _ = std::fs::remove_file(&path);
-            }
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
+            }
+            match UnixStream::connect(&path) {
+                // A live socket already accepts connections: refuse to steal it.
+                Ok(_) => return Err(already_running()),
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
             Ok(Self::Unix {
                 listener: UnixListener::bind(&path)?,
@@ -81,8 +98,11 @@ impl Listener {
         }
         #[cfg(windows)]
         {
+            let name = pipe_name(endpoint);
+            let pending = PipeHandle::create_exclusive(&name)?;
             Ok(Self::Pipe {
-                name: pipe_name(endpoint),
+                name,
+                pending: parking_lot::Mutex::new(Some(pending)),
             })
         }
     }
@@ -99,7 +119,14 @@ impl Listener {
                 Ok(Connection::Unix(stream))
             }
             #[cfg(windows)]
-            Self::Pipe { name } => Ok(Connection::Pipe(PipeHandle::accept(name)?)),
+            Self::Pipe { name, pending } => {
+                let instance = pending
+                    .lock()
+                    .take()
+                    .map_or_else(|| PipeHandle::create(name, false), Ok)?;
+                instance.wait_for_client()?;
+                Ok(Connection::Pipe(instance))
+            }
         }
     }
 
@@ -210,12 +237,12 @@ mod windows_pipe {
     use std::ptr;
 
     use windows_sys::Win32::Foundation::{
-        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED,
-        ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, INVALID_HANDLE_VALUE,
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY,
+        ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, GetLastError, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FlushFileBuffers, OPEN_EXISTING,
+        PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
@@ -223,18 +250,27 @@ mod windows_pipe {
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    use super::PipeHandle;
+    use super::{PipeHandle, already_running};
 
     fn last_error() -> io::Error {
         io::Error::from_raw_os_error(unsafe { GetLastError() } as i32)
     }
 
     impl PipeHandle {
-        pub(super) fn accept(name: &[u16]) -> io::Result<Self> {
+        /// Create a server instance. Only the bind-time instance passes
+        /// `exclusive`, which makes Windows refuse to create it when another
+        /// process already owns the name.
+        pub(super) fn create(name: &[u16], exclusive: bool) -> io::Result<Self> {
+            let flags = PIPE_ACCESS_DUPLEX
+                | if exclusive {
+                    FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    0
+                };
             let handle = unsafe {
                 CreateNamedPipeW(
                     name.as_ptr(),
-                    PIPE_ACCESS_DUPLEX,
+                    flags,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
                     PIPE_UNLIMITED_INSTANCES,
                     64 * 1024,
@@ -246,21 +282,36 @@ mod windows_pipe {
             if handle == INVALID_HANDLE_VALUE {
                 return Err(last_error());
             }
-            if unsafe { ConnectNamedPipe(handle, ptr::null_mut()) } == 0 {
+            Ok(Self(handle))
+        }
+
+        pub(super) fn create_exclusive(name: &[u16]) -> io::Result<Self> {
+            Self::create(name, true).map_err(|error| {
+                if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+                    already_running()
+                } else {
+                    error
+                }
+            })
+        }
+
+        pub(super) fn wait_for_client(&self) -> io::Result<()> {
+            if unsafe { ConnectNamedPipe(self.0, ptr::null_mut()) } == 0 {
                 let error = unsafe { GetLastError() };
                 if error != ERROR_PIPE_CONNECTED {
-                    unsafe { CloseHandle(handle) };
                     return Err(io::Error::from_raw_os_error(error as i32));
                 }
             }
-            Ok(Self(handle))
+            Ok(())
         }
 
         pub(super) fn connect(name: &str) -> io::Result<Self> {
             use std::ffi::OsStr;
             use std::os::windows::ffi::OsStrExt;
+            use std::time::{Duration, Instant};
+
             let name: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(2);
             loop {
                 let handle = unsafe {
                     CreateFileW(
@@ -277,17 +328,12 @@ mod windows_pipe {
                     return Ok(Self(handle));
                 }
                 let error = unsafe { GetLastError() };
-                if error == ERROR_FILE_NOT_FOUND || error == ERROR_ACCESS_DENIED {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(io::Error::from_raw_os_error(error as i32));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                    continue;
-                }
-                if error != ERROR_PIPE_BUSY {
+                let now = Instant::now();
+                if error != ERROR_PIPE_BUSY || now >= deadline {
                     return Err(io::Error::from_raw_os_error(error as i32));
                 }
-                if unsafe { WaitNamedPipeW(name.as_ptr(), 5_000) } == 0 {
+                let wait = (deadline - now).as_millis().clamp(1, u32::MAX as u128) as u32;
+                if unsafe { WaitNamedPipeW(name.as_ptr(), wait) } == 0 {
                     return Err(last_error());
                 }
             }
@@ -415,6 +461,47 @@ mod tests {
         let value: String = read_frame(&mut client).expect("read");
         assert_eq!(value, "ping");
         server.join().expect("server");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_live_socket_is_not_stolen() {
+        let endpoint = std::env::temp_dir()
+            .join(format!(
+                "zako-live-{}-{}.sock",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let _owner = Listener::bind(&endpoint).expect("first bind");
+        let error = Listener::bind(&endpoint)
+            .err()
+            .expect("second bind must refuse");
+        assert_eq!(error.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stale_socket_is_replaced() {
+        let endpoint = std::env::temp_dir()
+            .join(format!(
+                "zako-stale-{}-{}.sock",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ))
+            .to_string_lossy()
+            .into_owned();
+        let listener = Listener::bind(&endpoint).expect("bind");
+        // Leak the listener so the socket file outlives it, like a crashed daemon.
+        std::mem::forget(listener);
+        let _replacement = Listener::bind(&endpoint).expect("stale socket must be replaced");
     }
 
     #[test]

@@ -14,10 +14,68 @@ pub struct Daemon {
     pub endpoint: String,
 }
 
+impl Daemon {
+    /// True when the daemon process ended on its own within `timeout`.
+    pub fn wait_exit(&mut self, timeout: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
 impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Run a command that must finish on its own, killing it past `timeout`.
+pub fn run_to_exit(command: &mut Command, timeout: std::time::Duration) -> std::process::Output {
+    use std::process::Stdio;
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn command");
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return child.wait_with_output().expect("collect output"),
+            Ok(None) => {}
+            Err(error) => panic!("wait for command: {error}"),
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("command did not exit within {timeout:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// An endpoint in this platform's local transport form that nothing serves.
+pub fn unused_endpoint() -> String {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    if cfg!(windows) {
+        format!(r"\\.\pipe\zako-test-{}-{nonce}", std::process::id())
+    } else {
+        std::env::temp_dir()
+            .join(format!("zako-test-{}-{nonce}.sock", std::process::id()))
+            .to_string_lossy()
+            .into_owned()
     }
 }
 

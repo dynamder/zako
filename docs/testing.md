@@ -184,7 +184,7 @@ workspace 定位在共享的 `support.rs`：
 |---|---|
 | `cli.rs` | REPL、`:version`、一次性 `--eval` / `--query` |
 | `core.rs` | core 查找、`--init`、`--panic` 边界 |
-| `daemon.rs` | daemon 私有 context、client 隔离、中断恢复 |
+| `daemon.rs` | daemon 私有 context、client 隔离、中断恢复、生命周期（无 daemon、重复 daemon、握手超时、session 退出） |
 | `display.rs` | 大文件关闭高亮、`--dump-frame=ansi` |
 | `files.rs` | CRLF / GBK / UTF-16LE 字节级往返 |
 | `lsp.rs` | Python fake server、缺失 server |

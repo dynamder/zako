@@ -202,12 +202,17 @@ per-client writer thread
     reply/frame -> socket/pipe
 ```
 
-- listener 只负责 accept 和握手。
+- listener 只负责 accept 和握手，也直接回答 `Probe`（`Pong { pid }`），所以
+  owner 忙时仍能证明 daemon 活着。
 - owner 线程仍是唯一执行 Scheme 的地方。
 - 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<ServerMessage>`。
 - 断开时从 registry 移除，并删除 context buffer（通过 owner 队列执行）。
 - session 退出（`ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）结束 daemon 进程：
   连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
+- 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
+  `daemon already running (pid …)` 后退出。
+- owner 线程结束（正常退出或 panic）时整个 daemon 退出，不留一个空转的 listener。
 
 ### 7.2 传输
 
@@ -233,6 +238,9 @@ endpoint 仍是本地 socket / named pipe。认证依赖：
 - `zako --cli`：默认在本进程内起一个 session；`--cli --connect` 附着到 daemon。
 - `zako --eval` / `--load` / `--query`：一次性 client；加 `--connect` 时请求发给
   daemon，否则在进程内起临时 session。`--connect` 不接受 `--init` 或 FILE。
+- 没有 daemon 时 `--connect` 立刻报 `no running daemon …; start one with zako
+  --daemon`；连上后 3 s 内等不到 `Attached` 则报 `daemon busy (owner did not
+  answer in 3s)`。
 
 ## 8. CLI
 

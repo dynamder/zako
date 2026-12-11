@@ -4,6 +4,7 @@ mod cli;
 mod daemon;
 
 use std::fmt;
+use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -137,7 +138,12 @@ fn connect(role: ClientRole, name: &str) -> Result<Arc<RemoteClient>, String> {
         name.to_string(),
         Arc::new(|| {}),
     )
-    .map_err(|error| format!("connect {endpoint}: {error}"))
+    .map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => {
+            format!("no running daemon on {endpoint}; start one with zako --daemon")
+        }
+        _ => format!("connect {endpoint}: {error}"),
+    })
 }
 
 fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(), String> {

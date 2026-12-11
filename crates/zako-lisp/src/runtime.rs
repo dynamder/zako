@@ -283,6 +283,9 @@ impl Runtime {
                 self.request_interrupt();
                 None
             }
+            // The daemon listener answers `Probe` before it reaches the owner,
+            // so a busy owner still reports liveness.
+            ClientMessage::Probe => None,
             ClientMessage::Input(event) => {
                 if self.client_role(client) != Some(ClientRole::Tui) {
                     self.send_to(
