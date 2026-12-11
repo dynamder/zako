@@ -32,6 +32,25 @@ pub enum BufferVisibility {
     Private(ClientId),
 }
 
+/// What a buffer accepts. `ReadOnly` still allows display-only virtual content;
+/// `Locked` rejects both source and virtual mutations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BufferEditMode {
+    Writable,
+    ReadOnly,
+    Locked,
+}
+
+impl BufferEditMode {
+    pub fn source_writable(self) -> bool {
+        matches!(self, Self::Writable)
+    }
+
+    pub fn virtual_writable(self) -> bool {
+        !matches!(self, Self::Locked)
+    }
+}
+
 /// Disk fingerprint captured when the buffer was read or last written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskStamp {
@@ -67,8 +86,9 @@ pub struct Buffer {
     pub spans: VirtualSet,
     pub undo: UndoLog,
     pub modified: bool,
-    /// Rejects text changes while still allowing buffer metadata and saving.
-    pub read_only: bool,
+    /// Rejects source changes; virtual display content stays editable unless
+    /// the mode is `Locked`.
+    edit_mode: BufferEditMode,
     /// Fingerprint of the file as last read or written; `None` when the buffer
     /// has never observed its file on disk.
     pub disk: Option<DiskStamp>,
@@ -117,7 +137,7 @@ impl Buffer {
             spans: VirtualSet::default(),
             undo: UndoLog::default(),
             modified: false,
-            read_only: false,
+            edit_mode: BufferEditMode::Writable,
             disk: None,
             version: 0,
             source_version: 0,
@@ -161,18 +181,38 @@ impl Buffer {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.read_only
+        !self.edit_mode.source_writable()
+    }
+
+    pub fn edit_mode(&self) -> BufferEditMode {
+        self.edit_mode
+    }
+
+    pub fn set_edit_mode(&mut self, mode: BufferEditMode) {
+        self.edit_mode = mode;
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
-        self.read_only = read_only;
+        self.edit_mode = if read_only {
+            BufferEditMode::ReadOnly
+        } else {
+            BufferEditMode::Writable
+        };
     }
 
-    fn ensure_writable(&self) -> Result<()> {
-        if self.read_only {
-            Err(CoreError::ReadOnly)
-        } else {
+    fn ensure_source_writable(&self) -> Result<()> {
+        match self.edit_mode {
+            BufferEditMode::Writable => Ok(()),
+            BufferEditMode::ReadOnly => Err(CoreError::ReadOnly),
+            BufferEditMode::Locked => Err(CoreError::Locked),
+        }
+    }
+
+    fn ensure_virtual_writable(&self) -> Result<()> {
+        if self.edit_mode.virtual_writable() {
             Ok(())
+        } else {
+            Err(CoreError::Locked)
         }
     }
 
@@ -636,7 +676,6 @@ impl Buffer {
     }
 
     pub fn insert_region(&mut self, pos: CharPos, text: &str, region: Region) -> Result<CharPos> {
-        self.ensure_writable()?;
         if pos > self.end() {
             return Err(CoreError::OutOfRange {
                 pos: pos.get(),
@@ -651,6 +690,7 @@ impl Buffer {
         let region_before = self.point_region;
         match region {
             Region::Real => {
+                self.ensure_source_writable()?;
                 if self.spans.strictly_containing(pos).is_some() {
                     return Err(CoreError::RegionMismatch);
                 }
@@ -670,6 +710,7 @@ impl Buffer {
                 );
             }
             Region::Virtual(id) => {
+                self.ensure_virtual_writable()?;
                 let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
@@ -699,7 +740,6 @@ impl Buffer {
     /// Display-space delete used by language-server batches and legacy callers.
     /// User commands should pass an explicit region to [`Buffer::delete_region`].
     pub fn delete(&mut self, start: CharPos, end: CharPos) -> Result<String> {
-        self.ensure_writable()?;
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
                 start: start.get(),
@@ -711,6 +751,18 @@ impl Buffer {
             return Ok(String::new());
         }
         let segments = self.delete_segments(start, end)?;
+        if segments
+            .iter()
+            .any(|segment| matches!(segment.target, SegmentTarget::Source { .. }))
+        {
+            self.ensure_source_writable()?;
+        }
+        if segments
+            .iter()
+            .any(|segment| matches!(segment.target, SegmentTarget::Virtual { .. }))
+        {
+            self.ensure_virtual_writable()?;
+        }
         Ok(self.commit_delete(segments))
     }
 
@@ -720,7 +772,6 @@ impl Buffer {
         end: CharPos,
         region: Region,
     ) -> Result<String> {
-        self.ensure_writable()?;
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
                 start: start.get(),
@@ -733,6 +784,7 @@ impl Buffer {
         }
         match region {
             Region::Real => {
+                self.ensure_source_writable()?;
                 if self.spans.strictly_containing(start).is_some()
                     || self.spans.strictly_containing(end).is_some()
                 {
@@ -746,6 +798,7 @@ impl Buffer {
                 Ok(self.commit_delete(segments))
             }
             Region::Virtual(id) => {
+                self.ensure_virtual_writable()?;
                 let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
@@ -871,7 +924,7 @@ impl Buffer {
         face: Option<FaceId>,
         access: VirtualAccess,
     ) -> Result<SpanId> {
-        self.ensure_writable()?;
+        self.ensure_virtual_writable()?;
         if at > self.end() {
             return Err(CoreError::OutOfRange {
                 pos: at.get(),
@@ -907,7 +960,7 @@ impl Buffer {
         face: Option<FaceId>,
         access: VirtualAccess,
     ) -> Result<SpanId> {
-        self.ensure_writable()?;
+        self.ensure_virtual_writable()?;
         if source_start > source_end || source_end.get() > self.source_len() {
             return Err(CoreError::RegionMismatch);
         }
@@ -967,7 +1020,7 @@ impl Buffer {
     /// `Replace` stand-in is swapped back for its hidden source text. Source
     /// text itself is unchanged.
     pub fn remove_span(&mut self, id: SpanId) -> Result<()> {
-        self.ensure_writable()?;
+        self.ensure_virtual_writable()?;
         let span = self
             .spans
             .remove(id)
@@ -1088,7 +1141,7 @@ impl Buffer {
     /// Apply a checked batch as one undo group. Edits are applied backwards so
     /// earlier character positions stay valid.
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<()> {
-        self.ensure_writable()?;
+        self.ensure_source_writable()?;
         self.check_edits(edits)?;
         if edits.is_empty() {
             return Ok(());
@@ -1164,11 +1217,28 @@ impl Buffer {
         self.version = self.version.wrapping_add(1);
     }
 
+    fn check_group_writable(&self, group: &UndoGroup) -> Result<()> {
+        if group.source_touched {
+            self.ensure_source_writable()?;
+        }
+        if group
+            .edits
+            .iter()
+            .any(|edit| matches!(edit.target, UndoTarget::Virtual { .. }))
+        {
+            self.ensure_virtual_writable()?;
+        }
+        Ok(())
+    }
+
     pub fn undo(&mut self) -> Result<Option<CharPos>> {
-        self.ensure_writable()?;
         let Some(group) = self.undo.undo() else {
             return Ok(None);
         };
+        if let Err(error) = self.check_group_writable(&group) {
+            self.undo.restore_undo(group);
+            return Err(error);
+        }
         if let Err(error) = self.validate_group(&group, false) {
             self.undo.restore_undo(group);
             return Err(error);
@@ -1183,10 +1253,13 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> Result<Option<CharPos>> {
-        self.ensure_writable()?;
         let Some(group) = self.undo.redo() else {
             return Ok(None);
         };
+        if let Err(error) = self.check_group_writable(&group) {
+            self.undo.restore_redo(group);
+            return Err(error);
+        }
         if let Err(error) = self.validate_group(&group, true) {
             self.undo.restore_redo(group);
             return Err(error);
@@ -1774,7 +1847,7 @@ impl Buffer {
     }
 
     pub fn insert_file(&mut self, path: &Path) -> Result<usize> {
-        self.ensure_writable()?;
+        self.ensure_source_writable()?;
         let data = encoding::read_file(path)?;
         let point = self.point;
         self.insert(point, &data.text)
@@ -2698,7 +2771,7 @@ mod tests {
     }
 
     #[test]
-    fn read_only_rejects_edits_but_allows_generated_text() {
+    fn read_only_allows_virtual_edits_but_blocks_source_and_realize() {
         let mut buffer = Buffer::from_text("t", "abc");
         buffer.set_read_only(true);
 
@@ -2707,15 +2780,85 @@ mod tests {
             buffer.delete(p(0), p(1)),
             Err(CoreError::ReadOnly)
         ));
-        assert!(matches!(buffer.undo(), Err(CoreError::ReadOnly)));
         assert_eq!(buffer.text(), "abc");
 
-        buffer.set_text("rendered");
-        assert_eq!(buffer.text(), "rendered");
-        assert!(buffer.is_read_only());
+        let span = buffer
+            .add_insert_span(p(1), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+        assert_eq!(buffer.text(), "aXYbc");
+        buffer
+            .insert_region(p(2), "Q", Region::Virtual(span))
+            .unwrap();
+        assert_eq!(buffer.text(), "aXQYbc");
+        assert_eq!(buffer.source_text(), "abc");
 
-        buffer.set_read_only(false);
-        buffer.insert(p(0), "new ").unwrap();
-        assert_eq!(buffer.text(), "new rendered");
+        buffer.undo_boundary();
+        buffer
+            .delete_region(p(2), p(3), Region::Virtual(span))
+            .unwrap();
+        assert_eq!(buffer.text(), "aXYbc");
+        buffer.undo().unwrap();
+        assert_eq!(buffer.text(), "aXQYbc");
+
+        assert!(matches!(
+            buffer.insert_region(p(0), "z", Region::Real),
+            Err(CoreError::ReadOnly)
+        ));
+        assert!(matches!(
+            buffer.delete_region(p(2), p(3), Region::Real),
+            Err(CoreError::ReadOnly)
+        ));
+        assert_eq!(buffer.source_text(), "abc");
+
+        buffer.remove_span(span).unwrap();
+        assert_eq!(buffer.text(), "abc");
+        buffer.set_text("rendered");
+        assert!(buffer.is_read_only());
+    }
+
+    #[test]
+    fn read_only_replace_spans_keep_source_until_realized() {
+        let mut buffer = Buffer::from_text("t", "hello");
+        buffer.set_read_only(true);
+        let span = buffer
+            .add_replace_span(
+                SourcePos::new(0),
+                SourcePos::new(5),
+                "hi",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+
+        assert_eq!(buffer.text(), "hi");
+        assert_eq!(buffer.source_text(), "hello");
+        assert!(matches!(
+            buffer.insert_region(p(0), "x", Region::Real),
+            Err(CoreError::ReadOnly)
+        ));
+        buffer.remove_span(span).unwrap();
+        assert_eq!(buffer.text(), "hello");
+    }
+
+    #[test]
+    fn locked_rejects_virtual_and_source_edits() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        let span = buffer
+            .add_insert_span(p(1), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.set_edit_mode(BufferEditMode::Locked);
+
+        assert!(matches!(
+            buffer.insert_region(p(2), "Q", Region::Virtual(span)),
+            Err(CoreError::Locked)
+        ));
+        assert!(matches!(buffer.remove_span(span), Err(CoreError::Locked)));
+        assert!(matches!(
+            buffer.add_insert_span(p(0), "z", None, VirtualAccess::Editable),
+            Err(CoreError::Locked)
+        ));
+        assert!(matches!(buffer.insert(p(0), "x"), Err(CoreError::Locked)));
+        assert!(matches!(buffer.delete(p(0), p(1)), Err(CoreError::Locked)));
+        assert_eq!(buffer.source_text(), "abc");
     }
 }

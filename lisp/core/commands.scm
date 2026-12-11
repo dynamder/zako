@@ -68,7 +68,7 @@
     (cond
       ((string=? character "") #f)
       ((buffer-read-only? (current-buffer))
-       (message "Buffer is read-only")
+       (message (buffer-protection-message (current-buffer)))
        #t)
       (else
        (begin
@@ -113,7 +113,7 @@
        (%resize-frame! (vector-ref event 1) (vector-ref event 2)))
       ((string=? kind "paste")
        (if (buffer-read-only? (current-buffer))
-           (message "Buffer is read-only")
+           (message (buffer-protection-message (current-buffer)))
            (begin
              (undo-boundary)
              (clear-echo)

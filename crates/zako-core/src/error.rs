@@ -32,6 +32,8 @@ pub enum CoreError {
     VirtualReadOnly(u32),
     #[error("buffer is read-only")]
     ReadOnly,
+    #[error("buffer is locked")]
+    Locked,
     #[error("edit does not belong to the requested region")]
     RegionMismatch,
     #[error("undo target is no longer valid")]

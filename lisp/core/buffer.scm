@@ -55,6 +55,18 @@
 (define (buffer-modified? buffer) (%buffer-modified? buffer))
 (define (set-buffer-modified! buffer value) (%set-buffer-modified! buffer value))
 (define (buffer-read-only? buffer) (%buffer-read-only? buffer))
+(define (buffer-edit-mode buffer) (string->symbol (%buffer-edit-mode buffer)))
+(define (buffer-source-writable? buffer)
+  (eq? (buffer-edit-mode buffer) 'writable))
+(define (buffer-virtual-writable? buffer)
+  (not (eq? (buffer-edit-mode buffer) 'locked)))
+(define (buffer-protection-message buffer)
+  (if (eq? (buffer-edit-mode buffer) 'locked)
+      "Buffer is locked"
+      "Buffer is read-only"))
+(define (set-buffer-edit-mode! buffer mode)
+  (%set-buffer-edit-mode! buffer (symbol->string mode))
+  mode)
 (define (set-buffer-read-only! buffer value)
   (%set-buffer-read-only! buffer value)
   value)
@@ -78,10 +90,11 @@
   (car (cdr (line-bounds (current-line-index)))))
 
 (provide
-  beginning-of-line-position buffer-char-at buffer-file-name buffer-list
-  buffer-modified? buffer-name buffer-names buffer-read-only? buffer-size
-  buffer-substring buffer-text
+  beginning-of-line-position buffer-char-at buffer-edit-mode buffer-file-name
+  buffer-list buffer-modified? buffer-name buffer-names buffer-protection-message
+  buffer-read-only? buffer-size buffer-source-writable? buffer-substring buffer-text
+  buffer-virtual-writable?
   char-line current-buffer current-line-index delete-region find-buffer
   get-buffer-create goto-char insert kill-buffer-object line-bounds
-  line-number-at-pos mark point point-max region set-buffer set-buffer-file-name!
-  set-buffer-modified! set-buffer-read-only! set-buffer-text!)
+  line-number-at-pos mark point point-max region set-buffer set-buffer-edit-mode!
+  set-buffer-file-name! set-buffer-modified! set-buffer-read-only! set-buffer-text!)

@@ -29,7 +29,7 @@ pub mod window;
 #[cfg(test)]
 mod test_support;
 
-pub use buffer::{Buffer, BufferVisibility};
+pub use buffer::{Buffer, BufferEditMode, BufferVisibility};
 pub use chrome::Chrome;
 pub use diagnostics::Diagnostic;
 pub use edit::TextEdit;

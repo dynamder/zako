@@ -10,6 +10,7 @@
 (doc-open-manual)
 (check "manual buffer" "*Manual*" (buffer-name (current-buffer)))
 (check "manual read-only" #t (buffer-read-only? (current-buffer)))
+(check "manual locked" (quote locked) (buffer-edit-mode (current-buffer)))
 (check "manual header" #t (string-prefix? "File: manual" (buffer-text (current-buffer))))
 (check "manual key" 'doc-open-manual (lookup-key-exact "C-c h i"))
 (check "help key" 'help-for-help (lookup-key-exact "F1"))
@@ -34,7 +35,7 @@
 (let ((before (buffer-text (current-buffer))))
   (insert "x")
   (check "read-only text" before (buffer-text (current-buffer)))
-  (check-echo "read-only echo" "buffer is read-only"))
+  (check-echo "read-only echo" "buffer is locked"))
 
 (doc-open "kill-ring/2-数据模型")
 (check "table node" "kill-ring/2-数据模型" (doc-current-node))

@@ -322,7 +322,22 @@ real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
   point clamp 到 span 起点；若 point 原本在某个被移除的 span 内，region 回到
   `Real` 并 clamp。
 
-### 6.6 只读
+### 6.6 span 访问与 buffer 编辑模式
+
+buffer 级编辑模式决定 source / virtual 两类修改是否允许：
+
+| 模式 | source 编辑 | virtual 编辑 | 典型用途 |
+|---|---|---|---|
+| `writable` | 允许 | 允许 | 普通 buffer |
+| `read-only` | 拒绝 | 允许 | 只读但可加注解/临时的虚拟显示；`realize` 被拒绝 |
+| `locked` | 拒绝 | 拒绝 | 严格只读；手册、help 等生成 buffer |
+
+`read-only` 只拦住会改变 source 的操作：`realize`、Real region 的 insert/delete、
+LSP 批量编辑、insert-file，以及 undo/redo 中触及 source 的组。纯 virtual 的
+insert/delete、span 的增删和 virtual-only undo 仍然允许。`locked` 在此之上再拒绝
+所有 virtual 修改。
+
+span 自身的访问策略仍然独立：
 
 - `ReadOnly { enterable: true }`：可以进入、可以停留、编辑报错。
 - `ReadOnly { enterable: false }`：不是 region，光标不会停在内部；Real 的移动
@@ -364,6 +379,9 @@ Virtual 里只插入换行，不调用 source-based indent。
   吸收进新 `Replace`；空区域也拒绝。
 - `realize` 与 `delete` 不同：`realize` 保留当前虚拟文本并把它变成 source；
   `delete` 对 `Replace` 是撤销（恢复 hidden），对 `Insert` 是丢弃文本。
+- `realize` 写 source，因此在 `read-only` / `locked` buffer 里被拒绝；
+  `insert` / `virtualize` / `delete-virtual-region` 只改 virtual，在 `read-only` 下
+  仍然允许。
 - `realize` 只有在 display 文本与 hidden 不同时才产生 source 编辑；相同则只是
   移除 span，不置 `modified`。`realize` 一个 `Insert` span 会把它的文本写成真实
   source，这是“接受虚拟内容”的显式操作。
@@ -394,16 +412,18 @@ struct RoutedEdit {
   多个 `RoutedEdit`，按顺序记在同一个 `UndoGroup`。
 - undo/redo 先把整组目标映射到当前 display 位置并预校验（span 是否存在、边界是否
   合法、source 目标是否落在 Replace 的 hidden 内）；全部通过后再执行，失败则整组
-  不生效并报错。undo 不受只读限制——它恢复的是历史状态；provider 已移除的 span
-  不在“历史状态”里，因此按失败处理而不是重建。
+  不生效并报错。buffer 编辑模式按组检查：`read-only` 允许纯 virtual 组、拒绝触
+  source 的组，`locked` 拒绝所有组；provider 已移除的 span 不在“历史状态”里，因此
+  按失败处理而不是重建。
 - `UndoGroup` 的 `point_before` / `point_after` 也是路由 target（`Source{offset,
   bias}` 或 `Virtual{span, offset}`），undo 时重新映射到 display；region 一并恢复。
   provider 的 span 位移不会让光标落到错误的位置。region 指向的 span 已不存在时
   退回 `Real` 并 clamp。
 - `UndoGroup` 记 `source_touched: bool`；apply/undo/redo 只在 `true` 时置
   `modified`。`source_version` 按实际 source 变化维护。
-- provider 操作（插入/替换/移除 span）不进 undo。若 provider 移除了某个 span，
-  引用它的 undo 组在预校验阶段失败并报错，不允许静默跳过或半执行。
+- provider 操作（插入/替换/移除 span）不进 undo；buffer `read-only` 允许，`locked`
+  拒绝。若 provider 移除了某个 span，引用它的 undo 组在预校验阶段失败并报错，
+  不允许静默跳过或半执行。
 - 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；provider 负责
   回收。`Replace` 的 `hidden` 不参与 undo。
 

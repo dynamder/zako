@@ -189,6 +189,7 @@ pub struct Buffer {
     pub overlays: OverlaySet,
     pub undo: UndoLog,
     pub modified: bool,
+    pub edit_mode: BufferEditMode,
     pub version: u64,
     pub eol: Eol,
     pub encoding: Encoding,
@@ -196,6 +197,9 @@ pub struct Buffer {
 ```
 
 - ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
+- buffer 编辑模式分三档：`writable` 全允许；`read-only` 拒绝 source 编辑、允许
+  virtual 显示编辑（realize 因写 source 被拒）；`locked` 连 virtual 编辑也拒绝，
+  用于手册/help 这类生成 buffer。`set-text` 是渲染内部操作，绕过模式。
 - 内部统一 `\n`，CRLF 读入时归一；裸 CR（classic Mac）保留在文本里并用
   `Eol::Cr` 原样写回。保存按 `Eol` 转回 CRLF。混合 EOL 取主导 EOL，v1 不逐行保留。
 - 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK；

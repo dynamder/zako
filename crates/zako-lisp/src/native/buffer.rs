@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
+use zako_core::BufferEditMode;
 use zako_core::encoding::Eol;
 use zako_core::ids::{buffer_from_u64, key_to_u64};
 use zako_core::marker::InsertionType;
@@ -317,6 +318,35 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .buffer(id)
                 .map_err(core_err)?
                 .is_read_only())
+        }
+    });
+    prim(engine, &rt, "%buffer-edit-mode", |rt| {
+        move |id: usize| -> Result<String, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let mode = rt.editor.lock().buffer(id).map_err(core_err)?.edit_mode();
+            Ok(match mode {
+                BufferEditMode::Writable => "writable",
+                BufferEditMode::ReadOnly => "read-only",
+                BufferEditMode::Locked => "locked",
+            }
+            .to_string())
+        }
+    });
+    prim(engine, &rt, "%set-buffer-edit-mode!", |rt| {
+        move |id: usize, mode: String| -> Result<(), SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let mode = match mode.as_str() {
+                "writable" => BufferEditMode::Writable,
+                "read-only" => BufferEditMode::ReadOnly,
+                "locked" => BufferEditMode::Locked,
+                other => return Err(err(format!("unknown buffer edit mode: {other}"))),
+            };
+            rt.editor
+                .lock()
+                .buffer_mut(id)
+                .map_err(core_err)?
+                .set_edit_mode(mode);
+            Ok(())
         }
     });
     prim(engine, &rt, "%set-buffer-read-only!", |rt| {
