@@ -34,7 +34,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
 
 截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
 自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。已被
-`lisp/tests/integration/**/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
+`lisp/tests/**/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
 
 ## 0. 环境
 

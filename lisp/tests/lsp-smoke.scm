@@ -2,7 +2,7 @@
 ;;;
 ;;; Needs a server to talk to. Either the fake one:
 ;;;   ZAKO_LSP_HOME=target/lsp-home ZAKO_LSP_COMMAND=python \
-;;;   ZAKO_LSP_ARGS=lisp/tests/fake-lsp.py zako --batch lisp/tests/lsp-smoke.scm
+;;;   ZAKO_LSP_ARGS=lisp/tests/fixtures/fake-lsp.py zako --batch lisp/tests/lsp-smoke.scm
 ;;; or the real one:
 ;;;   ZAKO_LSP_HOME=target/lsp-home zako --batch lisp/tests/lsp-smoke.scm
 ;;;

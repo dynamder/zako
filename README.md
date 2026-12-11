@@ -73,7 +73,7 @@ target\release\zako.exe --panic
 # Headless runs
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
-target\release\zako.exe --load lisp\tests\integration\harness.scm --load lisp\tests\integration\input\typing.scm
+target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\input\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
 # Full check: rustfmt, clippy, Rust/Scheme tests, LSP end-to-end
@@ -190,7 +190,7 @@ builds `cargo xtask dist` on Windows and Linux and publishes the archives plus
 archive holds the binary, `lisp/`, the README, and the license.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through `--batch`, and
-the editor regressions in `lisp/tests/integration/**/*.scm`, which call commands directly and
+the editor regressions in `lisp/tests/<feature>/**/*.scm`, which call commands directly and
 assert buffer/point/cursor/window/face state or a whole-frame snapshot. Tests never
 simulate key presses; keymap bindings are checked with `lookup-key-exact`. The rules
 live in [`docs/testing.md`](docs/testing.md). Inspect colors with `--dump-frame=ansi`.
@@ -213,7 +213,7 @@ crates/zako           CLI entry point
 crates/zako-spike     historical Steel/TUI spikes, kept as terminal regressions
 xtask                 build/test/CI driver
 lisp/core             Scheme userspace (command loop, keymap, minibuffer, windows, scm-mode, faces, LSP)
-lisp/tests            feature-grouped Scheme integration scripts, fixtures, fake LSP server
+lisp/tests            feature-grouped Scheme behavior scripts, fixtures, fake LSP servers
 ```
 
 ## Documentation

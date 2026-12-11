@@ -7,9 +7,7 @@
 | 层 | 位置 | 测什么 |
 |---|---|---|
 | 原语 | `cargo test`（各 crate 单测） | 编码、grapheme、undo、tree-sitter、终端解码、协议序列化 |
-| 命令 | `lisp/tests/integration/<feature>/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
-| 已知故障（命令） | `lisp/tests/bugs/*.scm`，经 `zako --load` 跑（预期失败） | 复现缺陷的脚本；缺陷未修时失败，修好后迁入 `integration/` |
-| 已知故障（Rust） | 普通 `cargo test` 用例，不加 `#[ignore]` | 需要直接检查 Buffer/LSP 状态的缺陷；未修时失败，修好后留作回归 |
+| 命令 | `lisp/tests/<feature>/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
 | 集成 | `crates/zako/tests/headless/` | CLI、daemon、文件编码、LSP、core 查找 |
 | TUI | `crates/zako/tests/tui/` | daemon + 真 PTY：挂载、CLI eval 推送、键盘/提示符/分屏、整屏快照、退出恢复 |
 | 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
@@ -19,7 +17,7 @@
 
 TUI 端到端是唯一例外：它经 PTY 注入少量按键（字符、`C-q`、`C-x C-f`、`C-g`、
 `C-x 3`），专门验证终端解码、keymap、命令和 paint 串起来的结果；命令语义本身仍由
-`integration/` 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
+`lisp/tests/<feature>/` 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
 
 ## 1. 命令 API
 
@@ -63,7 +61,8 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 
 ### 2.0 目录与命名
 
-`lisp/tests/integration/` 按功能分子目录；新增脚本放进行为所属的功能目录：
+`lisp/tests/` 本身就是编辑器行为测试根目录，功能目录直接放在这里；新增脚本放进
+行为所属的功能目录：
 
 | 目录 | 覆盖 |
 |---|---|
@@ -87,13 +86,16 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 - 文件名是 `<subject>-<behavior>.scm`，全小写 kebab-case，描述行为而不是缺陷编号。
 - 不用审计编号、里程碑字母或 `BUG` 前缀；缺陷已修好后它就是回归测试。
 - 文件名 stem 与脚本里的 `(test-start "<stem>")` 一致，日志可直接对应。
-- 一个脚本只测一组相关行为；公共断言放在 `integration/harness.scm`。
-- 跨功能的缺陷放进它所验证的功能目录，不另建“审计”目录。
+- 一个脚本只测一组相关行为；公共断言放在 `lisp/tests/harness.scm`。
+- 跨功能的缺陷放进它所验证的功能目录，不另建“缺陷”或“审计”目录。
+
+根目录的 `core-test.scm`、`scm-test.scm`、`lsp-smoke.scm` 是独立的 batch 入口，不由
+行为 runner 执行。runner 只遍历功能子目录，并跳过 `fixtures/` 与 `snapshots/`。
 
 一个脚本是普通 Scheme 文件，测试前先加载 `harness.scm`：
 
 ```powershell
-target\debug\zako.exe --load lisp/tests/integration/harness.scm --load lisp/tests/integration/editing/basic.scm
+target\debug\zako.exe --load lisp/tests/harness.scm --load lisp/tests/editing/basic.scm
 ```
 
 脚本在 CLI eval 的私有 context buffer 里执行。要观察真实窗口/帧，用
@@ -129,11 +131,11 @@ eval context。
 ### 2.3 整屏快照
 
 `check-snapshot` 把 `%frame-snapshot` 的文本和
-`lisp/tests/integration/snapshots/<name>.frame` 比较。基线是纯文本、可 diff：
+`lisp/tests/snapshots/<name>.frame` 比较。基线是纯文本、可 diff：
 
 ```powershell
 target\debug\zako.exe --eval "(%frame-snapshot)" |
-  Out-File -Encoding utf8 lisp\tests\integration\snapshots\first-frame.frame
+  Out-File -Encoding utf8 lisp\tests\snapshots\first-frame.frame
 ```
 
 第一次生成时去掉输出末尾多余的空行；提交基线和脚本。快照只用于稳定、整屏的
@@ -141,7 +143,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 ### 2.4 夹具
 
-- 纯文本 fixture 放 `lisp/tests/fixtures/`。
+- 纯文本 fixture 与两个 fake LSP server（`fake-lsp.py`、`hostile-lsp.py`）放
+  `lisp/tests/fixtures/`。
 - 二进制编码、超大文件由 Rust 测试先写进 `target/`，再调用对应脚本；
   脚本用 `file-exists?` 判断是否执行，这样单独跑整个目录也不会失败。
 - 临时目录统一 `target/`，CI 不提交。
@@ -151,38 +154,15 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 ### 2.5 LSP
 
-`lisp/tests/integration/lsp/session.scm` 和 `missing-server.scm` 检查
+`lisp/tests/lsp/session.scm` 和 `missing-server.scm` 检查
 `ZAKO_LSP_COMMAND`；Rust 测试设置 `ZAKO_LSP_*` 后调用它们，没有环境变量时脚本
 直接跳过。
 
-`lisp/tests/bugs/*.scm` 与 `integration/lsp/*.scm` 不靠这些变量：脚本用
-`test-lsp-start` 定义语言 profile，并把 `lisp/tests/bugs/lsp-server.py` 当 server
-拉起；server 的模式由脚本参数决定（`bomb`、`seq-inserts`、`exfil`、`wipe`、
-`silent`、`deep` 等），行为记录到脚本自己的 `target/tests/<case>/lsp.log`
-（或 `target/bugs/<case>/`），断言直接读这个日志。Rust 测试负责设置
+其余 `lisp/tests/lsp/*.scm` 不靠这些变量：脚本用 `test-lsp-start` 定义语言 profile，
+并把 `lisp/tests/fixtures/hostile-lsp.py` 当 server 拉起；server 的模式由脚本参数
+决定（`bomb`、`seq-inserts`、`exfil`、`wipe`、`silent`、`deep` 等），行为记录到
+脚本自己的 `target/tests/<case>/lsp.log`，断言直接读这个日志。Rust 测试负责设置
 `ZAKO_TEST_PYTHON` / `ZAKO_TEST_SECRET_*`，没有 Python 时跳过 LSP 用例。
-
-### 2.6 已知故障用例（`lisp/tests/bugs/`）
-
-对抗测试复现出的缺陷先落成“预期失败”的用例，再谈修：
-
-- 每个脚本第一句是 `(bug-start "文件名")`，随后用 `check` / `check-buffer` 断言
-  **正确**行为。缺陷未修时脚本必然失败、panic 或超时——这就是预期结果。
-- 公共 helper 在 `lisp/tests/bugs/harness.scm`：只有 `bug-start` 和 `bug-dir`
-  （`target/bugs/<case>/`）。断言、fixture、LSP server 等复用
-  `lisp/tests/integration/harness.scm` 的 `test-*` helper；脚本先加载它。脚本里
-  不能用引号点对，alist 要写成 `(list (cons ...))`。
-- 面板：`cargo xtask bugs`（等价于
-  `cargo test -p zako --test bugs -- --nocapture`）。它按文件名顺序跑完全部脚本：
-  要求每个脚本先打印 `BUG ... START`、然后失败，并打印失败签名。
-- **某个脚本开始通过 = 缺陷已修**：面板会红并点名它，把断言搬进
-  `lisp/tests/integration/<feature>/`（去掉 `bug-*` 依赖）后从 `lisp/tests/bugs/`
-  删除，并按新目录补上 `test-start`。
-- 无法用 Scheme 表达的缺陷（需要直接检查 Buffer/LSP 内部状态）写成**普通 Rust
-  测试**，直接断言正确行为，不加 `#[ignore]`：缺陷未修时默认 `cargo test` 就会
-  失败；修好后留在套件里当回归测试。
-- 上游依赖导致的阻塞用例在头部标 `;;; IGNORED:`，默认跳过。升级依赖后用
-  `ZAKO_BUGS_INCLUDE_IGNORED=1 cargo test -p zako --test bugs -- --nocapture` 复核。
 
 ## 3. 异步
 
@@ -192,7 +172,7 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 2. 再处理 client mailbox；
 3. 都没有就阻塞等待，100 ms tick 检查 quit。
 
-`integration/session/eval-barriers.scm` 直接调用 `%next-event` + `dispatch-async!`
+`session/eval-barriers.scm` 直接调用 `%next-event` + `dispatch-async!`
 验证顺序；不需要按键，也不需要 `sleep` 的固定窗口。
 
 ## 4. 集成测试（`headless/` 与 `tui/`）
@@ -208,7 +188,7 @@ workspace 定位在共享的 `support.rs`：
 | `display.rs` | 大文件关闭高亮、`--dump-frame=ansi` |
 | `files.rs` | CRLF / GBK / UTF-16LE 字节级往返 |
 | `lsp.rs` | Python fake server、缺失 server |
-| `scheme.rs` | `core-test.scm`、`scm-test.scm`、遍历 `integration/` 脚本 |
+| `scheme.rs` | `core-test.scm`、`scm-test.scm`、遍历功能子目录中的脚本 |
 | `session.rs` | 退出保存、CLI 私有 context buffer |
 | `tui/` | 真 PTY 下的 TUI 端到端（见 4.1） |
 
@@ -216,8 +196,7 @@ workspace 定位在共享的 `support.rs`：
 
 | 测试 | 覆盖 |
 |---|---|
-| `scheme::integration_scripts_pass` | 递归遍历 `lisp/tests/integration/**/*.scm` |
-| `bugs::documented_bugs_still_reproduce` | 遍历 `lisp/tests/bugs/*.scm`：每个都应失败（见 2.6） |
+| `scheme::behavior_scripts_pass` | 遍历 `lisp/tests/<feature>/**/*.scm` |
 | `session::cli_eval_uses_a_private_context_buffer` | 多 client 私有 context |
 | `daemon::daemon_serves_private_context_to_remote_clients` | daemon、`tcp://`、私有 buffer、Detach |
 | `daemon::private_buffers_are_not_reachable_from_other_clients` | 按 id 猜私有 buffer 不可读/改/杀 |
@@ -301,10 +280,10 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 
 ## 6. 实现位置
 
-- 断言与 harness：`lisp/tests/integration/harness.scm`
-- 按功能分组的命令级脚本：`lisp/tests/integration/<feature>/`
-- 快照：`lisp/tests/integration/snapshots/`
-- 已知故障用例：`lisp/tests/bugs/`（harness、LSP server、脚本）、`crates/zako/tests/bugs.rs`
+- 断言与 harness：`lisp/tests/harness.scm`
+- 按功能分组的命令级脚本：`lisp/tests/<feature>/`
+- 快照：`lisp/tests/snapshots/`
+- 测试夹具与 fake LSP server：`lisp/tests/fixtures/`
 - 搜索匹配：`crates/zako-lisp/src/search.rs`、`crates/zako-lisp/src/native/search.rs`
 - 搜索交互：`lisp/core/isearch.scm`
 - 替换交互：`lisp/core/query-replace.scm`
@@ -315,7 +294,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 集成测试：`crates/zako/tests/headless/`、`crates/zako/tests/tui/`
 - TUI 快照：`crates/zako/tests/tui/snapshots/tui__*.snap`
 
-`cargo xtask test` 会跑 integration 脚本并注入 `STEEL_HOME=target/steel-home`；
+`cargo xtask test` 会跑行为脚本并注入 `STEEL_HOME=target/steel-home`；
 直接 `cargo test` 没有这层保护。TUI 测试会用自己的 per-test `STEEL_HOME`。
 `cargo xtask smoke` 只跑 headless 集成测试。
 

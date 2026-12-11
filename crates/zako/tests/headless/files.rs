@@ -21,9 +21,9 @@ fn run_encoding_roundtrip() {
     let output = zako()
         .args([
             "--load",
-            "lisp/tests/integration/harness.scm",
+            "lisp/tests/harness.scm",
             "--load",
-            "lisp/tests/integration/files/encoding-roundtrip.scm",
+            "lisp/tests/files/encoding-roundtrip.scm",
         ])
         .output()
         .expect("run encoding script");

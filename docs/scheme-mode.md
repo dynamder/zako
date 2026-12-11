@@ -153,7 +153,7 @@ Steel 自己给出。
 ```powershell
 cargo xtask test --offline
 cargo xtask run -- --batch lisp\tests\scm-test.scm
-cargo xtask run -- --load lisp\tests\integration\harness.scm --load lisp\tests\integration\scm-mode\newline-indent.scm
+cargo xtask run -- --load lisp\tests\harness.scm --load lisp\tests\scm-mode\newline-indent.scm
 ```
 
 `scm-test.scm` 覆盖：local keymap、缩进（define/let/if/cond/闭括号）、electric

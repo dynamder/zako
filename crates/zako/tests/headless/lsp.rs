@@ -8,9 +8,9 @@ fn missing_lsp_server_is_reported() {
     let output = zako()
         .args([
             "--load",
-            "lisp/tests/integration/harness.scm",
+            "lisp/tests/harness.scm",
             "--load",
-            "lisp/tests/integration/lsp/missing-server.scm",
+            "lisp/tests/lsp/missing-server.scm",
         ])
         .env("ZAKO_LSP_HOME", &home)
         .env("ZAKO_LSP_COMMAND", "does-not-exist-zako-lsp")
@@ -42,13 +42,13 @@ fn lsp_session_covers_diagnostics_definition_and_hover() {
     let output = zako()
         .args([
             "--load",
-            "lisp/tests/integration/harness.scm",
+            "lisp/tests/harness.scm",
             "--load",
-            "lisp/tests/integration/lsp/session.scm",
+            "lisp/tests/lsp/session.scm",
         ])
         .env("ZAKO_LSP_HOME", &home)
         .env("ZAKO_LSP_COMMAND", python)
-        .env("ZAKO_LSP_ARGS", "lisp/tests/fake-lsp.py")
+        .env("ZAKO_LSP_ARGS", "lisp/tests/fixtures/fake-lsp.py")
         .output()
         .expect("run LSP session");
     assert!(

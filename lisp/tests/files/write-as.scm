@@ -4,10 +4,10 @@
 (delete-region 0 (point-max))
 (insert "saved-as")
 
-(write-file "target/integration-write-as.scm")
+(write-file "target/behavior-write-as.scm")
 
 (check "write-as file name"
-       (expand-file-name "target/integration-write-as.scm")
+       (expand-file-name "target/behavior-write-as.scm")
        (%buffer-file-name (current-buffer)))
 (check "write-as mode" "Scheme" (%buffer-mode-name (current-buffer)))
-(check "write-as bytes" "saved-as" (file-text "target/integration-write-as.scm"))
+(check "write-as bytes" "saved-as" (file-text "target/behavior-write-as.scm"))

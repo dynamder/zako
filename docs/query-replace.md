@@ -136,7 +136,7 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 | `lisp/core/init.scm` | `M-%` / `C-M-%` 绑定、加载模块 |
 | `crates/zako-lisp/src/search.rs` | `groups_at` 与单测 |
 | `crates/zako-lisp/src/native/search.rs` | `%buffer-regexp-groups` |
-| `lisp/tests/integration/search/query-replace.scm` | 大小写/展开/全量替换断言 |
+| `lisp/tests/search/query-replace.scm` | 大小写/展开/全量替换断言 |
 | `crates/zako/tests/tui/main.rs` | 真按键的 query-replace 用例 |
 
 ### 8.1 新增原语

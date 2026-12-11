@@ -1,4 +1,4 @@
-"""A minimal LSP server used by the zako integration checks.
+"""A minimal LSP server used by the zako behavior checks.
 
 Not a real analyzer: it answers initialize/definition/hover and publishes one
 fixed diagnostic whenever a document is opened or changed, which is enough to

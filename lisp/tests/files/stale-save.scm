@@ -1,7 +1,7 @@
 ;;; Saving refuses to overwrite a file changed on disk; force saves. The
 ;;; quit path reports the stale buffer instead of quitting or overwriting.
 
-(let ((path "target/integration-stale.txt")
+(let ((path "target/behavior-stale.txt")
       (buffer (get-buffer-create "session-stale.txt")))
   (set-buffer buffer)
   (set-buffer-file-name! buffer path)

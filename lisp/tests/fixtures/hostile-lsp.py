@@ -1,6 +1,6 @@
-"""Hostile language server for the known-bug suite.
+"""Hostile language server for LSP edge-case tests.
 
-Usage: lsp-server.py MODE LOG [EXTRA]
+Usage: hostile-lsp.py MODE LOG [EXTRA]
 
 MODE selects one abuse; LOG receives a line per protocol event so the Scheme
 scripts can assert what the editor actually did. EXTRA is a file path for the

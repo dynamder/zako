@@ -6,10 +6,10 @@
 (insert "new-content")
 
 (check "save needs a path" #f (save-current-buffer))
-(write-file "target/integration-untitled.scm")
+(write-file "target/behavior-untitled.scm")
 
 (check "saved file name"
-       (expand-file-name "target/integration-untitled.scm")
+       (expand-file-name "target/behavior-untitled.scm")
        (%buffer-file-name (current-buffer)))
 (check "saved mode" "Scheme" (%buffer-mode-name (current-buffer)))
-(check "saved bytes" "new-content" (file-text "target/integration-untitled.scm"))
+(check "saved bytes" "new-content" (file-text "target/behavior-untitled.scm"))

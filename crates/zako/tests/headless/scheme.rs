@@ -31,32 +31,38 @@ fn scm_mode_tests_pass() {
     );
 }
 
-fn collect_scripts(dir: &Path, scripts: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).expect("integration test dir") {
+fn collect_cases(dir: &Path, cases: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("test directory") {
         let path = entry.expect("dir entry").path();
         if path.is_dir() {
-            collect_scripts(&path, scripts);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("scm")
-            && path.file_name().and_then(|name| name.to_str()) != Some("harness.scm")
-        {
-            scripts.push(path);
+            collect_cases(&path, cases);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("scm") {
+            cases.push(path);
         }
     }
 }
 
 #[test]
-fn integration_scripts_pass() {
+fn behavior_scripts_pass() {
+    let tests = root().join("lisp/tests");
     let mut scripts = Vec::new();
-    collect_scripts(&root().join("lisp/tests/integration"), &mut scripts);
+    for entry in std::fs::read_dir(&tests).expect("lisp/tests") {
+        let path = entry.expect("dir entry").path();
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if path.is_dir() && name != "fixtures" && name != "snapshots" {
+            collect_cases(&path, &mut scripts);
+        }
+    }
     scripts.sort();
-    assert!(!scripts.is_empty(), "no integration tests");
+    assert!(!scripts.is_empty(), "no behavior tests");
 
     let python = python_command();
-    let secret = outside_workspace_file(&format!(
-        "zako-integration-secret-{}.txt",
-        std::process::id()
-    ));
-    let secret_text = "ZAKO-INTEGRATION-SECRET-9f3c";
+    let secret =
+        outside_workspace_file(&format!("zako-behavior-secret-{}.txt", std::process::id()));
+    let secret_text = "ZAKO-BEHAVIOR-SECRET-9f3c";
     std::fs::write(&secret, format!("{secret_text}\n")).expect("write secret fixture");
 
     let mut skipped = Vec::new();
@@ -71,7 +77,7 @@ fn integration_scripts_pass() {
         command
             .args([
                 "--load",
-                "lisp/tests/integration/harness.scm",
+                "lisp/tests/harness.scm",
                 "--load",
                 script.to_str().expect("utf8 script"),
             ])
@@ -81,7 +87,7 @@ fn integration_scripts_pass() {
         if let Some(python) = python {
             command.env("ZAKO_TEST_PYTHON", python);
         }
-        let output = command.output().expect("run integration script");
+        let output = command.output().expect("run behavior script");
         assert!(
             output.status.success(),
             "{} failed:\n{}{}",

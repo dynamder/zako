@@ -9,9 +9,9 @@ fn large_files_disable_highlighting() {
     let output = zako()
         .args([
             "--load",
-            "lisp/tests/integration/harness.scm",
+            "lisp/tests/harness.scm",
             "--load",
-            "lisp/tests/integration/display/highlight-threshold.scm",
+            "lisp/tests/display/highlight-threshold.scm",
         ])
         .output()
         .expect("run big file script");

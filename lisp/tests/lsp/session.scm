@@ -7,7 +7,7 @@
       (define-language
         "lsp-test" "scheme" "scheme" '("scm") '() '()
         (list (vector "lsp-test" (%getenv "ZAKO_LSP_COMMAND")
-                      '("lisp/tests/fake-lsp.py") "scheme" #t 3000
+                      '("lisp/tests/fixtures/fake-lsp.py") "scheme" #t 3000
                       "{\"steel\":{\"diagnostics\":true}}" "null")))
       (set-buffer (visit-file "target/lsp-work/sample.scm"))
       (%set-buffer-language! (current-buffer) "lsp-test")

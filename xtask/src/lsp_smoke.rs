@@ -24,6 +24,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
         .root
         .join("lisp")
         .join("tests")
+        .join("fixtures")
         .join("fake-lsp.py");
     if !fixture.is_file() {
         return Err(format!("缺少 fake LSP server: {}", fixture.display()));
@@ -36,7 +37,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
         .args(["--batch", "lisp/tests/lsp-smoke.scm"])
         .env("ZAKO_LSP_HOME", scratch.join("lsp-home"))
         .env("ZAKO_LSP_COMMAND", &python)
-        .env("ZAKO_LSP_ARGS", "lisp/tests/fake-lsp.py")
+        .env("ZAKO_LSP_ARGS", "lisp/tests/fixtures/fake-lsp.py")
         .env("STEEL_HOME", &workspace.steel_home);
     workspace.pin_temp(&mut command);
 

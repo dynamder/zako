@@ -70,7 +70,7 @@ target\release\zako.exe --panic
 # 无终端运行
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
-target\release\zako.exe --load lisp\tests\integration\harness.scm --load lisp\tests\integration\input\typing.scm
+target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\input\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
 # 全量检查：rustfmt、clippy、Rust/Scheme 测试、LSP 端到端
@@ -179,7 +179,7 @@ CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR �
 工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
 
 `cargo xtask test` 覆盖 Rust 单元测试、通过 `--batch` 跑的 Scheme 断言，以及
-`lisp/tests/integration/**/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
+`lisp/tests/<feature>/**/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
 光标/窗口/face 或整屏快照。测试不模拟按键，keymap 绑定用 `lookup-key-exact` 断言。
 规则见 [`docs/testing.md`](docs/testing.md)。fake LSP server 场景由
 `cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
@@ -200,7 +200,7 @@ crates/zako           CLI 入口
 crates/zako-spike     历史 Steel/TUI spike，保留作终端行为回归参考
 xtask                 构建/测试/CI 驱动
 lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP）
-lisp/tests            按功能分组的 Scheme 集成脚本、fixture、fake LSP server
+lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LSP server
 ```
 
 ## 文档

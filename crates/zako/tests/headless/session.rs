@@ -8,9 +8,9 @@ fn quit_can_save_a_modified_buffer() {
     let output = zako()
         .args([
             "--load",
-            "lisp/tests/integration/harness.scm",
+            "lisp/tests/harness.scm",
             "--load",
-            "lisp/tests/integration/session/quit-save-unnamed.scm",
+            "lisp/tests/session/quit-save-unnamed.scm",
         ])
         .output()
         .expect("run quit-save session");

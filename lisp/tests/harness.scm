@@ -111,7 +111,7 @@
   (define-language id "scheme" "scheme" (list "txt") '() '()
     (list (vector id
                   (test-python)
-                  (append (list "lisp/tests/bugs/lsp-server.py" mode log) args)
+                  (append (list "lisp/tests/fixtures/hostile-lsp.py" mode log) args)
                   "scheme" #t 1500 "null" "null"))))
 
 (define (test-lsp-start id mode log args)
@@ -139,7 +139,7 @@
 (define (check-snapshot name)
   (let ((actual (%frame-snapshot)))
     (check name
-           (file-text (string-append "lisp/tests/integration/snapshots/" name ".frame"))
+           (file-text (string-append "lisp/tests/snapshots/" name ".frame"))
            actual)))
 
 (define (reset-buffer! text)
