@@ -255,16 +255,19 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
     中间的非 kill 命令强制接上；`M-w` 在前一条是 kill 时会接上，但自身不延续链；
     `C-w` 反向选择或 `M-Backspace` 时前插；`C-y` 取最新，`M-y` 依次取更旧并回绕；
     `C-y M-y C-/` 一次撤掉整段。
-    **region 目前没有高亮**（渲染层未接 mark）。若没有高亮无法确认选区，记 ⚠️。
+    region 现在有背景高亮（`region` face，低于搜索/诊断/overlay 的背景），
+    mode-line 显示选中字符数 `R:n`；`C-g` 取消 mark。跨 Real/虚拟层的 region
+    不高亮。
   - 实测：
-  - 结论：难以完成测试，但设mark的两个快捷键都不会有Mark Set，手动调用set-mark-command会有
+  - 结论：region 高亮在 #16 中实现，需重测
 
 - [ ] **D4 mark 语义**
   
-  - 操作：`C-@` 后向后/向前移动再 `C-w`，重复几次。
-  - 期望：region = mark..point，方向无关；kill 后 mark 失效（不会误伤下一次操作）。
+  - 操作：`C-@` 后向后/向前移动再 `C-w`，重复几次；再设 mark 后按 `C-g`。
+  - 期望：region = mark..point，方向无关；kill 后 mark 失效（不会误伤下一次操作）；
+    `C-g` 清掉 mark，高亮和 mode-line 的 `R:n` 一起消失。
   - 实测：
-  - 结论：无法完成测试，同上
+  - 结论：C-g 取消 mark 在 #16 中实现，需重测
 
 - [ ] **D5 翻页与首尾**
   

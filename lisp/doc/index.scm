@@ -45,9 +45,9 @@
     (node "design/3-steel-集成" "3. Steel 集成" 137)
     (node "design/4-对象模型" "4. 对象模型" 170)
     (node "design/5-tui-前端" "5. TUI 前端" 217)
-    (node "design/6-scheme-用户态" "6. Scheme 用户态" 381)
-    (node "design/7-crate-布局" "7. Crate 布局" 448)
-    (node "design/8-非目标v1" "8. 非目标（v1）" 473)
+    (node "design/6-scheme-用户态" "6. Scheme 用户态" 386)
+    (node "design/7-crate-布局" "7. Crate 布局" 453)
+    (node "design/8-非目标v1" "8. 非目标（v1）" 478)
   )
   (chapter "architecture" "zako 架构：边界、Model/View 与客户端" "architecture.md" 1
     (node "architecture" "zako 架构：边界、Model/View 与客户端" 1)

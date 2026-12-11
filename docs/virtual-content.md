@@ -36,6 +36,7 @@
 - 同一个 display gap 在 span 边界上属于相邻多个 region；`region` 就是显式的
   “哪一侧”，不再需要额外的 side 标志。
 - mode-line 显示 `[R]` / `[V<id>]`，让当前 region 可见；这段文本由 Scheme 拼。
+  有 mark 时同一行还会追加选中字符数 `R:n`；跨 region 的 mark..point 不画高亮。
 - 绝对跳转默认落到 `Real`：位置严格落在 span 内时 clamp 到最近的边界（距离相等
   取起点）并保持 `Real`。**不会**因为落在 span 内就隐式进入；需要进入时用
   `C-c v` 命令。

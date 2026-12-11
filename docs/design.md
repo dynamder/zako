@@ -242,10 +242,15 @@ pub struct WindowDisplay {
 
 pub struct LineDisplay {
     pub row: u16,
-    pub chars: Range<usize>,   // 已裁到可见范围
+    pub text: String,           // 已裁到可见范围
     pub faces: Vec<FaceRun>,    // 按 cells 排序、不重叠；bytes 用于切片
+    pub region: Option<CellRange>, // 选中的单元格；背景先画，带背景的 face 后盖
 }
 ```
+
+- region 由 `mark..point` 的 display 坐标生成；mark 和 point 不在同一 region
+  （跨 Real/虚拟层）时不画。背景用 `region` face 先写，随后带背景的 face
+  （搜索、诊断、overlay）覆盖它，前景和 bold 不受影响。
 
 - `ratatui::Buffer::set_stringn` 会把宽字符放在第一列、重置后续列；`BufferDiff`
   按 cell width 跳过 trailing column。CJK 的 2 列布局已验证。

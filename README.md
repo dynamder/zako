@@ -89,7 +89,8 @@ Add `--offline` to any xtask command when building without network access.
 ## Features
 
 - **Editing** — rope-backed buffers, grapheme-cluster cursor movement and deletion,
-  undo, markers/overlays, UTF-8/UTF-16/GBK detection with CRLF/BOM preserved.
+  undo, markers/overlays, a highlighted region with its size in the mode line,
+  UTF-8/UTF-16/GBK detection with CRLF/BOM preserved.
 - **Search** — incremental literal and regexp isearch (`C-s` / `C-r`,
   `C-M-s` / `C-M-r`) with smart-case, wrapping, failure/invalid-pattern feedback, and
   visible matches highlighted (the active match brighter, the rest in gray);

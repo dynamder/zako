@@ -85,7 +85,7 @@ cargo xtask ci
 ## 功能
 
 - **编辑**——基于 rope 的 buffer、按 grapheme cluster 移动和删除、undo、marker/overlay、
-  UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
+  带高亮的 region（mode-line 显示选中字符数）、UTF-8/UTF-16/GBK 检测并保留 CRLF/BOM。
 - **搜索**——字面量与 regexp 增量搜索（`C-s` / `C-r`、`C-M-s` / `C-M-r`），支持
   smart-case、回绕、失败/非法模式提示，并高亮可见范围内全部匹配（当前匹配更亮，
   其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
