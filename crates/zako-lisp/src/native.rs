@@ -13,6 +13,7 @@ pub mod syntax;
 pub mod system;
 pub mod tasks;
 pub mod tree;
+pub mod virtuals;
 pub mod window;
 
 pub use register::prim;
@@ -61,6 +62,7 @@ pub fn io_err(error: std::io::Error) -> SteelErr {
 
 pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     buffer::register(engine, runtime.clone());
+    virtuals::register(engine, runtime.clone());
     syntax::register(engine, runtime.clone());
     window::register(engine, runtime.clone());
     display::register(engine, runtime.clone());

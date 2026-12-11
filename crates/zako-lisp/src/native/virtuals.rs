@@ -1,0 +1,240 @@
+//! Virtual content primitives: provider-created spans and the read-only
+//! projections that language/UI code needs. Positions are display char indices
+//! unless a name says `source`.
+
+use std::sync::Arc;
+
+use steel::steel_vm::engine::Engine;
+use steel::{SteelErr, SteelVal};
+use zako_core::virtuals::{Region, SpanId, VirtualAccess};
+use zako_core::{CharPos, FaceId, SourcePos};
+
+use super::buffer::visible_buffer_id;
+use super::register::prim;
+use super::{core_err, err, n};
+use crate::runtime::Runtime;
+
+fn span_id(value: usize) -> Result<SpanId, SteelErr> {
+    u32::try_from(value)
+        .map(SpanId::new)
+        .map_err(|_| err("virtual span id out of range"))
+}
+
+fn access(editable: bool, enterable: bool) -> Result<VirtualAccess, SteelErr> {
+    if editable {
+        if enterable {
+            Ok(VirtualAccess::Editable)
+        } else {
+            Err(err("editable virtual content must be enterable"))
+        }
+    } else {
+        Ok(VirtualAccess::ReadOnly { enterable })
+    }
+}
+
+fn face(rt: &Runtime, name: &str) -> Result<Option<FaceId>, SteelErr> {
+    if name.is_empty() {
+        return Ok(None);
+    }
+    rt.editor
+        .lock()
+        .faces
+        .id(name)
+        .map(Some)
+        .ok_or_else(|| err(format!("unknown face: {name}")))
+}
+
+fn region_value(region: Region) -> SteelVal {
+    match region {
+        Region::Real => SteelVal::BoolV(false),
+        Region::Virtual(id) => n(id.get() as usize),
+    }
+}
+
+fn parse_region(value: &SteelVal) -> Result<Region, SteelErr> {
+    match value {
+        SteelVal::BoolV(false) => Ok(Region::Real),
+        SteelVal::IntV(id) if *id >= 0 => span_id(*id as usize).map(Region::Virtual),
+        _ => Err(err("region must be #f or a virtual span id")),
+    }
+}
+
+pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
+    prim(engine, &rt, "%virtual-insert", |rt| {
+        move |buffer: usize,
+              at: usize,
+              text: String,
+              face_name: String,
+              editable: bool,
+              enterable: bool|
+              -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let face = face(&rt, &face_name)?;
+            let access = access(editable, enterable)?;
+            let mut editor = rt.editor.lock();
+            let id = editor
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .add_insert_span(CharPos::new(at), &text, face, access)
+                .map_err(core_err)?;
+            Ok(id.get() as usize)
+        }
+    });
+    prim(engine, &rt, "%virtual-replace", |rt| {
+        move |buffer: usize,
+              source_start: usize,
+              source_end: usize,
+              text: String,
+              face_name: String,
+              editable: bool,
+              enterable: bool|
+              -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let face = face(&rt, &face_name)?;
+            let access = access(editable, enterable)?;
+            let mut editor = rt.editor.lock();
+            let id = editor
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .add_replace_span(
+                    SourcePos::new(source_start),
+                    SourcePos::new(source_end),
+                    &text,
+                    face,
+                    access,
+                )
+                .map_err(core_err)?;
+            Ok(id.get() as usize)
+        }
+    });
+    prim(engine, &rt, "%virtual-remove", |rt| {
+        move |buffer: usize, id: usize| -> Result<bool, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let id = span_id(id)?;
+            rt.editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .remove_span(id)
+                .map_err(core_err)?;
+            Ok(true)
+        }
+    });
+    prim(engine, &rt, "%virtual-policy!", |rt| {
+        move |buffer: usize, id: usize, editable: bool, enterable: bool| -> Result<(), SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let id = span_id(id)?;
+            let access = access(editable, enterable)?;
+            rt.editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .set_span_access(id, access)
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%virtual-text", |rt| {
+        move |buffer: usize, id: usize| -> Result<String, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let id = span_id(id)?;
+            rt.editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .span_text(id)
+                .ok_or_else(|| err("no such virtual span"))
+        }
+    });
+    prim(engine, &rt, "%virtual-span-at", |rt| {
+        move |buffer: usize, pos: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let editor = rt.editor.lock();
+            let span = editor
+                .buffer(buffer)
+                .map_err(core_err)?
+                .spans
+                .span_at(CharPos::new(pos));
+            Ok(match span {
+                Some(span) => n(span.id.get() as usize),
+                None => SteelVal::BoolV(false),
+            })
+        }
+    });
+    prim(engine, &rt, "%source-text", |rt| {
+        move |buffer: usize| -> Result<String, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .source_text())
+        }
+    });
+    prim(engine, &rt, "%source-pos", |rt| {
+        move |buffer: usize, display_pos: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let pos = rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .source_of_display(CharPos::new(display_pos));
+            Ok(match pos {
+                Some(pos) => n(pos.get()),
+                None => SteelVal::BoolV(false),
+            })
+        }
+    });
+    prim(engine, &rt, "%display-pos", |rt| {
+        move |buffer: usize, source_pos: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let pos = rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .display_of_source(SourcePos::new(source_pos));
+            Ok(match pos {
+                Some(pos) => n(pos.get()),
+                None => SteelVal::BoolV(false),
+            })
+        }
+    });
+    prim(engine, &rt, "%point-region", |rt| {
+        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            Ok(region_value(
+                rt.editor
+                    .lock()
+                    .buffer(buffer)
+                    .map_err(core_err)?
+                    .point_region(),
+            ))
+        }
+    });
+    prim(engine, &rt, "%set-point-region!", |rt| {
+        move |buffer: usize, pos: usize, region: SteelVal| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .set_point_region(CharPos::new(pos), region)
+                .get())
+        }
+    });
+    prim(engine, &rt, "%toggle-point-region!", |rt| {
+        move |buffer: usize| -> Result<bool, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .toggle_point_region())
+        }
+    });
+}

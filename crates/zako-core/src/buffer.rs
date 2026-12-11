@@ -13,6 +13,7 @@ use crate::diagnostics::Diagnostic;
 use crate::edit::TextEdit;
 use crate::encoding::{self, Eol, TextEncoding};
 use crate::error::{CoreError, Result};
+use crate::face::FaceId;
 use crate::grapheme;
 use crate::highlight::HighlightLayer;
 use crate::ids::ClientId;
@@ -20,7 +21,10 @@ use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
 use crate::pos::{CellPos, CharPos, CharRange, SourcePos};
 use crate::undo::{Edit, UndoGroup, UndoLog, UndoTarget};
-use crate::virtuals::{Bias, Region, SpanId, TextProjection, VirtualSet};
+use crate::virtuals::{
+    Bias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
+    VirtualSet, VirtualSpan,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferVisibility {
@@ -606,6 +610,192 @@ impl Buffer {
             .iter()
             .map(|segment| segment.removed.as_str())
             .collect()
+    }
+
+    /// Provider operation: insert display-only text and annotate it. Bypasses
+    /// undo and `modified`; `source_version` does not change.
+    pub fn add_insert_span(
+        &mut self,
+        at: CharPos,
+        text: &str,
+        face: Option<FaceId>,
+        access: VirtualAccess,
+    ) -> Result<SpanId> {
+        if at > self.end() {
+            return Err(CoreError::OutOfRange {
+                pos: at.get(),
+                len: self.len(),
+            });
+        }
+        let inserted = text.chars().count();
+        if inserted == 0 {
+            return Err(VirtualError::EmptyInsert.into());
+        }
+        if self.spans.strictly_containing(at).is_some() {
+            return Err(CoreError::RegionMismatch);
+        }
+        let spec = SpanSpec::insert(CharRange::new(at, at + inserted), face, access);
+        self.provider_insert_display(at, text);
+        match self.spans.add(spec, self.len()) {
+            Ok(id) => Ok(id),
+            Err(error) => {
+                self.provider_delete_display(at, at + inserted);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Provider operation: replace a source range with display text, keeping
+    /// the source in the span's hidden string. Complete `Insert` spans inside
+    /// the range are absorbed; partial/`Replace` overlaps are rejected.
+    pub fn add_replace_span(
+        &mut self,
+        source_start: SourcePos,
+        source_end: SourcePos,
+        text: &str,
+        face: Option<FaceId>,
+        access: VirtualAccess,
+    ) -> Result<SpanId> {
+        if source_start > source_end || source_end.get() > self.source_len() {
+            return Err(CoreError::RegionMismatch);
+        }
+        let projection = self.projection();
+        let start = projection
+            .display_of_source_biased(source_start, Bias::Before)
+            .ok_or(CoreError::RegionMismatch)?;
+        let end = projection
+            .display_of_source_biased(source_end, Bias::Before)
+            .ok_or(CoreError::RegionMismatch)?;
+        if start > end {
+            return Err(CoreError::RegionMismatch);
+        }
+        let mut absorbed = Vec::new();
+        for span in self.spans.overlapping(start, end) {
+            if span.is_insert() && start <= span.range.start && span.range.end <= end {
+                absorbed.push(span.id);
+            } else {
+                return Err(CoreError::RegionMismatch);
+            }
+        }
+        let hidden: String = projection
+            .source_text()
+            .chars()
+            .skip(source_start.get())
+            .take(source_end.get() - source_start.get())
+            .collect();
+        for id in absorbed {
+            self.spans.remove(id);
+        }
+        self.provider_delete_display(start, end);
+        let inserted = text.chars().count();
+        self.provider_insert_display(start, text);
+        let spec = SpanSpec::replace(
+            CharRange::new(start, start + inserted),
+            hidden,
+            face,
+            access,
+        );
+        Ok(self.spans.add(spec, self.len())?)
+    }
+
+    /// Provider operation: remove a span. `Insert` text disappears; a
+    /// `Replace` stand-in is swapped back for its hidden source text. Source
+    /// text itself is unchanged.
+    pub fn remove_span(&mut self, id: SpanId) -> Result<()> {
+        let span = self
+            .spans
+            .remove(id)
+            .ok_or(VirtualError::UnknownSpan(id.get()))?;
+        match span.kind {
+            SpanKind::Insert => {
+                self.provider_delete_display(span.range.start, span.range.end);
+            }
+            SpanKind::Replace { hidden } => {
+                self.provider_delete_display(span.range.start, span.range.end);
+                self.provider_insert_display(span.range.start, &hidden);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_span_access(&mut self, id: SpanId, access: VirtualAccess) -> Result<()> {
+        self.spans.set_access(id, access)?;
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Cycle the cursor through the regions that share the current display
+    /// gap: `Real` first, then enterable spans by start. Returns false when
+    /// there is no second region.
+    pub fn toggle_point_region(&mut self) -> bool {
+        let point = self.point;
+        let mut candidates = Vec::new();
+        if self.spans.strictly_containing(point).is_none() {
+            candidates.push(Region::Real);
+        }
+        for span in self.spans.boundary_spans(point) {
+            if span.access.enterable() {
+                candidates.push(Region::Virtual(span.id));
+            }
+        }
+        if candidates.len() < 2 {
+            return false;
+        }
+        let current = candidates
+            .iter()
+            .position(|region| *region == self.point_region)
+            .unwrap_or(0);
+        let next = candidates[(current + 1) % candidates.len()];
+        let (point, region) = self.spans.normalize_region(point, next, self.len());
+        self.point = point;
+        self.point_region = region;
+        true
+    }
+
+    pub fn span(&self, id: SpanId) -> Option<&VirtualSpan> {
+        self.spans.get(id)
+    }
+
+    pub fn span_text(&self, id: SpanId) -> Option<String> {
+        self.spans.get(id).map(|span| {
+            self.rope
+                .slice(span.range.start.get()..span.range.end.get())
+                .to_string()
+        })
+    }
+
+    fn provider_insert_display(&mut self, pos: CharPos, text: &str) {
+        let inserted = text.chars().count();
+        if inserted == 0 {
+            return;
+        }
+        self.rope.insert(pos.get(), text);
+        self.markers.after_insert(pos, inserted);
+        self.overlays.after_insert(pos, inserted);
+        self.spans.after_insert_gap(pos, inserted);
+        if pos < self.point {
+            self.point += inserted;
+        }
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
+    }
+
+    fn provider_delete_display(&mut self, start: CharPos, end: CharPos) {
+        if start >= end {
+            return;
+        }
+        self.rope.remove(start.get()..end.get());
+        self.markers.after_delete(start, end);
+        self.overlays.after_delete(start, end);
+        self.spans.after_delete(start, end);
+        if self.point >= end {
+            self.point -= end - start;
+        } else if self.point > start {
+            self.point = start;
+        }
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
     }
 
     /// Check a batch of edits before mutating anything. Ranges are sorted by
@@ -1683,6 +1873,75 @@ mod tests {
         buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "ZZabcd");
         assert_eq!(buffer.point(), p(4));
+    }
+
+    #[test]
+    fn provider_insert_bypasses_undo_and_source_version() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let source_version = buffer.source_version;
+        let span = buffer
+            .add_insert_span(p(2), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+
+        assert_eq!(buffer.text(), "abXYcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.source_version, source_version);
+        assert!(!buffer.modified);
+        assert!(!buffer.can_undo());
+        assert_eq!(buffer.span_text(span).as_deref(), Some("XY"));
+
+        buffer.remove_span(span).unwrap();
+        assert_eq!(buffer.text(), "abcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.source_version, source_version);
+        assert!(!buffer.modified);
+    }
+
+    #[test]
+    fn provider_replace_absorbs_insert_spans_and_restores() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let insert = buffer
+            .add_insert_span(
+                p(1),
+                "XY",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        let replace = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(3),
+                "R",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+
+        assert_eq!(buffer.text(), "aRd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.real_text(), "ad");
+        assert!(buffer.span(insert).is_none());
+        assert_eq!(buffer.span_text(replace).as_deref(), Some("R"));
+
+        buffer.remove_span(replace).unwrap();
+        assert_eq!(buffer.text(), "abcd");
+        assert_eq!(buffer.source_text(), "abcd");
+    }
+
+    #[test]
+    fn provider_access_change_normalizes_the_cursor() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let span = buffer
+            .add_insert_span(p(2), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.set_point_region(p(3), Region::Virtual(span));
+        buffer
+            .set_span_access(span, VirtualAccess::ReadOnly { enterable: false })
+            .unwrap();
+
+        assert_eq!(buffer.point_region(), Region::Real);
+        assert_eq!(buffer.point(), p(2));
     }
 
     #[test]

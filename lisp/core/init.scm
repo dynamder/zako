@@ -9,6 +9,7 @@
 (require "keymap.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "virtuals.scm")
 (require "undo.scm")
 (require "files.scm")
 (require "modes.scm")

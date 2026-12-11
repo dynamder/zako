@@ -155,7 +155,7 @@ pub struct VirtualSet {
 }
 
 impl VirtualSet {
-    pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
+    pub fn validate_add(&self, spec: &SpanSpec, display_len: usize) -> Result<(), VirtualError> {
         let start = spec.range.start.get();
         let end = spec.range.end.get();
         if start > end || end > display_len {
@@ -175,6 +175,11 @@ impl VirtualSet {
         {
             return Err(VirtualError::Overlap { start });
         }
+        Ok(())
+    }
+
+    pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
+        self.validate_add(&spec, display_len)?;
         let id = SpanId::new(self.next_id);
         self.next_id = self
             .next_id

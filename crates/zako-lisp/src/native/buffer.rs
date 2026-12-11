@@ -21,7 +21,7 @@ fn id_of(value: usize) -> zako_core::BufferId {
 
 /// Resolve an id coming from Scheme, rejecting buffers the current viewer may
 /// not see. A guessed id must behave like an id that does not exist.
-fn visible_buffer_id(rt: &Runtime, id: usize) -> Result<zako_core::BufferId, SteelErr> {
+pub(super) fn visible_buffer_id(rt: &Runtime, id: usize) -> Result<zako_core::BufferId, SteelErr> {
     let buffer = id_of(id);
     if !rt.buffer_visible_to_current(buffer) {
         return Err(err("no such buffer"));
