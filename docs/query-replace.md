@@ -1,10 +1,13 @@
-# query-replace 设计：字面量与 regexp 替换
+# 替换：query-replace 与 regexp
 
-本文覆盖从 point 到 buffer 末尾的 `query-replace` / `query-replace-regexp`。语义以
-Emacs 31 的行为为基准（用 batch 探针实测），不能复刻的项在 §7 显式记录。搜索本身
-仍由 [`isearch.md`](isearch.md) 的匹配原语提供。
+`M-%` 从 point 开始逐个替换到 buffer 末尾，`C-M-%` 使用正则表达式。每个匹配都会
+停下来询问；你可以替换、跳过、全部替换或随时退出。搜索和大小写规则与 isearch
+共用。
 
-## 1. 目标与不变量
+这一章按“启动命令、逐匹配按键、point 落点、大小写、regexp 替换串”的顺序说明。
+与 Emacs 的差异集中列在最后，便于你判断哪些习惯需要调整。
+
+## 1. 行为约定
 
 - 从 point 开始向前替换，不自动回绕；到 buffer 末尾停止。
 - 每次替换、跳过都让 point 前进，零宽匹配也必须前进，不能原地打转。
@@ -40,7 +43,7 @@ Emacs 31 的行为为基准（用 batch 探针实测），不能复刻的项在 
 | `Y` / `N` | 等同 `y` / `n` | `act` / `skip` |
 | `C-g` / `quit` 事件 | 取消，移除高亮，走 `Quit` | `quit` |
 
-- 其他键：v1 退出并丢弃该键。Emacs 会退出后把该键当普通命令重放；zako 没有
+- 其他键：zako 退出并丢弃该键。Emacs 会退出后把该键当普通命令重放；zako 没有
   `unread-command-events`，这一点记录为偏离。
 - `,`、`^`、`u`/`U`、`e`/`E`、`C-r`、`C-w`、`d` 暂不支持；遇到时提示
   `Key not supported` 并继续当前匹配（不吞掉整个命令）。
@@ -83,7 +86,7 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 - 匹配每个词首大写 → `upcase-initials TO`（只把词首变大写，其余字符不动）。
 - 其他（全小写、大小写混合、无字母）→ TO 原样。
 - 不做 downcase；Emacs 也不把 `foo` 的替换改成小写。
-- `case-replace` v1 固定为 `#t`，不提供配置。
+- `case-replace` 固定为 `#t`，不提供配置。
 
 **regexp 替换不做大小写保持**（Emacs 31 的 `replace-regexp` /
 `query-replace-regexp` 实测如此）；`\N` 带入的分组文本保留原大小写。
@@ -101,9 +104,9 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 - 非法模式在首次搜索时报错；非法替换串在首次替换时报错，命令退出。
 - 空模式（FROM 为空）取消。
 
-## 7. 偏离与未做项
+## 7. 与 Emacs 的差异
 
-| 项 | Emacs | zako v1 | 理由 |
+| 项 | Emacs | zako | 理由 |
 |---|---|---|---|
 | 其他键 | 退出并重放 | 退出并丢弃 | 没有 `unread-command-events` |
 | `,` act-and-show | 替换后停在原地再读键 | 不支持 | 与主循环状态耦合，收益低 |
@@ -113,11 +116,11 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 | `d` diff | 显示 diff buffer | 不支持 | 需要新 buffer/UI |
 | `Y` / `N` 多 buffer | 多 buffer 替换 | 只支持 `y`/`n` 行为 | 单 buffer 语义 |
 | regexp 语法 | Emacs regexp | Rust `regex` | 复用已有依赖与错误提示 |
-| `\,` | Lisp 求值 | 报错 | 不在 v1 安全模型内 |
+| `\,` | Lisp 求值 | 报错 | 不在当前安全模型内 |
 | region / 反向 / delimited | 支持 | 只做 point 到末尾的向前替换 | 先固定最小可用闭环 |
 | lazy highlight | 高亮其他匹配 | 只高亮当前匹配 | query-replace 未做；isearch 已做可见范围 lazy highlight |
 
-## 8. 分层与实现落点
+## 8. 分层与实现
 
 ```
 ┌──────────────────────────────────────────────┐

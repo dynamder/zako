@@ -1,11 +1,14 @@
-# isearch 设计：buffer 内增量搜索
+# 搜索：在当前 buffer 里增量查找
 
-本文覆盖 **当前 buffer 内的字面量与 regexp 增量搜索**（`C-s` / `C-r`、
-`C-M-s` / `C-M-r`）。`query-replace` 见 [`query-replace.md`](query-replace.md)；
-项目级全局搜索、`occur`、多 buffer 搜索不在本轮范围。行为规范以本文为准；
-实现落点见本文第 3–6 节。
+`C-s` / `C-r` 从 point 开始向前/向后增量搜索当前 buffer，`C-M-s` / `C-M-r`
+使用正则表达式。搜索不会修改 buffer，也不会留下 undo 记录；退出时 point 停在
+明确的匹配边界上。
 
-## 1. 目标与不变量
+这一章先讲按键、提示和失败后的行为，再说明实现分层。替换见
+[`query-replace.md`](query-replace.md)；项目级全局搜索、`occur` 和多 buffer
+搜索暂不提供。
+
+## 1. 行为约定
 
 - 按键可取消、可接受；搜索本身**从不修改 buffer**，也不产生 undo 记录。
 - 只在 Scheme 里决定策略（方向、回绕、提示、smart-case、失败后的行为、哪些匹配用
@@ -27,7 +30,7 @@
 | `C-M-r` | `isearch-backward-regexp`：向后 regexp 搜索 |
 | `Enter` | 接受：保留当前匹配与 point，移除 overlay |
 | `C-g` | 取消：point 回到进入时的位置，移除 overlay，按现有 `Quit` 路径显示 |
-| `Esc` | 与 `C-g` 相同（v1 不把 Esc 当 meta 前缀） |
+| `Esc` | 与 `C-g` 相同（zako 不把 Esc 当 meta 前缀） |
 | `quit` / `interrupt` 事件 | 视为取消 |
 
 - 进入时记录 `origin = (point)`；`C-g` 用 `goto-char origin` 恢复。
@@ -44,7 +47,7 @@
 | `paste` | 把粘贴文本整段追加到查询 |
 
 - 查询被删空时：point 回到 `origin`，清除 overlay，显示空提示。
-- 其他键（`C-f`、`M-x` 等）：v1 **忽略并提示 “Key ignored”**，不退出搜索；避免
+- 其他键（`C-f`、`M-x` 等）：zako **忽略并提示 “Key ignored”**，不退出搜索；避免
   误按一个键就丢掉当前查询。Emacs 会执行对应命令，这是有意的简化，记录在偏离表。
 
 ### 2.3 重复与方向
@@ -112,7 +115,7 @@
   - 回绕时追加 ` [Wrapped]`
 - 接受后清除 echo；取消走 `run-command` 现有的 `Quit` 显示。
 
-## 3. 分层与落点
+## 3. 分层
 
 ```
 ┌──────────────────────────────────────────────┐
@@ -139,7 +142,7 @@
   `ensure_point_visible` 共用同一条首行规则；水平滚动仍留给绘制。于是
   `goto-char` 之后 `%window-visible-range` 读到的就是这一帧的真实视口。
 
-## 4. Rust 原语契约
+## 4. Rust 原语
 
 ### 4.1 搜索
 
@@ -252,7 +255,7 @@ overlay id 列表放在一个 box 里，供 `isearch-run` 的异常清理读取�
   `with-handler` 调 `isearch-safe-cleanup!`，恢复 origin、清 echo 后重新抛出。
 - `resize` 事件后重新 apply 一次，让可见区间按新的 `text_rows` 重算。
 
-实现落点：
+实现位置：
 
 | 文件 | 内容 |
 |---|---|
@@ -284,7 +287,7 @@ overlay id 列表放在一个 box 里，供 `isearch-run` 的异常清理读取�
   不互相清空。
 - Rust 不持有搜索状态；颜色和“哪些匹配用什么 face”仍由 Scheme 决定。
 
-## 7. 风险与开放问题
+## 7. 边界与已知限制
 
 - **regex 依赖**：已确认并加入 workspace（`=1.13.2`），用于 Unicode 大小写折叠。
 - **regexp 语法**：使用 Rust `regex`，不支持反向引用和 lookaround；这是已记录的
@@ -302,7 +305,7 @@ overlay id 列表放在一个 box 里，供 `isearch-run` 的异常清理读取�
 - **point 跟随**：`%set-buffer-point!` 会同步选中窗口的垂直起点，`relayout` 之后
   也一样；水平滚动仍在 `finalize`。这是 `%window-visible-range` 返回“当前值”的
   前提，不是可选优化。
-- **重复/重叠语义**：本轮明确非重叠；如果用户需要 Emacs 式重叠匹配，只改
+- **重复/重叠语义**：当前实现明确非重叠；如果用户需要 Emacs 式重叠匹配，只改
   `isearch-run-query` 的推进参数。
 - **异步改动**：搜索期间 CLI eval / LSP 事件可能改 buffer；下一个按键会重新搜索，
   但当前 overlay 可能短暂指向旧范围。buffer 被切走或杀掉时，下一轮检测到

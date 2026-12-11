@@ -1,13 +1,16 @@
-# kill ring 设计：共享剪切环与 yank-pop
+# kill ring：剪切、复制与 yank
 
-本文覆盖共享 kill ring、连续 kill 合并、`C-y` / `M-y` 循环与 `M-d`。寄存器、矩形
-操作、系统剪贴板不在本轮范围。行为以 Emacs 31 的 `simple.el` 为基准；本机可用
-`emacs --batch` 探针复核。
+kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` 等命令把文本
+放进 ring，`C-y` 取回最近一项，`M-y` 继续向前翻。连续 kill 会自动合并成一条，
+所以“杀一行再杀一个词”通常只占一个历史条目。
 
-## 1. 目标与不变量
+这一章说明 ring 的内容、常用命令、合并规则和 `yank-pop` 的使用条件。寄存器、
+矩形操作和系统剪贴板暂无内置支持。
+
+## 1. 行为约定
 
 - ring 是**全局**的：所有 buffer 共用同一份，在一个 buffer kill、在另一个 buffer yank。
-- ring 只存字符串。v1 没有 text properties，因此没有 `yank-handler`。
+- ring 只存字符串。zako 没有 text properties，因此没有 `yank-handler`。
 - 只有 kill 命令（以及 `M-w` 的保存）会写 ring；`yank` / `yank-pop` 只读 ring。
 - 空 ring 上 `yank` 必须报错，不能静默插入空串。
 - 空字符串 kill 不进入 ring（Emacs 在空 region / buffer 尾会留下空条目，这里有意

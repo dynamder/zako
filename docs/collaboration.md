@@ -1,6 +1,6 @@
-# zako 协作模型：单会话、单 TUI、CLI eval 与私有 context buffer
+# 协作模型：单会话、CLI 与私有 context buffer
 
-本文记录协作架构。Steel 保持 crates.io 0.8.3，不做 patch。
+这一章记录协作架构。Steel 保持 crates.io 0.8.3，不做 patch。
 
 ## 0. 一句话
 

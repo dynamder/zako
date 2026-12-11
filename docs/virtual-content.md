@@ -1,9 +1,13 @@
 # 虚拟内容：可编辑的显示文本层
 
-> 本文是虚拟内容的设计与行为规范。它对应 Emacs 的 overlay 显示串加 text
-> properties 的组合，但多出两条 Emacs 没有的能力：**光标可以进入**、**内容可以编辑**。
+虚拟内容是一层只出现在 display 里的文本：它能被光标进入、被编辑、被搜索，但只有
+显式“接受”时才写回文件。它对应 Emacs 的 overlay 显示串加 text properties，但多出
+两条 Emacs 没有的能力：**光标可以进入**、**内容可以编辑**。
 
-## 0. 决策摘要
+这一章从用户可见的行为讲起：先看两种 span 和光标区域，再看移动、编辑、搜索、
+折叠和作者命令；最后列出原语与实现约束，供扩展 zako 时查阅。
+
+## 0. 一览
 
 | 项 | 决策 |
 |---|---|
@@ -302,7 +306,7 @@ real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
   没有左侧优先或重力规则。
 - `C-k` / `C-w` / `M-w` / `delete-region` 也 region 局部；mark 记录
   `(point, region)`，mark 与 point 不在同一 region 时报错，不做跨层选区。
-- 跨层复制/删除在 v1 不支持：先 `C-c v` 切到另一层再操作。这是明确限制。
+- 跨层复制/删除当前不支持：先 `C-c v` 切到另一层再操作。这是明确限制。
 - Virtual 只读 → 编辑报错（echo），文本不变；不可进入 span 无法成为 region，
   所以 Real 编辑只会跳过它，不会误删。
 - `modified` / undo 规则不变；区域状态变化本身不 bump version。
@@ -312,7 +316,7 @@ real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
 - search / isearch / query-replace 在当前 region 的文本里搜索；跳到匹配时用
   匹配所在 region（Virtual 搜索用 `set_point_region` 保持 region）。Real 搜索
   不会命中虚拟内容。
-- v1 的匹配不跨越 region 内的 span 边界：Real 按连续的 real 段搜索（跨 hint 的
+- 当前匹配不跨越 region 内的 span 边界：Real 按连续的 real 段搜索（跨 hint 的
   匹配找不到），Virtual 只在 span 内搜索。这样匹配、overlay 和替换都保持单段；
   是否允许跨 span 匹配留到后续。
 - LSP hover/definition 跳转用 source→display 得到位置，按 `set_point` 的规则
@@ -362,7 +366,7 @@ Virtual 里只插入换行，不调用 source-based indent。
   清理当前 buffer 的全部折叠；折叠表是 buffer-local。
 - 保存、LSP、tree-sitter、搜索始终看 source：hidden 内容不进 display，但完整
   写回文件；嵌套/重叠折叠由 `VirtualSet` 的 overlap 校验拒绝。
-- v1 不支持嵌套折叠；`folds` 的 source 行号直接来自 LSP/tree-sitter。
+- 当前不支持嵌套折叠；`folds` 的 source 行号直接来自 LSP/tree-sitter。
 
 ### 6.9 作者命令与键位
 
@@ -456,7 +460,7 @@ struct RoutedEdit {
 - `foldingRange`：LSP 的行号是 source 行号，裁剪时用 `source_text()` 的行数，
   不能用 display rope 的行数（折叠会让 display 行数变少）。
 - hover / definition / documentSymbol 等返回的 source 位置，在跳转前映射到 display。
-- `workspace_edit`：source range → display range。v1 规则：
+- `workspace_edit`：source range → display range。规则：
   - 完全落在可见 source：正常应用；
   - 覆盖 `Insert` span：连同 span 一起替换，provider 后续重建；
   - 边界穿过 `Replace` span：报错，不做部分修改；

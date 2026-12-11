@@ -1,6 +1,6 @@
-# zako v0.1 设计
+# zako 的设计
 
-本文是行为规范。scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
+这一章是 zako 的行为规范。scm-mode 的编辑语义与实现约束见 [`scheme-mode.md`](scheme-mode.md)。
 Rust/Scheme 的职责边界、Model/View 形状与客户端消息模型见
 [`architecture.md`](architecture.md)；TUI/CLI 的协作模型、私有 context buffer 与
 daemon 传输见 [`collaboration.md`](collaboration.md)。

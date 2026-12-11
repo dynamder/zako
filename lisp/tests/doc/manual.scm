@@ -18,11 +18,11 @@
 (check "manual ret key" 'doc-follow-link (lookup-key-exact "Enter"))
 
 (doc-next)
-(check "next from manual" "kill-ring" (doc-current-node))
+(check "next from manual" "isearch" (doc-current-node))
 (doc-next)
-(check "next section" "kill-ring/1-目标与不变量" (doc-current-node))
+(check "next section" "isearch/1-行为约定" (doc-current-node))
 (doc-prev)
-(check "prev section" "kill-ring" (doc-current-node))
+(check "prev section" "isearch" (doc-current-node))
 (doc-up)
 (check "up to manual" "manual" (doc-current-node))
 
@@ -30,7 +30,7 @@
 (goto-char 0)
 (doc-next-link)
 (doc-follow-link)
-(check "follow link" "kill-ring" (doc-current-node))
+(check "follow link" "isearch" (doc-current-node))
 
 (let ((before (buffer-text (current-buffer))))
   (insert "x")
@@ -51,3 +51,16 @@
 (doc-open-manual)
 (doc-quit)
 (check "quit restores scratch" "*scratch*" (buffer-name (current-buffer)))
+
+(for-each
+ (lambda (id)
+   (doc-open id)
+   (check (string-append "chapter " id) id (doc-current-node))
+   (check (string-append "chapter header " id)
+          #t
+          (string-prefix? (string-append "File: " id) (buffer-text (current-buffer))))
+   (check (string-append "chapter text " id)
+          #t
+          (> (buffer-size (current-buffer)) 0)))
+ '("isearch" "query-replace" "kill-ring" "virtual-content" "scheme-mode"
+   "design" "architecture" "language-architecture" "testing" "collaboration"))

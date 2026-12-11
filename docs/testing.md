@@ -1,6 +1,6 @@
 # 测试策略：原语、命令与显示
 
-对应验收：[`acceptance.md`](acceptance.md)。
+需要人工确认的终端行为，见仓库里的 `docs/acceptance.md`；这份清单不嵌入手册。
 
 ## 0. 分工
 

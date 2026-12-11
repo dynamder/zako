@@ -1,11 +1,13 @@
-# scm-mode 设计与实现
+# scm-mode：编辑 Scheme
 
-范围：`lisp/` 下的 Scheme 用户态。语法高亮由 `zako-lang` + `faces.scm` 提供，
-见 [`language-architecture.md`](language-architecture.md)。Rust 侧只提供通用语法
-原语，编辑策略、缩进规则和 keymap 全部在 Scheme。行为取舍遵循
-[`design.md`](design.md) 0.1：借 Emacs 概念，不照搬其语义。
+`.scm`、`.ss`、`.sld`、`.sls` 文件自动进入 `scm-mode`。它提供缩进、括号配对、
+sexp/defun 导航、注释切换和求值命令；语法高亮由 tree-sitter 提供，相关分层见
+[`language-architecture.md`](language-architecture.md)。
 
-## 1. 关键约束：Steel 的编译单元
+这一章先说明 Steel 的编译单元约束和文件分层，再按日常编辑顺序讲缩进、括号、
+结构移动、注释与求值。最后是测试命令。
+
+## 1. 编译单元约束
 
 实测 Steel 0.8.3 的顶层引用在编译期解析。`load` 一个新单元会创建新的顶层
 binding，**旧单元里已经编译好的调用点不会更新**：
@@ -29,7 +31,7 @@ binding，**旧单元里已经编译好的调用点不会更新**：
 - **编辑模式级**：`scm.scm` 作为新文件加载时，内部函数互相引用的是同一代定义，
   所以新增/修改 mode 命令是自洽的。
 - **核心 helper/macro 级**：已经在运行的旧代码不会更新，必须重启进程。真正的
-  generation-swap 热重载留到以后，不在本轮伪装成可用。
+  generation-swap 热重载留到以后，当前不把它伪装成可用。
 
 ## 2. 分层与文件
 
