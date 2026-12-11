@@ -294,7 +294,10 @@ impl Tui {
     }
 
     fn contents(&self) -> String {
-        self.screen.lock().expect("screen lock").screen().contents()
+        let parser = self.screen.lock().expect("screen lock");
+        let screen = parser.screen();
+        let (_, cols) = screen.size();
+        screen.rows(0, cols).collect::<Vec<_>>().join("\n")
     }
 
     pub fn screen_text(&self) -> String {

@@ -76,7 +76,7 @@ fn cli_eval_edits_the_shared_buffer() {
         screen.contains("tui-cli-edit.txt  Text  L1:4  *"),
         "dirty mode line missing:\n{screen}"
     );
-    assert_eq!(tui.cursor(), (0, 3), "point sits after the inserted text");
+    tui.wait_for_cursor(0, 3);
     insta::assert_snapshot!("cli_edit_dirty", screen);
     tui.quit();
     let _ = fs::remove_file(fixture);
@@ -195,11 +195,7 @@ fn tui_isearch_finds_and_accepts() {
     tui.wait_for_cursor(0, 17);
     tui.send(b"\r");
     tui.wait_for_absent("I-search:");
-    assert_eq!(
-        tui.cursor(),
-        (0, 17),
-        "repeating the search moves to the next match"
-    );
+    tui.wait_for_cursor(0, 17);
 
     tui.quit();
     let _ = fs::remove_file(fixture);
