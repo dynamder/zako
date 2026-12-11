@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightRun;
-use zako_core::pos::SourcePos;
 use zako_core::pos::CharRange;
+use zako_core::pos::SourcePos;
 
 use crate::profile::{LanguageError, LanguageProfile};
 use crate::query::QueryEngine;

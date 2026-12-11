@@ -950,9 +950,9 @@ mod tests {
         let mut virtual_char = vec![false; chars.len()];
         let mut hidden_at = vec![String::new(); chars.len() + 1];
         for span in spans.iter() {
-            for index in span.range.start.get()..span.range.end.get() {
-                virtual_char[index] = true;
-            }
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            virtual_char[start..end].fill(true);
             if let Some(hidden) = span.kind.hidden() {
                 hidden_at[span.range.start.get()].push_str(hidden);
             }
