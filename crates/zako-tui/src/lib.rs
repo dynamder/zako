@@ -28,11 +28,16 @@ pub enum Startup {
     PanicAfterFirstFrame,
 }
 
+/// How long the first `F10` / `C-q` press stays armed.
+const FORCE_QUIT_WINDOW: Duration = Duration::from_millis(1500);
+
 /// Run the view loop until the session stops publishing.
 ///
 /// The terminal stays owned by this process; `C-g` and the emergency quit keys
 /// are the only policy that lives here, and they go through the client
-/// interface so a socket client can behave the same way.
+/// interface so a socket client can behave the same way. A single `F10` / `C-q`
+/// press only arms a notice; the second press within `FORCE_QUIT_WINDOW` quits
+/// without consulting the owner, which may be stuck.
 pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
     install_panic_hook();
     let _guard = TerminalGuard::new();
@@ -51,10 +56,14 @@ pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
     )));
 
     let mut quit_requested: Option<Instant> = None;
+    let mut force_quit: Option<ForceQuit> = None;
+    let mut last_frame: Option<Arc<FrameDisplay>> = None;
     'outer: loop {
         while let Some(message) = client.recv_timeout(Duration::ZERO) {
             if let ServerMessage::Frame(display) = message {
-                terminal.draw(|frame| paint::paint(frame, &display))?;
+                let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
+                terminal.draw(|frame| paint::paint_with_notice(frame, &display, notice))?;
+                last_frame = Some(display);
             }
         }
         if client.is_stopped() {
@@ -71,13 +80,44 @@ pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
                     client.interrupt();
                 }
                 if key.key == "F10" || key.key == "C-q" {
-                    client.quit();
-                    quit_requested = Some(Instant::now());
+                    if force_quit
+                        .take()
+                        .is_some_and(|armed| armed.armed_at.elapsed() <= FORCE_QUIT_WINDOW)
+                    {
+                        client.quit();
+                        quit_requested = Some(Instant::now());
+                    } else {
+                        let notice = format!(
+                            "Press {} again to force quit; unsaved changes will be lost",
+                            key.key
+                        );
+                        force_quit = Some(ForceQuit {
+                            armed_at: Instant::now(),
+                            notice,
+                        });
+                        if let Some(display) = &last_frame {
+                            let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
+                            terminal
+                                .draw(|frame| paint::paint_with_notice(frame, display, notice))?;
+                        }
+                    }
+                    continue;
                 }
+                force_quit = None;
             }
             client.send(ClientMessage::Input(input.clone()));
             if matches!(input, InputEvent::Quit) {
                 break 'outer;
+            }
+        }
+
+        if force_quit
+            .as_ref()
+            .is_some_and(|armed| armed.armed_at.elapsed() > FORCE_QUIT_WINDOW)
+        {
+            force_quit = None;
+            if let Some(display) = &last_frame {
+                terminal.draw(|frame| paint::paint(frame, display))?;
             }
         }
 
@@ -86,11 +126,17 @@ pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
         }
         if let Some(ServerMessage::Frame(display)) = client.recv_timeout(Duration::from_millis(16))
         {
-            terminal.draw(|frame| paint::paint(frame, &display))?;
+            let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
+            terminal.draw(|frame| paint::paint_with_notice(frame, &display, notice))?;
         }
     }
 
     Ok(())
+}
+
+struct ForceQuit {
+    armed_at: Instant,
+    notice: String,
 }
 
 fn quit_timed_out(started: Option<Instant>) -> bool {

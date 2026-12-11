@@ -7,6 +7,14 @@ use ratatui::style::{Color as RColor, Modifier, Style};
 use zako_render::{Color, Face, FaceId, FaceTable, FrameDisplay, TextLine};
 
 pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
+    paint_with_notice(frame, display, None);
+}
+
+/// Paint a frame, replacing the bottom row with `notice` when present.
+///
+/// The notice is UI-local (the session may be stuck); it never goes through the
+/// owner.
+pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Option<&str>) {
     let area = frame.area();
     {
         let buffer = frame.buffer_mut();
@@ -64,6 +72,17 @@ pub fn paint(frame: &mut Frame, display: &FrameDisplay) {
                 area.height.saturating_sub(1),
                 area.width,
                 echo,
+                &display.faces,
+            );
+        }
+        if let Some(text) = notice {
+            let line = TextLine::new(text, FaceId::DEFAULT);
+            paint_text_line(
+                buffer,
+                area.x,
+                area.height.saturating_sub(1),
+                area.width,
+                &line,
                 &display.faces,
             );
         }

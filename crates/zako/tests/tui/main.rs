@@ -589,3 +589,53 @@ fn tui_quit_restores_the_terminal() {
     );
     tui.quit();
 }
+
+#[test]
+fn tui_quit_confirms_before_discarding() {
+    let daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+    tui.send(b"kept");
+    tui.wait_for("kept");
+
+    tui.send(b"\x18\x03");
+    tui.wait_for("Save modified buffers? (y/n)");
+    tui.send(b"\r");
+    tui.wait_for("Quit canceled");
+    assert!(tui.alternate_screen(), "an empty answer must not quit");
+
+    tui.send(b"\x18\x03");
+    tui.wait_for("Save modified buffers? (y/n)");
+    tui.send(b"n\r");
+    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (yes/no)");
+    tui.send(b"no\r");
+    tui.wait_for_absent("Discard 1 unsaved buffer");
+    tui.wait_for("Quit canceled");
+    assert!(
+        tui.alternate_screen(),
+        "declining the discard must not quit"
+    );
+
+    tui.send(b"\x18\x03");
+    tui.wait_for("Save modified buffers? (y/n)");
+    tui.send(b"n\r");
+    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (yes/no)");
+    tui.send(b"yes");
+    tui.wait_for("(yes/no) yes");
+    tui.send(b"\r");
+    tui.wait_for_exit();
+}
+
+#[test]
+fn tui_force_quit_needs_two_presses() {
+    let daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    tui.send(b"\x11");
+    tui.wait_for("Press C-q again to force quit");
+    assert!(tui.alternate_screen(), "a single C-q must not quit");
+
+    tui.send(b"\x11");
+    tui.wait_for_exit();
+}

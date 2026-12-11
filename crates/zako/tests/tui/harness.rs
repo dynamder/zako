@@ -305,8 +305,12 @@ impl Tui {
     }
 
     pub fn quit(&mut self) {
-        self.send(b"\x11");
+        self.send(b"\x11\x11");
+        self.wait_for_exit();
+    }
 
+    /// Wait for the TUI to exit after a force-quit sequence.
+    pub fn wait_for_exit(&mut self) {
         let deadline = Instant::now() + EXIT_TIMEOUT;
         loop {
             match self.child.try_wait() {
