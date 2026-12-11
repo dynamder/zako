@@ -15,7 +15,8 @@
 > workspace edit、symbol/definition 位置做 source↔display 换算。
 > P4b 已落地：search / isearch / query-replace 全部 region 局部；Real 匹配不跨
 > hint，Virtual 只在 span 内匹配，替换用 region 局部删除/插入。
-> P5 仍待做。
+> P5 已落地：`fold-toggle` / `fold-open-all` 用 `Replace` span 做 source-preserving
+> 折叠，demo 见 `lisp/demo/fold.scm`。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -341,6 +342,19 @@ indent、tree-sitter 结构导航、LSP hover/definition、eval 等以 source �
 `C-c v` 回到 `Real`。不允许把 display 位置静默当 source 位置使用。`newline` 在
 Virtual 里只插入换行，不调用 source-based indent。
 
+### 6.8 折叠（P5 首个功能）
+
+- `fold-toggle`（`C-c C-f`）取包含 point 所在 source 行的最内层 `folds` 范围；
+  把该 source 行内容替换为 `"…"` 的 `Replace` span，hidden 原文保留。
+- 只替换行内容，不替换结尾换行：折叠后显示 `…\n`，后续行不会并到占位符上。
+- span 为 `ReadOnly { enterable: true }`：光标可以进入，编辑报错；折叠时 point
+  若在范围内会被 clamp 到占位符起点。
+- `fold-toggle` 在占位符范围内再次执行会删除 span（展开）；`fold-open-all`
+  清理当前 buffer 的全部折叠；折叠表是 buffer-local。
+- 保存、LSP、tree-sitter、搜索始终看 source：hidden 内容不进 display，但完整
+  写回文件；嵌套/重叠折叠由 `VirtualSet` 的 overlap 校验拒绝。
+- v1 不支持嵌套折叠；`folds` 的 source 行号直接来自 LSP/tree-sitter。
+
 ## 7. undo
 
 现有 `UndoLog` 存 display 下标，provider 刷新会让下标错位，所以改成**路由后的
@@ -488,6 +502,8 @@ struct RoutedEdit {
   (%region-prev-boundary buffer pos region) -> pos
   (%region-next-boundary buffer pos region) -> pos
   (%virtual-count      buffer) -> integer
+  (%virtual-range      buffer id) -> #(start end) | #()
+  (%source-line-range  buffer line) -> #(start end) | #()  ; 不含行尾换行
   ```
 - 新增 display 空间变体，供 `C-c v` 命令使用；它们同时更新 point 和 region：
   ```scheme
@@ -506,6 +522,7 @@ forward-char-cross-region  backward-char-cross-region
 next-line-cross-region     previous-line-cross-region
 forward-word-cross-region  backward-word-cross-region
 toggle-point-region
+fold-toggle                fold-open-all
 ```
 
 `lisp/core/init.scm`：
@@ -518,6 +535,7 @@ toggle-point-region
 (define-key global-map (kbd "C-c v M-f") 'forward-word-cross-region)
 (define-key global-map (kbd "C-c v M-b") 'backward-word-cross-region)
 (define-key global-map (kbd "C-c v C-SPC") 'toggle-point-region)
+(define-key global-map (kbd "C-c C-f") 'fold-toggle)
 ```
 
 - `C-v` / `M-v` 保持 `scroll-up` / `scroll-down`，不占用。
@@ -596,6 +614,8 @@ undo 栈并报错，不做半执行。
 - 只读 span 编辑报错且文本不变；不可进入 span 无法进入；
 - Virtual region 下 indent / LSP / eval 类命令报错，不静默读 source；
 - `C-k` 在 Real 里不删 hint，在 Virtual 里只删 span 文本；跨 region `C-w` 报错；
+- `C-c C-f` 折叠后 display 是 `…\n`、source 完整；再按一次展开恢复；折叠不置
+  modified，保存写回 hidden，Real 搜索看不到 hidden；`fold-open-all` 清理多个折叠；
 - replace + remove 后 display/source/real 都恢复；
 - 保存到 `target/` 后读文件断言虚拟内容不在、hidden 在；
 - 两个 provider 的 span 互不清理（`virtual-refresh!` 按 key）。
@@ -611,9 +631,11 @@ undo 栈并报错，不做半执行。
 
 ### 人工可跑
 
-- `target\debug\zako.exe --batch lisp/tests/collab/virtual-content.scm --dump-frame=ansi`
-- 一个 `M-x virtual-demo` 命令（或 demo 脚本）：在 README 上空插入可编辑 hint，
-  手动输入、切换只读、保存检查文件内容。
+- `target\debug\zako.exe --batch lisp/demo/fold.scm --dump-frame=text`：显示折叠后的
+  `…` 和保留的后续 form；
+- `target\debug\zako.exe --load lisp/tests/collab/harness.scm --load lisp/tests/collab/virtual-content.scm`：
+  跑虚拟内容的 collab 断言；
+- 在 TUI 打开一个 `.scm` 文件，把 point 放到某个 form 内按 `C-c C-f`，再按一次展开。
 
 ## 13. 实施阶段
 
@@ -623,7 +645,7 @@ undo 栈并报错，不做半执行。
 | P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | 已完成：移动/键位/face/mode-line/编辑/range 命令 |
 | P3 | `Replace` + hidden + 折叠/占位 + 恢复 | 保存写回 hidden；remove 恢复；region 状态正确 |
 | P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | 已完成：source 映射/版本门控、search/isearch/query-replace region 局部 |
-| P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 人工可跑；`design.md` / `language.md` / `impl.md` 更新 |
+| P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 已完成：source-preserving 折叠、`lisp/demo/fold.scm`、文档更新 |
 
 P1 是核心重写，先在 `zako-core` 内用参考模型做属性测试，再改 `Buffer`；
 每一步保持“无 span 时行为等于现状”。P1c 的 region 编辑与路由 undo 已落地；P2b 的跨区域移动、边界切换、
@@ -652,6 +674,8 @@ provider 位移后的光标恢复和 span 消失后的 undo 预校验失败。
   source→display 映射；
 - `lisp/core/commands.scm`、`lisp/core/init.scm`：`*-cross-region` 命令与 `C-c v` 键位；
 - `lisp/core/virtuals.scm`：薄封装与 `virtual-refresh!`；
+- `lisp/core/fold.scm`：`fold-toggle` / `fold-open-all`、buffer-local 折叠表；
+- `lisp/demo/fold.scm`：可 dump-frame 的折叠 demo；
 - `lisp/core/window.scm`：mode-line 的 `[R]` / `[V<id>]`；
 - `crates/zako-lang/src/*`、`crates/zako-lsp-host/src/*`：source 投影接入；
 - `lisp/tests/collab/virtual-content.scm`、`crates/zako/tests/*`：测试与 demo。

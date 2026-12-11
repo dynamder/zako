@@ -41,7 +41,8 @@ grammar 采用「静态核心 + 动态扩展」，当前只做 Scheme；LSP 首�
 - 多语言：语言表保留结构，但只有 `scheme` 一条真实记录。
 - 动态加载 grammar（`dlopen`）：只留 loader trait。
 - 补全浮层 popup：L5 之前补全走 minibuffer。
-- inlay hints / 折叠：需要 renderer 支持虚拟文本与隐藏行，推后。
+- inlay hints 留待后续；折叠已通过虚拟内容（`Replace` span）落地，见
+  `docs/virtual-content.md`。
 - 多 workspace / 远程 LSP。
 
 ## 2. 现状与需要打通的接缝
@@ -673,5 +674,6 @@ L1 与 L3 可并行；L0 是共同前置，M6-0 只挡 L1/L3 的**验收质量**
    还是给 `require` 加失效机制，需要单独设计。
 2. **全量 globals 注册**会废掉 undefined 诊断；模块化完成后是否改为按模块精确提供。
 3. **是否 bundle `steel-language-server` 二进制**：现在依赖用户自己装。
-4. **折叠**：需要 `WindowDisplay` 支持隐藏行，属 renderer 改造。
+4. **折叠**：v1 的 `fold-toggle` 用 `Replace` span 隐藏行，只支持不重叠折叠；
+   嵌套折叠、每窗口折叠状态与折叠结果的持久化尚未定义。
 5. **tree-sitter 解析线程**：目前放 owner（只做 Scheme，预算 8ms 足够）；多语言后要重新评估。

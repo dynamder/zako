@@ -51,6 +51,24 @@ fn region_value(region: Region) -> SteelVal {
     }
 }
 
+/// Char range of a source line's contents, excluding its trailing newline.
+fn source_line_range(text: &str, line: usize) -> Option<(usize, usize)> {
+    let mut current = 0;
+    let mut start = 0;
+    let mut length = 0;
+    for (index, character) in text.chars().enumerate() {
+        length = index + 1;
+        if character == '\n' {
+            if current == line {
+                return Some((start, index));
+            }
+            current += 1;
+            start = index + 1;
+        }
+    }
+    (current == line).then_some((start, length))
+}
+
 fn parse_region(value: &SteelVal) -> Result<Region, SteelErr> {
     match value {
         SteelVal::BoolV(false) => Ok(Region::Real),
@@ -145,6 +163,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .ok_or_else(|| err("no such virtual span"))
         }
     });
+    prim(engine, &rt, "%virtual-range", |rt| {
+        move |buffer: usize, id: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let id = span_id(id)?;
+            let editor = rt.editor.lock();
+            let span = editor.buffer(buffer).map_err(core_err)?.spans.get(id);
+            Ok(match span {
+                Some(span) => vector(vec![n(span.range.start.get()), n(span.range.end.get())]),
+                None => vector(Vec::new()),
+            })
+        }
+    });
     prim(engine, &rt, "%virtual-span-at", |rt| {
         move |buffer: usize, pos: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
@@ -169,6 +199,21 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .buffer(buffer)
                 .map_err(core_err)?
                 .source_text())
+        }
+    });
+    prim(engine, &rt, "%source-line-range", |rt| {
+        move |buffer: usize, line: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let text = rt
+                .editor
+                .lock()
+                .buffer(buffer)
+                .map_err(core_err)?
+                .source_text();
+            Ok(match source_line_range(&text, line) {
+                Some((start, end)) => vector(vec![n(start), n(end)]),
+                None => vector(Vec::new()),
+            })
         }
     });
     prim(engine, &rt, "%source-pos", |rt| {
@@ -355,4 +400,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .toggle_point_region())
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_line_range;
+
+    #[test]
+    fn source_line_ranges_exclude_the_trailing_newline() {
+        assert_eq!(source_line_range("", 0), Some((0, 0)));
+        assert_eq!(source_line_range("ab\ncd\n", 0), Some((0, 2)));
+        assert_eq!(source_line_range("ab\ncd\n", 1), Some((3, 5)));
+        assert_eq!(source_line_range("ab\ncd\n", 2), Some((6, 6)));
+        assert_eq!(source_line_range("ab\ncd\n", 3), None);
+    }
 }

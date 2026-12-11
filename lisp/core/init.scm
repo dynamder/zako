@@ -14,6 +14,7 @@
 (require "files.scm")
 (require "modes.scm")
 (require "languages.scm")
+(require "fold.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "commands.scm")
@@ -104,6 +105,7 @@
   (define-key global-map (kbd "C-M-%") 'query-replace-regexp)
 
   ;; Misc
+  (define-key global-map (kbd "C-c C-f") 'fold-toggle)
   (define-key global-map (kbd "M-x") 'execute-extended-command)
   (define-key global-map (kbd "M-.") 'lsp-goto-definition)
   (define-key global-map (kbd "C-g") 'keyboard-quit)

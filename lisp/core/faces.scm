@@ -12,6 +12,7 @@
 (%define-face "operator" "light-yellow" "" #f #f #f #f)
 (%define-face "delimiter" "dark-gray" "" #f #f #f #f)
 (%define-face "type" "light-cyan" "" #f #f #f #f)
+(%define-face "fold" "gray" "" #f #t #f #f)
 
 ;; Diagnostics are underlined rather than recoloured: crossterm has no wavy
 ;; underline, so severity is carried by colour plus a solid underline.

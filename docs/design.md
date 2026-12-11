@@ -253,9 +253,9 @@ pub struct LineDisplay {
 - Face 在 Rust 侧解析成 fg/bg/bold/italic/underline 等具体样式；overlay 只存 face id。
 - cursor 逻辑位置由 owner 给（buffer/point），UI 映射到 cell；CJK/组合字符按 grapheme。
 - 颜色：truecolor/256/16 环境启发式；后续加 `--color` 覆盖。TUI 不追求颜色能力查询。
-- 虚拟内容（可编辑的插入/替换文本层、source 投影、光标进入）的设计见
-  [`virtual-content.md`](virtual-content.md)，尚未实现；v1 的非目标“text properties”
-  由它在 v2 范围内补上。
+- 虚拟内容（可编辑的插入/替换文本层、source 投影、光标进入）已实现，设计见
+  [`virtual-content.md`](virtual-content.md)；`fold-toggle` 用它做 source-preserving
+  折叠。
 
 ### 5.2 Terminal cleanup 契约
 

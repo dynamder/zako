@@ -1,6 +1,6 @@
 //! Fold consumer: a `folds` query emits ranges; this module turns them into
-//! line facts. The renderer does not hide lines yet, so the consumer is exposed
-//! to Scheme and can be used by a future folding UI.
+//! line facts. Scheme's `fold-toggle` turns a range into a virtual `Replace`
+//! span, so the renderer hides lines without changing the source text.
 
 use crate::profile::{LanguageError, LanguageProfile};
 use crate::query::QueryEngine;
