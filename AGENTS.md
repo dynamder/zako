@@ -12,9 +12,7 @@ Remember to update the doc to reflect the current codebase if you make some chan
 
 When error-handling, every error should be exposed properly to the user.
 
-## Python heredoc
-
-Python heredoc hang unexpectedly often, use node instead.
+Every docs, whatever it is(e.g. doc comments and md), should not contain temporary things like changelog or feature implementation plan. For temporary things, they should go into docs/tmp, and be cleaned after use.
 
 ## Design Clarification
 
@@ -27,6 +25,10 @@ If you are writing a new feature, you should always search relevant code and try
 Git commit in small step, conventional commit, but be concise and don't prose about the commit message.
 
 When you finish a new feature, there should always be a human-runnable and human-distinguishable executable for users to check.
+
+## Testing
+
+Unit test in rust to test the editor primitives. For editor behavior integration test, use `zako eval` to run a scheme lisp code.
 
 ## Exploring
 
