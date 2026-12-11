@@ -8,7 +8,8 @@
 |---|---|---|
 | 原语 | `cargo test`（各 crate 单测） | 编码、grapheme、undo、tree-sitter、终端解码、协议序列化 |
 | 命令 | `lisp/tests/collab/*.scm`，经 `zako --load` 跑 | 编辑器行为：buffer、point、mark、窗口、face、命令返回值 |
-| 已知故障 | `lisp/tests/bugs/*.scm`，经 `zako --load` 跑（预期失败） | 对抗测试复现的缺陷：脚本断言正确行为，修好前必然失败 |
+| 已知故障（命令） | `lisp/tests/bugs/*.scm`，经 `zako --load` 跑（预期失败） | 对抗测试复现的缺陷：脚本断言正确行为，修好前必然失败 |
+| 已知故障（Rust） | 普通 `cargo test` 用例，不加 `#[ignore]` | 需要直接检查 Buffer/LSP 状态的缺陷；当前默认失败，修好后转绿 |
 | 集成 | `crates/zako/tests/headless.rs` | CLI 参数、daemon、文件编码往返、LSP、core 查找 |
 | TUI | `crates/zako/tests/tui/` | daemon + 真 PTY：挂载、CLI eval 推送、键盘/提示符/分屏、整屏快照、退出恢复 |
 | 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
@@ -147,16 +148,18 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
   要求每个脚本先打印 `BUG ... START`、然后失败，并打印失败签名。
 - **某个脚本开始通过 = 缺陷已修**：面板会红并点名它，把断言搬进
   `lisp/tests/collab/<name>.scm`（去掉 `bug-*` 依赖）后从 `lisp/tests/bugs/` 删除。
-  2026-12-11 审计的 25 条 Scheme 用例已迁入 collab；面板只剩
-  `06-define-with-handler.scm`（Steel 0.8.3 上游 env 越界，见审计报告 §8）。
-  该脚本头部带 `;;; IGNORED:`，默认跳过。升级 Steel 后用
+  2026-12-11 早期审计的 25 条 Scheme 用例已迁入 collab；虚拟内容专项保留
+  27-41 号预期失败脚本，见
+  [`audit-2026-12-11-virtual-content.md`](audit-2026-12-11-virtual-content.md)。
+  面板里仍有一条上游用例 `06-define-with-handler.scm`（Steel 0.8.3 env 越界，
+  见审计报告 §8），头部带 `;;; IGNORED:`，默认跳过。升级 Steel 后用
   `ZAKO_BUGS_INCLUDE_IGNORED=1 cargo test -p zako --test bugs -- --nocapture` 复核。
-- 无法用 Scheme 表达的缺陷（跨客户端隔离、TUI 下的并发编辑）先写成
-  `#[ignore = "BUG(n): ..."]` 的 Rust 测试，放在 `headless.rs` / `tui/`；修好后去掉
-  `#[ignore]` 进默认回归。BUG 3 对应
-  `private_buffers_are_not_reachable_from_other_clients`，BUG 22 对应
-  `tui_isearch_survives_a_concurrent_edit`。
-- 每个脚本对应 `docs/audit-2026-12-11.md` 里的一个编号；新增用例时同步该文档。
+- 无法用 Scheme 表达的缺陷（需要直接检查 Buffer/LSP 内部状态）写成**普通 Rust
+  测试**，直接断言正确行为，不加 `#[ignore]`：缺陷未修时默认 `cargo test` 就会
+  失败；修好后转绿。虚拟内容专项的用例在
+  `crates/zako-core/tests/virtual_content_bugs.rs` 和
+  `crates/zako-lsp-host/src/session.rs`。
+- 每个脚本/用例对应审计报告里的编号；新增用例时同步对应审计文档。
 
 ## 3. 异步
 

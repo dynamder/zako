@@ -988,4 +988,41 @@ mod tests {
         drop(tx);
         drop(client);
     }
+
+    #[test]
+    fn diagnostics_survive_a_display_only_version_bump() {
+        let mut editor = Editor::new((80, 24));
+        let path = PathBuf::from("D:/tmp/vdiag.scm");
+        let id = editor.create_buffer("vdiag.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text("abc\n");
+            buffer.file = Some(path.clone());
+            buffer.version = 9;
+            buffer.source_version = 2;
+        }
+
+        apply_diagnostics(
+            &mut editor,
+            &json!({
+                "uri": path_to_uri(&path),
+                "version": 2,
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": "after a hint refresh"
+                }]
+            }),
+            PositionEncoding::Utf8,
+            "x",
+        );
+
+        assert_eq!(
+            editor.buffer(id).unwrap().diagnostics.len(),
+            1,
+            "a diagnostics version matching source_version must not be dropped"
+        );
+    }
 }

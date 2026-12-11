@@ -238,6 +238,8 @@ def main():
                             {"startLine": 5, "endLine": 2},
                         ]
                         if MODE == "foldhuge"
+                        else [{"startLine": 5, "endLine": 6}]
+                        if MODE == "vfold"
                         else [{"startLine": 0, "endLine": 1}]
                     ),
                 }

@@ -1,0 +1,175 @@
+//! Known virtual-content defects, expressed as executable tests.
+//!
+//! Each test asserts the behavior `docs/virtual-content.md` promises. They are
+//! expected to fail until the corresponding item in
+//! `docs/audit-2026-12-11-virtual-content.md` is fixed; this suite is
+//! intentionally red.
+
+use zako_core::virtuals::{SpanSpec, VirtualAccess};
+use zako_core::{Buffer, CharPos, CharRange, Region, SourcePos, TextEdit, VirtualSet};
+
+fn readonly() -> VirtualAccess {
+    VirtualAccess::ReadOnly { enterable: true }
+}
+
+#[test]
+fn failed_replace_between_empty_spans_is_atomic() {
+    let mut buffer = Buffer::from_text("t", "abc");
+    buffer
+        .add_replace_span(SourcePos::new(1), SourcePos::new(2), "", None, readonly())
+        .expect("pure fold");
+    let before = (buffer.text(), buffer.source_text(), buffer.spans.len());
+
+    let result =
+        buffer.add_replace_span(SourcePos::new(0), SourcePos::new(1), "Q", None, readonly());
+
+    assert!(result.is_err(), "the new range starts on an empty span");
+    assert_eq!(
+        (buffer.text(), buffer.source_text(), buffer.spans.len()),
+        before,
+        "a failed provider replace must leave display, source and spans untouched"
+    );
+    assert!(!buffer.modified);
+}
+
+#[test]
+fn real_line_bounds_stay_ordered_when_the_line_is_all_virtual() {
+    let mut buffer = Buffer::from_text("t", "XY\n");
+    buffer
+        .add_replace_span(SourcePos::new(0), SourcePos::new(2), "XY", None, readonly())
+        .expect("replace span");
+
+    let (start, end) = buffer
+        .region_line_bounds(CharPos::new(2), Region::Real)
+        .expect("real line bounds");
+
+    assert!(
+        start <= end,
+        "start {start:?} must not be after end {end:?}"
+    );
+    assert!(end <= CharPos::new(buffer.len()));
+}
+
+#[test]
+fn source_insertion_after_a_pure_fold_stays_after_the_hidden_text() {
+    let mut buffer = Buffer::from_text("t", "abc");
+    buffer
+        .add_replace_span(SourcePos::new(1), SourcePos::new(3), "", None, readonly())
+        .expect("pure fold");
+    assert_eq!(buffer.text(), "a");
+    assert_eq!(buffer.source_text(), "abc");
+
+    let range = buffer
+        .display_range_of_source(SourcePos::new(3), SourcePos::new(3))
+        .expect("insertion point");
+    buffer
+        .apply_edits(&[TextEdit {
+            range,
+            text: "X".to_string(),
+        }])
+        .expect("apply edits");
+
+    assert_eq!(
+        buffer.source_text(),
+        "abcX",
+        "an LSP insertion at the end of hidden text must follow it"
+    );
+}
+
+#[test]
+fn lsp_edit_covering_an_insert_span_removes_the_span() {
+    let mut buffer = Buffer::from_text("t", "abXYcd");
+    buffer
+        .add_insert_span(
+            CharPos::new(2),
+            "XY",
+            None,
+            VirtualAccess::ReadOnly { enterable: false },
+        )
+        .expect("insert span");
+    let range = buffer
+        .display_range_of_source(SourcePos::new(0), SourcePos::new(4))
+        .expect("display range");
+
+    buffer
+        .apply_edits(&[TextEdit {
+            range,
+            text: "Q".to_string(),
+        }])
+        .expect("apply edits");
+
+    assert_eq!(buffer.text(), "Qcd");
+    assert_eq!(buffer.source_text(), "Qcd");
+    assert!(
+        buffer.spans.is_empty(),
+        "the covered Insert span must not survive as an empty ghost"
+    );
+}
+
+#[test]
+fn an_empty_span_allows_a_neighbour_starting_at_its_gap() {
+    let mut spans = VirtualSet::default();
+    spans
+        .add(
+            SpanSpec::replace(
+                CharRange::new(CharPos::new(1), CharPos::new(1)),
+                "",
+                None,
+                VirtualAccess::ReadOnly { enterable: true },
+            ),
+            2,
+        )
+        .expect("empty replace");
+    spans
+        .add(
+            SpanSpec::insert(
+                CharRange::new(CharPos::new(1), CharPos::new(2)),
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            ),
+            2,
+        )
+        .expect("adjacent spans are allowed");
+}
+
+#[test]
+fn a_replace_that_hides_and_shows_nothing_is_rejected() {
+    let mut buffer = Buffer::from_text("t", "ac");
+    let result =
+        buffer.add_replace_span(SourcePos::new(1), SourcePos::new(1), "", None, readonly());
+
+    assert!(
+        result.is_err(),
+        "a zero-width Replace with empty hidden text is not a fold"
+    );
+    assert_eq!(buffer.spans.len(), 0);
+}
+
+#[test]
+fn failed_replace_does_not_lose_an_absorbed_insert_span() {
+    let mut buffer = Buffer::from_text("t", "abc");
+    let hint = buffer
+        .add_insert_span(
+            CharPos::new(1),
+            "H",
+            None,
+            VirtualAccess::ReadOnly { enterable: false },
+        )
+        .expect("insert span");
+    buffer
+        .add_replace_span(SourcePos::new(2), SourcePos::new(3), "", None, readonly())
+        .expect("empty replace over c");
+    assert_eq!(buffer.text(), "aHb");
+    let before = (buffer.text(), buffer.source_text(), buffer.spans.len());
+
+    let result =
+        buffer.add_replace_span(SourcePos::new(0), SourcePos::new(3), "Q", None, readonly());
+
+    assert!(result.is_err(), "the new range ends on an empty span");
+    assert_eq!(
+        (buffer.text(), buffer.source_text(), buffer.spans.len()),
+        before,
+        "the absorbed Insert span must be restored when the replace fails"
+    );
+    assert!(buffer.spans.get(hint).is_some(), "hint must survive");
+}
