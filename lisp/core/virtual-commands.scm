@@ -14,12 +14,15 @@
   (vector->list (virtual-spans buffer)))
 
 (define (virtual-command-span-at-point buffer)
-  (let ((span (virtual-span-at buffer (point))))
-    (if span
-        span
-        (if (> (point) 0)
-            (virtual-span-at buffer (- (point) 1))
-            #f))))
+  (let ((region (point-region buffer)))
+    (if region
+        region
+        (let ((span (virtual-span-at buffer (point))))
+          (if span
+              span
+              (if (> (point) 0)
+                  (virtual-span-at buffer (- (point) 1))
+                  #f))))))
 
 (define (virtual-command-last rows)
   (if (null? (cdr rows))

@@ -2,6 +2,7 @@
 
 (require "util.scm")
 (require "vars.scm")
+(require "messages.scm")
 
 (define (current-buffer) (%current-buffer))
 (define (set-buffer buffer) (%focus-buffer buffer) buffer)
@@ -40,9 +41,15 @@
 (define (line-number-at-pos position) (+ 1 (char-line position)))
 (define (insert text)
   (let* ((buffer (%current-buffer))
-         (position (%buffer-insert! buffer (%buffer-point buffer) text)))
-    (%set-buffer-point! buffer position)
-    position))
+         (position (%buffer-point buffer))
+         (region (%point-region buffer)))
+    (with-handler
+      (lambda (error)
+        (error-message (value->string error))
+        position)
+      (let ((next (%insert-region! buffer position text region)))
+        (%set-point-region! buffer next region)
+        next))))
 (define (insert-char character) (insert (value->string character)))
 (define (delete-region start end) (%buffer-delete! (%current-buffer) start end))
 (define (buffer-modified? buffer) (%buffer-modified? buffer))

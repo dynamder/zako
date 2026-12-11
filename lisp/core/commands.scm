@@ -269,24 +269,28 @@
     (insert (make-string column #\space))))
 
 (define (newline)
-  (cond
-    ((and (indent-line-function)
-          (minor-mode-enabled? 'electric-indent-mode)
-          (closing-delimiter-at-point?))
-     (insert-newline-before-close))
-    (else
-     (insert "\n")
-     (if (and (indent-line-function)
-              (minor-mode-enabled? 'electric-indent-mode))
-         (indent-line)))))
+  (if (point-region (current-buffer))
+      (insert "\n")
+      (cond
+        ((and (indent-line-function)
+              (minor-mode-enabled? 'electric-indent-mode)
+              (closing-delimiter-at-point?))
+         (insert-newline-before-close))
+        (else
+         (insert "\n")
+         (if (and (indent-line-function)
+                  (minor-mode-enabled? 'electric-indent-mode))
+             (indent-line))))))
 
 (define (newline-and-indent)
-  (if (closing-delimiter-at-point?)
-      (insert-newline-before-close)
-      (begin
-        (insert "\n")
-        (if (indent-line-function)
-            (indent-line)))))
+  (if (point-region (current-buffer))
+      (insert "\n")
+      (if (closing-delimiter-at-point?)
+          (insert-newline-before-close)
+          (begin
+            (insert "\n")
+            (if (indent-line-function)
+                (indent-line))))))
 
 (define (indent-for-tab-command)
   (if (indent-line-function)

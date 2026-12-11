@@ -7,6 +7,7 @@
 (require "hooks.scm")
 (require "keymap.scm")
 (require "buffer.scm")
+(require "virtuals.scm")
 
 (define-buffer-local major-mode 'fundamental-mode)
 (define-buffer-local mode-name "Fundamental")
@@ -96,35 +97,39 @@
         (string=? next "\""))))
 
 (define (electric-pair-insert-char character)
-  (let* ((state (%parse-partial-sexp (current-buffer) (point)))
-         (in-string (vector-ref state 2))
-         (in-comment (vector-ref state 3))
-         (close (pair-close character)))
-    (cond
-      ;; Inside a comment or string everything is literal. A quote inside a
-      ;; string closes it instead of starting a new pair.
-      ((or in-comment (and in-string (not (string=? character "\""))))
-       (insert character))
-      ((and (string=? character "\"") in-string)
-       (insert character))
-      ((and close (pair-allowed-at-point?))
-       (insert character)
-       (let ((after-open (point)))
-         (insert close)
-         (goto-char after-open)))
-      (else
-       (insert character)))
-    #t))
+  (if (point-region (current-buffer))
+      (begin (insert character) #t)
+      (let* ((state (%parse-partial-sexp (current-buffer) (point)))
+             (in-string (vector-ref state 2))
+             (in-comment (vector-ref state 3))
+             (close (pair-close character)))
+        (cond
+          ;; Inside a comment or string everything is literal. A quote inside a
+          ;; string closes it instead of starting a new pair.
+          ((or in-comment (and in-string (not (string=? character "\""))))
+           (insert character))
+          ((and (string=? character "\"") in-string)
+           (insert character))
+          ((and close (pair-allowed-at-point?))
+           (insert character)
+           (let ((after-open (point)))
+             (insert close)
+             (goto-char after-open)))
+          (else
+           (insert character)))
+        #t)))
 
 (define (electric-pair-close-skip? character)
-  (and (or (string=? character ")") (string=? character "]"))
+  (and (not (point-region (current-buffer)))
+       (or (string=? character ")") (string=? character "]"))
        (let ((state (%parse-partial-sexp (current-buffer) (point))))
          (and (not (vector-ref state 2))
               (not (vector-ref state 3))
               (string=? (buffer-char-at (point)) character)))))
 
 (define (electric-pair-delete-backward)
-  (and (> (point) 0)
+  (and (not (point-region (current-buffer)))
+       (> (point) 0)
        (< (point) (point-max))
        (let ((state (%parse-partial-sexp (current-buffer) (point))))
          (and (not (vector-ref state 2))
