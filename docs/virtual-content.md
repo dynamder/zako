@@ -381,7 +381,8 @@ Virtual 里只插入换行，不调用 source-based indent。
   `delete` 对 `Replace` 是撤销（恢复 hidden），对 `Insert` 是丢弃文本。
 - `realize` 写 source，因此在 `read-only` / `locked` buffer 里被拒绝；
   `insert` / `virtualize` / `delete-virtual-region` 只改 virtual，在 `read-only` 下
-  仍然允许。
+  仍然允许。`locked` 下这些命令在读取 minibuffer 或改动 span 之前就提示
+  `Buffer is locked`，不会让用户输完文本才失败。
 - `realize` 只有在 display 文本与 hidden 不同时才产生 source 编辑；相同则只是
   移除 span，不置 `modified`。`realize` 一个 `Insert` span 会把它的文本写成真实
   source，这是“接受虚拟内容”的显式操作。

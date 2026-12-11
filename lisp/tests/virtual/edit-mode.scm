@@ -15,6 +15,13 @@
            (with-handler
              (lambda (error) (value->string error))
              (virtual-insert buffer 0 "Q" "virtual" #t #t)))
+    (insert-virtual-content)
+    (check-echo "locked insert prompts first" "Buffer is locked")
+    (virtualize-region)
+    (check-echo "locked virtualize prompts first" "Buffer is locked")
+    (delete-virtual-region)
+    (check-echo "locked delete prompts first" "Buffer is locked")
+    (check "locked keeps virtual text" "aXYbc" (buffer-text buffer))
     (set-buffer-edit-mode! buffer 'read-only)
     (virtual-remove buffer id)
     (check "virtual remove clears display" "abc" (buffer-text buffer)))

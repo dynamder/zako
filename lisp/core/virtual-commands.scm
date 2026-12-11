@@ -53,10 +53,13 @@
           id))))
 
 (define (insert-virtual-content)
-  (let ((text (read-from-minibuffer "Virtual text: " "")))
-    (if (string=? text "")
-        (message "Cancelled")
-        (insert-virtual-text text))))
+  (let ((buffer (current-buffer)))
+    (if (not (buffer-virtual-writable? buffer))
+        (message (buffer-protection-message buffer))
+        (let ((text (read-from-minibuffer "Virtual text: " "")))
+          (if (string=? text "")
+              (message "Cancelled")
+              (insert-virtual-text text))))))
 
 ;; Turn the active selection, or the current line, into a Replace span that
 ;; displays the same text. Source text does not change until it is realized.
@@ -64,6 +67,8 @@
   (let* ((buffer (current-buffer))
          (point (point)))
     (cond
+      ((not (buffer-virtual-writable? buffer))
+       (message (buffer-protection-message buffer)))
       ((point-region buffer)
        (message "Point is already in virtual content"))
       (else
@@ -137,11 +142,14 @@
 (define (delete-virtual-region)
   (let* ((buffer (current-buffer))
          (id (virtual-command-span-at-point buffer)))
-    (if (not id)
-        (message "No virtual content at point")
-        (begin
-          (virtual-remove buffer id)
-          (message "Removed virtual content")))))
+    (cond
+      ((not (buffer-virtual-writable? buffer))
+       (message (buffer-protection-message buffer)))
+      ((not id)
+       (message "No virtual content at point"))
+      (else
+       (virtual-remove buffer id)
+       (message "Removed virtual content")))))
 
 (define (toggle-virtual-region)
   (let ((buffer (current-buffer)))
