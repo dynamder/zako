@@ -24,18 +24,13 @@ zako 主要面向 Windows 和 Linux，会尽量让 macOS 也能用（反正我�
 
 ## 当前状态
 
-zako 还是早期原型。M0–M3 已完成，M5 部分完成，M6（tree-sitter 高亮、LSP 客户端、
-磁盘 Scheme core）已落地，但 L4/L5（imenu、补全）尚未完成。M4 部分完成：字面量与
-regexp isearch（`C-s`/`C-r`、`C-M-s`/`C-M-r`）以及 query-replace（`M-%`、`C-M-%`）
-已可用；kill ring 支持多条目、连续 kill 合并与 `M-y`（yank-pop）。单会话 daemon 和远程
-TUI/CLI 客户端是实验性功能，目前已经可用。
+zako 还是早期原型。编辑、文件与编码、窗口与 mode-line、字面量与 regexp isearch
+（`C-s`/`C-r`、`C-M-s`/`C-M-r`）、query-replace（`M-%`、`C-M-%`）、多条目 kill ring
+（`M-y`）、scm-mode、tree-sitter 高亮，以及 LSP 诊断/跳转定义/hover 都已可用。
+单会话 daemon 和远程 TUI/CLI 客户端是实验性功能，目前已经可用。
 
-目前可用：打开、编辑、保存文件；带 smart-case、回绕和失败/非法模式提示的
-增量字面量与 regexp 搜索；带 Emacs 风格大小写保持和逐替换 undo 分组的
-literal/regexp 交互替换；
-`scm-mode` 的缩进、electric pair、注释、sexp/defun 导航和求值；`define-command`、
-`M-x`、`C-x C-e`、`load-file`；tree-sitter 高亮；LSP 诊断、`M-.` 跳转定义和 hover。
-真正使用 LSP 需要安装 `steel-language-server`。
+尚未实现：imenu、补全、register、矩形操作、多 frame、soft wrap。真正使用 LSP
+需要安装 `steel-language-server`。
 
 ## 快速开始
 
@@ -75,7 +70,7 @@ target\release\zako.exe --panic
 # 无终端运行
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
-target\release\zako.exe --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
+target\release\zako.exe --load lisp\tests\integration\harness.scm --load lisp\tests\integration\input\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
 # 全量检查：rustfmt、clippy、Rust/Scheme 测试、LSP 端到端
@@ -184,7 +179,7 @@ CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR �
 工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
 
 `cargo xtask test` 覆盖 Rust 单元测试、通过 `--batch` 跑的 Scheme 断言，以及
-`lisp/tests/collab/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
+`lisp/tests/integration/**/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
 光标/窗口/face 或整屏快照。测试不模拟按键，keymap 绑定用 `lookup-key-exact` 断言。
 规则见 [`docs/testing.md`](docs/testing.md)。fake LSP server 场景由
 `cargo xtask lsp-smoke` 单独运行，避免普通测试依赖 Python。
@@ -205,17 +200,16 @@ crates/zako           CLI 入口
 crates/zako-spike     历史 Steel/TUI spike，保留作终端行为回归参考
 xtask                 构建/测试/CI 驱动
 lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP）
-lisp/tests            Scheme 断言脚本、fixture、fake LSP server
+lisp/tests            按功能分组的 Scheme 集成脚本、fixture、fake LSP server
 ```
 
 ## 文档
 
 - [设计](docs/design.md)
 - [架构与边界](docs/architecture.md)
-- [实现记录](docs/impl.md)
 - [协作模型与 daemon](docs/collaboration.md)
 - [scm-mode](docs/scheme-mode.md)
-- [语言支持与 LSP](docs/language.md)
+- [语言架构](docs/language-architecture.md)
 - [手工验收清单](docs/acceptance.md)
 - [测试](docs/testing.md)
 

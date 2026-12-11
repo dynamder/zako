@@ -1,0 +1,20 @@
+;;; Emoji and ZWJ families are one grapheme; display widths are stable.
+
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "🙂")
+(check-buffer "emoji" "🙂")
+(check-point "emoji point" 1 2)
+(delete-backward-char)
+(check-buffer "emoji removed" "")
+(insert "👨‍👩‍👧‍👦")
+(check-buffer "family" "👨‍👩‍👧‍👦")
+(delete-backward-char)
+(check-buffer "family removed" "")
+
+(message (number->string (%display-width "🙂")))
+(check-echo "emoji width" "2")
+(message (number->string (%display-width "👨‍👩‍👧‍👦")))
+(check-echo "family width" "2")
+(message (number->string (%display-width "·")))
+(check-echo "middle dot width" "1")

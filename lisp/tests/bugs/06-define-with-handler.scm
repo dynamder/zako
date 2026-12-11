@@ -1,4 +1,4 @@
-;;; IGNORED: Steel 0.8.3 env slot panic; see docs/audit-2026-12-11.md §8.
+;;; IGNORED: Steel 0.8.3 upstream env slot panic; re-check after upgrading.
 ;;; BUG: redefining a builtin whose initializer references that builtin inside
 ;;; `with-handler` corrupts Steel's environment table (index out of bounds).
 

@@ -4,7 +4,7 @@
 
 mod harness;
 
-#[path = "../support/mod.rs"]
+#[path = "../support.rs"]
 mod support;
 
 use std::fs;

@@ -25,22 +25,14 @@ Zako will mainly target Windows and Linux, and try my best to make macos work(I 
 
 ## Status
 
-zako is an early prototype. Milestones M0–M3 are complete, M5 is partially done, and the
-M6 work (tree-sitter highlighting, LSP client, on-disk Scheme core) has landed, though
-L4/L5 are incomplete (imenu, completion). M4 is partially done: literal and regexp
-`isearch` (`C-s`/`C-r`, `C-M-s`/`C-M-r`) and `query-replace` (`M-%`, `C-M-%`) work;
-the kill ring keeps several entries, merges consecutive kills, and supports
-`M-y` (`yank-pop`). A single-session daemon with remote TUI/CLI clients is
-experimental but already usable.
+zako is an early prototype. Editing, files and encodings, windows and mode-lines,
+literal/regexp `isearch` (`C-s`/`C-r`, `C-M-s`/`C-M-r`), `query-replace`
+(`M-%`, `C-M-%`), a multi-entry kill ring (`M-y`), scm-mode, tree-sitter
+highlighting, and LSP diagnostics/definition/hover are usable. A single-session
+daemon with remote TUI/CLI clients is experimental but already usable.
 
-What works today: open, edit, and save files; incremental literal and regexp search
-with smart-case, wrapping, and failure/invalid-pattern highlighting; interactive
-literal/regexp replacement with Emacs-style case preservation and undo groups;
-`scm-mode` with indentation, electric pairs,
-comments, sexp/defun navigation, and evaluation; user commands via `define-command`,
-`M-x`, `C-x C-e`, and `load-file`; tree-sitter highlighting; LSP diagnostics,
-go-to-definition (`M-.`), and hover. Real LSP features require
-`steel-language-server` to be installed.
+Not implemented: imenu, completion, registers, rectangle operations, multiple
+frames, and soft wrap. Real LSP features require `steel-language-server`.
 
 ## Quickstart
 
@@ -81,7 +73,7 @@ target\release\zako.exe --panic
 # Headless runs
 target\release\zako.exe --batch lisp\tests\core-test.scm
 target\release\zako.exe --batch lisp\tests\scm-test.scm
-target\release\zako.exe --load lisp\tests\collab\harness.scm --load lisp\tests\collab\typing.scm
+target\release\zako.exe --load lisp\tests\integration\harness.scm --load lisp\tests\integration\input\typing.scm
 target\release\zako.exe --batch lisp\tests\core-test.scm --dump-frame=ansi
 
 # Full check: rustfmt, clippy, Rust/Scheme tests, LSP end-to-end
@@ -198,7 +190,7 @@ builds `cargo xtask dist` on Windows and Linux and publishes the archives plus
 archive holds the binary, `lisp/`, the README, and the license.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through `--batch`, and
-the editor regressions in `lisp/tests/collab/*.scm`, which call commands directly and
+the editor regressions in `lisp/tests/integration/**/*.scm`, which call commands directly and
 assert buffer/point/cursor/window/face state or a whole-frame snapshot. Tests never
 simulate key presses; keymap bindings are checked with `lookup-key-exact`. The rules
 live in [`docs/testing.md`](docs/testing.md). Inspect colors with `--dump-frame=ansi`.
@@ -221,22 +213,20 @@ crates/zako           CLI entry point
 crates/zako-spike     historical Steel/TUI spikes, kept as terminal regressions
 xtask                 build/test/CI driver
 lisp/core             Scheme userspace (command loop, keymap, minibuffer, windows, scm-mode, faces, LSP)
-lisp/tests            Scheme assertion scripts, fixtures, fake LSP server
+lisp/tests            feature-grouped Scheme integration scripts, fixtures, fake LSP server
 ```
 
 ## Documentation
 
 - [Design](docs/design.md)
 - [Architecture and boundaries](docs/architecture.md)
-- [Implementation notes](docs/impl.md)
 - [Collaboration and the session daemon](docs/collaboration.md)
 - [scm-mode](docs/scheme-mode.md)
 - [Language architecture and design principles](docs/language-architecture.md)
-- [Language support and LSP (M6 implementation record)](docs/language.md)
 - [Manual acceptance checklist](docs/acceptance.md)
 - [Testing](docs/testing.md)
 
-The design and implementation notes are currently written in Chinese.
+The design, architecture, and testing docs are currently written in Chinese.
 
 ## License
 

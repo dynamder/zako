@@ -10,6 +10,10 @@ name = "zako"
 path = "src/main.rs"
 
 [[test]]
+name = "headless"
+path = "tests/headless/main.rs"
+
+[[test]]
 name = "tui"
 path = "tests/tui/main.rs"
 

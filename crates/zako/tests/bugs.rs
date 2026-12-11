@@ -3,7 +3,7 @@
 //! `lisp/tests/bugs/*.scm` each assert the correct behavior for one documented
 //! defect. While the defect is unfixed the script fails, panics, or times out;
 //! this runner treats that as expected and lists the outcome. A script that
-//! starts passing means the bug is fixed: move it to `lisp/tests/collab/` and
+//! starts passing means the bug is fixed: move it to `lisp/tests/integration/` and
 //! delete its row here so the dashboard keeps reporting real defects.
 //!
 //! Run with `cargo test -p zako --test bugs -- --nocapture`, or `cargo xtask bugs`.
@@ -138,17 +138,17 @@ fn documented_bugs_still_reproduce() {
         command
             .args([
                 "--load",
-                "lisp/tests/collab/harness.scm",
+                "lisp/tests/integration/harness.scm",
                 "--load",
                 "lisp/tests/bugs/harness.scm",
                 "--load",
             ])
             .arg(&script)
             .env("STEEL_HOME", root().join("target/steel-home"))
-            .env("BUG_SECRET_PATH", &secret)
-            .env("BUG_SECRET_TEXT", secret_text);
+            .env("ZAKO_TEST_SECRET_PATH", &secret)
+            .env("ZAKO_TEST_SECRET_TEXT", secret_text);
         if let Some(python) = python {
-            command.env("BUG_PYTHON", python);
+            command.env("ZAKO_TEST_PYTHON", python);
         }
 
         let outcome = run_script(command, &script);
@@ -216,8 +216,9 @@ fn documented_bugs_still_reproduce() {
     if !fixed.is_empty() {
         panic!(
             "{} documented bug(s) no longer reproduce: {}\n\
-             Move the matching script(s) from lisp/tests/bugs/ to lisp/tests/collab/ \
-             (they now pass) so the dashboard only lists real defects.",
+             Move the matching script(s) from lisp/tests/bugs/ into the matching \
+             lisp/tests/integration/<feature>/ directory (they now pass) so the \
+             dashboard only lists real defects.",
             fixed.len(),
             fixed.join(", ")
         );

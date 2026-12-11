@@ -1,0 +1,66 @@
+;;; Fake LSP server -> diagnostics face, definition, hover and
+;;; stop. The Rust test provides the server via ZAKO_LSP_*.
+
+(if (string=? (%getenv "ZAKO_LSP_COMMAND") "")
+    #t
+    (begin
+      (define-language
+        "lsp-test" "scheme" "scheme" '("scm") '() '()
+        (list (vector "lsp-test" (%getenv "ZAKO_LSP_COMMAND")
+                      '("lisp/tests/fake-lsp.py") "scheme" #t 3000
+                      "{\"steel\":{\"diagnostics\":true}}" "null")))
+      (set-buffer (visit-file "target/lsp-work/sample.scm"))
+      (%set-buffer-language! (current-buffer) "lsp-test")
+      (lsp-start)
+      (check-echo "running" "LSP: running")
+      (lsp-capabilities)
+      (check-echo "capabilities"
+                  "LSP: encoding=utf-16 save=yes hover=yes definition=yes symbols=yes folding=yes")
+      (check "lsp configuration" "{\"diagnostics\":true}"
+             (lsp-configuration "steel"))
+      (check "lsp dotted configuration" "true"
+             (lsp-configuration "steel.diagnostics"))
+      (check "lsp folding ranges" 1 (length (folds)))
+      (check "lsp document symbols" 2 (length (symbols)))
+      (goto-char 2)
+      (mark-symbol)
+      (check-point "lsp symbol point" 1 8)
+      (check "lsp symbol mark" 1 (mark))
+
+      (let loop ((n 0))
+        (if (and (< n 40) (= (%buffer-diagnostics-count (current-buffer)) 0))
+            (begin (%sleep-ms 50) (%redisplay) (loop (+ n 1)))
+            #t))
+      (let loop ((n 0))
+        (if (and (< n 40)
+                 (not (string=? (buffer-text (current-buffer))
+                                "(define y 2)\n(display x)\n")))
+            (begin (%sleep-ms 50) (%redisplay) (loop (+ n 1)))
+            #t))
+      (check-buffer "lsp workspace edit" "(define y 2)\n(display x)\n")
+      (check "lsp workspace edit dirty" #t (buffer-modified? (current-buffer)))
+      (message (number->string (%buffer-diagnostics-count (current-buffer))))
+      (check-echo "diagnostics" "3")
+      (check-face "error face" 1 1 "error")
+      (check-face "warning face" 2 2 "warning")
+      (check-face "info face" 2 10 "info")
+
+      (goto-char 22)
+      (lsp-goto-definition)
+      (check-point "definition point" 2 3)
+      (check-echo "definition echo" "Definition")
+      (check "no pending task after definition"
+             "0"
+             (number->string (vector-length (%task-list))))
+
+      (lsp-hover)
+      (check-echo "hover echo" "fake hover")
+      (check "no pending task after hover"
+             "0"
+             (number->string (vector-length (%task-list))))
+
+      (lsp-stop)
+      (check-echo "stopped" "LSP: off")
+      (check "diagnostics cleared"
+             "0"
+             (number->string (%buffer-diagnostics-count (current-buffer))))))

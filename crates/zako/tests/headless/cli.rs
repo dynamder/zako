@@ -1,0 +1,94 @@
+use crate::harness::zako;
+
+#[test]
+fn one_shot_eval_reports_errors() {
+    let output = zako()
+        .args(["--eval", "(car 1)"])
+        .output()
+        .expect("run failing eval");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("car expected"), "stderr: {stderr}");
+}
+
+#[test]
+fn cli_queries_and_evals_the_local_session() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let mut child = zako()
+        .arg("--cli")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn zako --cli");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(stdin, ":version").expect("write");
+        writeln!(stdin, "(+ 1 2)").expect("write");
+        writeln!(stdin, ":quit").expect("write");
+    }
+    let output = child.wait_with_output().expect("wait for cli");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "cli failed:\n{stdout}\n{stderr}");
+    assert!(stdout.contains("zako cli"), "missing banner:\n{stdout}");
+    assert!(stdout.contains('3'), "eval result missing:\n{stdout}");
+}
+
+#[test]
+fn one_shot_query_and_state_eval() {
+    let output = zako()
+        .args(["--eval", "(zako-state)"])
+        .output()
+        .expect("run --eval (zako-state)");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let state = String::from_utf8_lossy(&output.stdout);
+    assert!(state.contains("buffers"), "no buffers: {state}");
+    assert!(state.contains("windows"), "no windows: {state}");
+
+    let output = zako()
+        .args(["--query", "version"])
+        .output()
+        .expect("run --query version");
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<u64>()
+            .is_ok(),
+        "version is not a number: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let output = zako()
+        .args(["--size", "40x10", "--query", "frame", "--json"])
+        .output()
+        .expect("run --query frame");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let frame: serde_json::Value = serde_json::from_slice(&output.stdout).expect("frame is JSON");
+    assert_eq!(frame["size"], serde_json::json!([40, 10]));
+}
+
+#[test]
+fn one_shot_eval_prints_the_value() {
+    let output = zako()
+        .args(["--eval", "(+ 20 22)"])
+        .output()
+        .expect("run --eval");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+}
