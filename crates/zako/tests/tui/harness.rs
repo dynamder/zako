@@ -23,6 +23,9 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 const EXIT_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL: Duration = Duration::from_millis(25);
 
+const DSR_QUERY: [u8; 4] = *b"\x1b[6n";
+const DSR_RESPONSE: [u8; 6] = *b"\x1b[1;1R";
+
 static NEXT_ENV: AtomicU64 = AtomicU64::new(0);
 
 struct TestEnv {
@@ -147,7 +150,7 @@ impl Drop for Daemon {
 
 pub struct Tui {
     child: Box<dyn portable_pty::Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     screen: Arc<Mutex<Parser>>,
     raw: Arc<Mutex<Vec<u8>>>,
     _master: Box<dyn MasterPty + Send>,
@@ -177,10 +180,15 @@ impl Tui {
         let screen = Arc::new(Mutex::new(Parser::new(HEIGHT, WIDTH, 0)));
         let raw = Arc::new(Mutex::new(Vec::new()));
         let mut reader = pair.master.try_clone_reader().expect("clone pty reader");
+        let writer = Arc::new(Mutex::new(
+            pair.master.take_writer().expect("take pty writer"),
+        ));
         let screen_reader = screen.clone();
         let raw_reader = raw.clone();
+        let response_writer = writer.clone();
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
+            let mut carry = Vec::new();
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
@@ -193,11 +201,18 @@ impl Tui {
                             .lock()
                             .expect("raw lock")
                             .extend_from_slice(&buffer[..count]);
+                        let mut chunk = carry.clone();
+                        chunk.extend_from_slice(&buffer[..count]);
+                        carry = chunk[chunk.len().saturating_sub(3)..].to_vec();
+                        for _ in 0..count_occurrences(&chunk, &DSR_QUERY) {
+                            let mut writer = response_writer.lock().expect("pty writer lock");
+                            let _ = writer.write_all(&DSR_RESPONSE);
+                            let _ = writer.flush();
+                        }
                     }
                 }
             }
         });
-        let writer = pair.master.take_writer().expect("take pty writer");
 
         Self {
             child,
@@ -246,8 +261,9 @@ impl Tui {
     }
 
     pub fn send(&mut self, bytes: &[u8]) {
-        self.writer.write_all(bytes).expect("write to pty");
-        self.writer.flush().expect("flush pty");
+        let mut writer = self.writer.lock().expect("pty writer lock");
+        writer.write_all(bytes).expect("write to pty");
+        writer.flush().expect("flush pty");
     }
 
     pub fn cursor(&self) -> (u16, u16) {
@@ -386,6 +402,15 @@ fn read_endpoint(log: &Path) -> Option<String> {
 fn read_log(log: &Path) -> String {
     fs::read_to_string(log)
         .unwrap_or_else(|error| format!("<cannot read {}: {error}>", log.display()))
+}
+
+/// The child may ask for the cursor position (`ESC[6n`); a real terminal answers
+/// on the input side, and ConPTY blocks the query until it gets a response.
+fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|window| *window == needle)
+        .count()
 }
 
 fn normalize(contents: &str) -> String {

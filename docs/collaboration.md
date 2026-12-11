@@ -301,7 +301,8 @@ CLI 是 eval 客户端，不是编辑器前端：
 - 命令级 frame 断言：固定 size，用 `%frame-row` / `%frame-face` /
   `%frame-snapshot` / `%frame-cursor`，不依赖真实终端。
 - TUI 端到端：`crates/zako/tests/tui/` 用 `portable-pty` + `vt100` 捕获真实
-  终端，cli eval 与 tui 快照在同一 daemon 上完成。
+  终端，cli eval 与 tui 快照在同一 daemon 上完成。harness 作为终端仿真器还要
+  应答光标位置查询（`ESC[6n`），否则 Windows ConPTY 会阻塞在启动时的查询上。
 - 私有 context buffer 不应出现在其他 client 的 frame/state 中。
 
 ### 9.4 删除 `.zkeys`
