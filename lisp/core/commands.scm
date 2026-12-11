@@ -760,6 +760,8 @@
     (set-buffer buffer)
     (delete-region 0 (point-max))
     (insert (string-join (reverse (messages-list)) "\n"))
+    (set-buffer-modified! buffer #f)
+    (set-buffer-edit-mode! buffer (quote locked))
     (goto-char 0)
     (message "Viewing *messages*")))
 
