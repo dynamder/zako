@@ -139,7 +139,7 @@ fn tui_find_file_prompt_cancels_with_c_g() {
     tui.send(b"\x07");
     tui.wait_for_absent("Find file:");
     tui.wait_for("Quit");
-    assert_eq!(tui.cursor(), (0, 0), "cancel returns point to the buffer");
+    tui.wait_for_cursor(0, 0);
     insta::assert_snapshot!("find_file_cancelled", tui.screen_text());
     tui.quit();
 }
