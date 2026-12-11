@@ -50,7 +50,8 @@ pub struct Buffer {
     pub file: Option<PathBuf>,
     rope: Rope,
     point: CharPos,
-    mark: Option<CharPos>,
+    /// Marker id of the mark; resolves through `markers` so edits move it.
+    mark_id: Option<u32>,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
     pub undo: UndoLog,
@@ -80,7 +81,7 @@ impl Buffer {
             file: None,
             rope: Rope::new(),
             point: CharPos::ZERO,
-            mark: None,
+            mark_id: None,
             markers: MarkerSet::default(),
             overlays: OverlaySet::default(),
             undo: UndoLog::default(),
@@ -140,7 +141,9 @@ impl Buffer {
     }
 
     pub fn mark(&self) -> Option<CharPos> {
-        self.mark
+        self.mark_id
+            .and_then(|id| self.markers.get(id))
+            .map(|pos| pos.min(self.end()))
     }
 
     pub fn text(&self) -> String {
@@ -150,7 +153,7 @@ impl Buffer {
     pub fn set_text(&mut self, text: &str) {
         self.rope = Rope::from_str(text);
         self.point = CharPos::ZERO;
-        self.mark = None;
+        self.mark_id = None;
         self.markers.clear();
         self.overlays.clear();
         self.undo.clear();
@@ -169,16 +172,25 @@ impl Buffer {
 
     pub fn set_mark(&mut self, pos: CharPos) -> CharPos {
         let pos = self.clamp_pos(pos);
-        self.mark = Some(pos);
+        if let Some(id) = self.mark_id {
+            if self.markers.get(id).is_some() {
+                let end = self.end();
+                self.markers.set(id, pos, end);
+                return pos;
+            }
+        }
+        self.mark_id = Some(self.markers.add(pos, InsertionType::Before));
         pos
     }
 
     pub fn clear_mark(&mut self) {
-        self.mark = None;
+        if let Some(id) = self.mark_id.take() {
+            self.markers.remove(id);
+        }
     }
 
     pub fn region(&self) -> Option<(CharPos, CharPos)> {
-        self.mark.map(|mark| {
+        self.mark().map(|mark| {
             if mark <= self.point {
                 (mark, self.point)
             } else {
@@ -591,6 +603,7 @@ impl Buffer {
     }
 
     pub fn add_marker(&mut self, pos: CharPos, insertion: InsertionType) -> u32 {
+        let pos = self.clamp_pos(pos);
         self.markers.add(pos, insertion)
     }
 
@@ -666,6 +679,34 @@ mod tests {
         assert_eq!(buffer.markers.get(marker), Some(p(5)));
         buffer.delete(p(0), p(2)).unwrap();
         assert_eq!(buffer.markers.get(marker), Some(p(3)));
+    }
+
+    #[test]
+    fn add_marker_clamps_and_never_overflows() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        buffer.add_marker(p(usize::MAX), InsertionType::Before);
+        buffer.insert(p(0), "x").unwrap();
+        assert_eq!(buffer.text(), "xabc");
+    }
+
+    #[test]
+    fn mark_is_a_marker() {
+        let mut buffer = Buffer::from_text("t", "abcdef");
+        buffer.set_point(p(6));
+        buffer.set_mark(p(6));
+        buffer.set_point(p(0));
+        buffer.insert(p(0), "XY").unwrap();
+        assert_eq!(buffer.mark(), Some(p(8)));
+        assert_eq!(buffer.region(), Some((p(2), p(8))));
+        assert_eq!(buffer.delete(p(0), p(2)).unwrap(), "XY");
+    }
+
+    #[test]
+    fn mark_insertion_type_is_before() {
+        let mut buffer = Buffer::from_text("t", "ab");
+        buffer.set_mark(p(1));
+        buffer.insert(p(1), "XY").unwrap();
+        assert_eq!(buffer.mark(), Some(p(1)));
     }
 
     #[test]

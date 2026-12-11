@@ -143,7 +143,8 @@ impl Session {
         let initialize = client
             .request("initialize", initialize_params(spec, root))
             .map_err(|error| format!("initialize: {error}"))?;
-        let response = match client.wait_response(initialize, Duration::from_secs(15)) {
+        let initialize_timeout = Duration::from_millis(spec.timeout_ms.max(1));
+        let response = match client.wait_response(initialize, initialize_timeout) {
             Some(Ok(value)) => value,
             Some(Err(error)) => {
                 client.kill();

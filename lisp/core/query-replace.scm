@@ -120,8 +120,11 @@
       (query-replace-match-end match)))
 
 (define (query-replace-replace-match! mode from to match case-sensitive?)
-  (let* ((start (query-replace-match-start match))
+  (let* ((buffer (current-buffer))
+         (start (query-replace-match-start match))
          (end (query-replace-match-end match))
+         (at-eof (= start (buffer-size buffer)))
+         (zero-width (= start end))
          (matched (buffer-substring start end))
          (replacement
           (if (eq? mode 'regexp)
@@ -135,18 +138,53 @@
     (goto-char start)
     (delete-region start end)
     (insert replacement)
-    (if (and (= start end) (string=? replacement ""))
-        (+ start 1)
-        (point))))
+    (cond
+      ((not zero-width) (point))
+      ;; Advance past the original zero-width position exactly once; at EOF
+      ;; return one past the buffer so the next search stops instead of
+      ;; matching the same empty position forever.
+      (at-eof (+ (buffer-size buffer) 1))
+      (else (+ start 1 (string-length replacement))))))
+
+(define (query-replace-all-literal from to case-sensitive? start)
+  (let* ((buffer (current-buffer))
+         (size (buffer-size buffer))
+         (matches (%buffer-search-all buffer start size from case-sensitive?
+                                      (+ (- size start) 1)))
+         (count (vector-length matches)))
+    (let loop ((index (- count 1)) (after-last #f))
+      (if (< index 0)
+          (begin
+            (if after-last (goto-char after-last) #f)
+            count)
+          (let* ((match (vector-ref matches index))
+                 (match-start (query-replace-match-start match))
+                 (match-end (query-replace-match-end match))
+                 (matched (buffer-substring match-start match-end))
+                 (replacement (query-replace-adjust-case
+                               (query-replace-case-action from matched) to))
+                 (delta (- (string-length replacement) (- match-end match-start))))
+            (goto-char match-start)
+            (delete-region match-start match-end)
+            (insert replacement)
+            (loop (- index 1)
+                  (if after-last
+                      (+ after-last delta)
+                      (point))))))))
 
 (define (query-replace-all-from mode from to case-sensitive? start)
-  (let loop ((start start) (count 0))
-    (let ((match (query-replace-find mode from case-sensitive? start)))
-      (if (query-replace-no-match? match)
-          count
-          (loop (query-replace-replace-match!
-                 mode from to match case-sensitive?)
-                (+ count 1))))))
+  ;; Literal search returns every match from one buffer snapshot, so applying
+  ;; them backwards avoids both the per-match full-text clone and the position
+  ;; bookkeeping of a forward loop.
+  (if (eq? mode 'literal)
+      (query-replace-all-literal from to case-sensitive? start)
+      (let loop ((start start) (count 0))
+        (let ((match (query-replace-find mode from case-sensitive? start)))
+          (if (query-replace-no-match? match)
+              count
+              (loop (query-replace-replace-match!
+                     mode from to match case-sensitive?)
+                    (+ count 1)))))))
 
 (define (query-replace-all mode from to)
   (query-replace-all-from mode from to (isearch-case-sensitive? from) (point)))
@@ -268,16 +306,25 @@
       (query-replace-hide-overlay! buffer overlay)
       (%set-echo! "" #f))))
 
+(define (query-replace-error-result? result)
+  (and (vector? result)
+       (= (vector-length result) 2)
+       (eq? (vector-ref result 0) 'error)))
+
 (define (query-replace-run mode from to)
   (let* ((buffer (current-buffer))
          (case-sensitive? (isearch-case-sensitive? from))
          (overlay (box #f))
-         (start (point)))
-    (with-handler
-      (lambda (error)
-        (query-replace-safe-cleanup! buffer (unbox overlay))
-        (error (value->string error)))
-      (query-replace-loop buffer mode from to case-sensitive? start overlay))))
+         (start (point))
+         (outcome
+          (with-handler
+            (lambda (error)
+              (query-replace-safe-cleanup! buffer (unbox overlay))
+              (vector 'error (value->string error)))
+            (query-replace-loop buffer mode from to case-sensitive? start overlay))))
+    (if (query-replace-error-result? outcome)
+        (error (vector-ref outcome 1))
+        outcome)))
 
 (define (query-replace-command)
   (let ((from (read-from-minibuffer "Query replace: " "")))

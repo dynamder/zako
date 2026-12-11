@@ -42,9 +42,10 @@ impl MarkerSet {
         self.items.iter().find(|m| m.id == id).map(|m| m.pos)
     }
 
-    pub fn set(&mut self, id: u32, pos: CharPos) {
+    /// Move a marker, clamping it to `limit` (normally the buffer end).
+    pub fn set(&mut self, id: u32, pos: CharPos, limit: CharPos) {
         if let Some(marker) = self.items.iter_mut().find(|m| m.id == id) {
-            marker.pos = pos;
+            marker.pos = pos.min(limit);
         }
     }
 
@@ -59,16 +60,16 @@ impl MarkerSet {
     pub fn after_insert(&mut self, pos: CharPos, len: usize) {
         for marker in &mut self.items {
             if marker.pos > pos || (marker.pos == pos && marker.insertion == InsertionType::After) {
-                marker.pos += len;
+                marker.pos = marker.pos.saturating_add(len);
             }
         }
     }
 
     pub fn after_delete(&mut self, start: CharPos, end: CharPos) {
-        let removed = end - start;
+        let removed = end.get().saturating_sub(start.get());
         for marker in &mut self.items {
             if marker.pos >= end {
-                marker.pos -= removed;
+                marker.pos = marker.pos.saturating_sub(removed);
             } else if marker.pos > start {
                 marker.pos = start;
             }
@@ -98,5 +99,23 @@ mod tests {
         set.after_delete(CharPos::new(3), CharPos::new(6));
         assert_eq!(set.get(inside), Some(CharPos::new(3)));
         assert_eq!(set.get(after), Some(CharPos::new(6)));
+    }
+
+    #[test]
+    fn set_clamps_to_the_buffer_end() {
+        let mut set = MarkerSet::default();
+        let id = set.add(CharPos::new(2), InsertionType::After);
+        set.set(id, CharPos::new(usize::MAX), CharPos::new(4));
+        assert_eq!(set.get(id), Some(CharPos::new(4)));
+    }
+
+    #[test]
+    fn arithmetic_saturates() {
+        let mut set = MarkerSet::default();
+        let id = set.add(CharPos::new(usize::MAX - 1), InsertionType::After);
+        set.after_insert(CharPos::ZERO, 8);
+        assert_eq!(set.get(id), Some(CharPos::new(usize::MAX)));
+        set.after_delete(CharPos::ZERO, CharPos::new(usize::MAX));
+        assert_eq!(set.get(id), Some(CharPos::ZERO));
     }
 }

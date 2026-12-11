@@ -2,6 +2,7 @@
 //! lives on the owner thread; Rust-side native functions reach it through
 //! `Arc<parking_lot::Mutex<Editor>>`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use slotmap::SlotMap;
@@ -12,6 +13,7 @@ use crate::error::{CoreError, Result};
 use crate::face::FaceTable;
 use crate::frame::Frame;
 use crate::ids::{BufferId, ClientId, FrameId, WindowId};
+use crate::marker::InsertionType;
 use crate::options::DisplayOptions;
 use crate::pos::{CellPos, CharPos};
 use crate::rect::Rect;
@@ -110,28 +112,10 @@ impl Editor {
     }
 
     pub fn relayout(&mut self) {
+        self.materialize_window_starts();
         let area = frame_area(self.size);
         let root = self.frames[self.selected_frame].root.clone();
         root.assign_rects(area, &mut self.windows);
-        let max: Vec<(WindowId, usize)> = self
-            .windows
-            .iter()
-            .map(|(id, window)| {
-                let len = self
-                    .buffers
-                    .get(window.buffer())
-                    .map(|buffer| buffer.len())
-                    .unwrap_or(0);
-                (id, len)
-            })
-            .collect();
-        for (id, len) in max {
-            if let Some(window) = self.windows.get_mut(id) {
-                if window.start().get() > len {
-                    window.set_start(CharPos::new(len));
-                }
-            }
-        }
         let selected = self.selected_window_id();
         self.follow_point(selected);
     }
@@ -162,10 +146,60 @@ impl Editor {
 
     /// Move the viewport start, clamped to the buffer end.
     pub fn set_window_start(&mut self, window: WindowId, start: CharPos) -> Result<()> {
-        let buffer = self.window(window)?.buffer();
-        let end = self.buffer(buffer)?.end();
-        self.window_mut(window)?.set_start(start.min(end));
+        self.place_window_start(window, start)?;
         Ok(())
+    }
+
+    /// Current viewport start resolved through its marker, clamped to the
+    /// buffer end. Does not mutate the window.
+    pub fn resolved_window_start(&self, window: WindowId) -> Result<CharPos> {
+        let w = self.window(window)?;
+        let buffer = self.buffer(w.buffer())?;
+        let end = buffer.end();
+        Ok(
+            match w.start_marker().and_then(|id| buffer.markers.get(id)) {
+                Some(pos) => pos.min(end),
+                None => w.start().min(end),
+            },
+        )
+    }
+
+    /// Refresh a window's materialized start from its marker, creating the
+    /// marker when it is missing (for example after the buffer text was reset).
+    pub fn materialize_window_start(&mut self, window: WindowId) -> Result<CharPos> {
+        let start = self.resolved_window_start(window)?;
+        self.place_window_start(window, start)
+    }
+
+    /// Rendering reads the materialized `Window::start`, so every window must
+    /// be synced before a frame is built.
+    pub fn materialize_window_starts(&mut self) {
+        let windows: Vec<WindowId> = self.windows.keys().collect();
+        for window in windows {
+            let _ = self.materialize_window_start(window);
+        }
+    }
+
+    fn place_window_start(&mut self, window: WindowId, start: CharPos) -> Result<CharPos> {
+        let buffer_id = self.window(window)?.buffer();
+        let end = self.buffer(buffer_id)?.end();
+        let start = start.min(end);
+        let existing = self.window(window)?.start_marker();
+        let marker = {
+            let buffer = self.buffer_mut(buffer_id)?;
+            match existing {
+                Some(id) if buffer.markers.get(id).is_some() => {
+                    buffer.markers.set(id, start, end);
+                    id
+                }
+                _ => buffer.markers.add(start, InsertionType::Before),
+            }
+        };
+        if let Some(window) = self.windows.get_mut(window) {
+            window.set_start(start);
+            window.set_start_marker(Some(marker));
+        }
+        Ok(start)
     }
 
     pub fn selected_frame(&self) -> &Frame {
@@ -242,21 +276,34 @@ impl Editor {
     }
 
     fn unique_buffer_name_except(&self, base: &str, except: Option<BufferId>) -> String {
-        let taken = |name: &str| {
-            self.buffers
-                .iter()
-                .any(|(id, buffer)| Some(id) != except && buffer.name == name)
-        };
-        if !taken(base) {
-            return base.to_string();
-        }
-        for index in 2..1000 {
-            let candidate = format!("{base}<{index}>");
-            if !taken(&candidate) {
-                return candidate;
+        let prefix = format!("{base}<");
+        let mut base_taken = false;
+        let mut used = HashSet::new();
+        for (id, buffer) in &self.buffers {
+            if Some(id) == except {
+                continue;
+            }
+            if buffer.name == base {
+                base_taken = true;
+            } else if let Some(number) = buffer
+                .name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix('>'))
+                .and_then(|number| number.parse::<usize>().ok())
+            {
+                if number >= 2 {
+                    used.insert(number);
+                }
             }
         }
-        format!("{base}<{}>", self.buffers.len() + 1)
+        if !base_taken {
+            return base.to_string();
+        }
+        let mut index = 2;
+        while used.contains(&index) {
+            index += 1;
+        }
+        format!("{base}<{index}>")
     }
 
     pub fn find_buffer_by_name(&self, name: &str) -> Option<BufferId> {
@@ -318,18 +365,27 @@ impl Editor {
         Ok(())
     }
 
+    /// Kill a buffer as the daemon/internal view, which sees every buffer.
     pub fn kill_buffer(&mut self, id: BufferId) -> Result<()> {
-        if !self.buffers.contains_key(id) {
+        self.kill_buffer_for(id, None)
+    }
+
+    /// Kill `id` on behalf of `viewer`. Windows showing the killed buffer fall
+    /// back to a buffer that `viewer` may see, so a client cannot make the frame
+    /// reveal another client's private context. `None` is the daemon view and
+    /// sees every buffer.
+    pub fn kill_buffer_for(&mut self, id: BufferId, viewer: Option<ClientId>) -> Result<()> {
+        if !self.buffer_visible_to(id, viewer) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
-        }
-        if self.buffers.len() <= 1 {
-            return Err(CoreError::LastBuffer);
         }
         let fallback = self
             .buffers
             .keys()
-            .find(|key| *key != id)
-            .expect("more than one buffer");
+            .filter(|key| *key != id)
+            .find(|key| self.buffer_visible_to(*key, viewer));
+        let Some(fallback) = fallback else {
+            return Err(CoreError::LastBuffer);
+        };
         self.buffers.remove(id);
         for window in self.windows.values_mut() {
             if window.buffer() == id {
@@ -343,12 +399,21 @@ impl Editor {
     pub fn split_window(&mut self, window: WindowId, side_by_side: bool) -> Result<WindowId> {
         let source = self.window(window)?;
         let buffer = source.buffer();
-        let start = source.start();
-        let hscroll = source.hscroll();
         let rect = source.rect();
+        let modeline_rows = if source.modeline() { 1 } else { 0 };
+        let fits = if side_by_side {
+            rect.w >= 2
+        } else {
+            rect.h >= 2 * (1 + modeline_rows)
+        };
+        if !fits {
+            return Err(CoreError::WindowTooSmall);
+        }
+        let start = self.resolved_window_start(window)?;
+        let hscroll = source.hscroll();
         let new = self.windows.insert(Window::new(buffer, rect));
+        self.place_window_start(new, start)?;
         if let Some(window) = self.windows.get_mut(new) {
-            window.set_start(start);
             window.set_hscroll(hscroll);
         }
         let frame = self.selected_frame_mut();
@@ -413,6 +478,7 @@ impl Editor {
 
     /// Scroll the selected window so the buffer point is visible.
     pub fn ensure_point_visible(&mut self, window: WindowId) {
+        self.materialize_window_starts();
         let Some(w) = self.windows.get(window) else {
             return;
         };
@@ -458,28 +524,29 @@ impl Editor {
             ));
         }
 
+        let _ = self.place_window_start(window, new_start);
         if let Some(w) = self.windows.get_mut(window) {
-            w.set_start(new_start);
             w.set_hscroll(new_hscroll);
         }
     }
 
     /// Keep the window's vertical start on the point without touching hscroll.
     pub fn follow_point(&mut self, window: WindowId) {
+        let start = match self.resolved_window_start(window) {
+            Ok(start) => start,
+            Err(_) => return,
+        };
         let Some(w) = self.windows.get(window) else {
             return;
         };
         let buffer_id = w.buffer();
-        let start = w.start();
         let rows = w.text_rows();
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return;
         };
         let new_start = vertical_start(buffer, start, buffer.point(), rows);
         if new_start != start {
-            if let Some(w) = self.windows.get_mut(window) {
-                w.set_start(new_start);
-            }
+            let _ = self.place_window_start(window, new_start);
         }
     }
 
@@ -489,10 +556,11 @@ impl Editor {
         let w = self.window(window)?;
         let buffer = self.buffer(w.buffer())?;
         let rows = w.text_rows();
+        let start = self.resolved_window_start(window)?;
         if rows == 0 {
-            return Ok((w.start(), w.start()));
+            return Ok((start, start));
         }
-        let start_line = buffer.char_line(w.start());
+        let start_line = buffer.char_line(start);
         let last_line = (start_line + rows - 1).min(buffer.line_count().saturating_sub(1));
         let start = buffer.line_bounds(start_line).0;
         let end = if last_line + 1 < buffer.line_count() {
@@ -519,9 +587,7 @@ impl Editor {
         let line = buffer.char_line(buffer.point());
         let target = line.saturating_sub(rows / 2);
         let start = buffer.line_bounds(target).0;
-        if let Some(w) = self.windows.get_mut(window) {
-            w.set_start(start);
-        }
+        let _ = self.place_window_start(window, start);
     }
 
     /// Scroll the view by one screenful in `direction` (+1 forward), keeping
@@ -533,7 +599,10 @@ impl Editor {
         };
         let buffer_id = w.buffer();
         let rows = w.text_rows() as i64;
-        let start = w.start();
+        let start = match self.resolved_window_start(window) {
+            Ok(start) => start,
+            Err(_) => return false,
+        };
         let Some(buffer) = self.buffers.get(buffer_id) else {
             return false;
         };
@@ -546,9 +615,7 @@ impl Editor {
         let new_start = buffer.line_bounds(target).0;
         let point_line = buffer.char_line(buffer.point());
         let point_moved_off = point_line < target || point_line >= target + rows as usize;
-        if let Some(w) = self.windows.get_mut(window) {
-            w.set_start(new_start);
-        }
+        let _ = self.place_window_start(window, new_start);
         if point_moved_off {
             if let Some(buffer) = self.buffers.get_mut(buffer_id) {
                 buffer.set_point(new_start);
@@ -703,6 +770,43 @@ mod tests {
     }
 
     #[test]
+    fn window_start_marker_follows_edits_above_the_viewport() {
+        let mut editor = Editor::new((80, 24));
+        let buffer = editor.current_buffer_id();
+        let window = editor.selected_window_id();
+        let text: String = (0..40).map(|line| format!("line{line}\n")).collect();
+        editor.buffers[buffer].set_text(&text);
+        let start = editor.buffers[buffer].line_bounds(29).0;
+        editor.set_window_start(window, start).unwrap();
+        editor.buffers[buffer]
+            .insert(CharPos::ZERO, "NEW\n")
+            .unwrap();
+        let shifted = editor.resolved_window_start(window).unwrap();
+        assert_eq!(editor.buffers[buffer].char_line(shifted), 30);
+        editor.materialize_window_start(window).unwrap();
+        assert_eq!(editor.window(window).unwrap().start(), shifted);
+    }
+
+    #[test]
+    fn split_refuses_windows_that_cannot_hold_two_text_rows() {
+        let mut editor = Editor::new((80, 7));
+        let first = editor.selected_window_id();
+        let second = editor.split_window(first, false).unwrap();
+        assert_eq!(editor.window(second).unwrap().text_rows(), 2);
+        assert!(matches!(
+            editor.split_window(second, false),
+            Err(CoreError::WindowTooSmall)
+        ));
+
+        let mut narrow = Editor::new((1, 24));
+        let window = narrow.selected_window_id();
+        assert!(matches!(
+            narrow.split_window(window, true),
+            Err(CoreError::WindowTooSmall)
+        ));
+    }
+
+    #[test]
     fn kill_buffer_switches_windows() {
         let mut editor = Editor::new((80, 24));
         let other = editor.create_buffer("other");
@@ -714,6 +818,46 @@ mod tests {
             editor.selected_window().buffer(),
             editor.current_buffer_id()
         );
+    }
+
+    #[test]
+    fn kill_buffer_falls_back_to_a_buffer_visible_to_the_viewer() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let first = editor.create_client_buffer(ClientId(1), " *client-1*");
+        let second = editor.create_client_buffer(ClientId(2), " *client-2*");
+
+        editor.kill_buffer_for(shared, Some(ClientId(2))).unwrap();
+
+        assert_eq!(editor.selected_window().buffer(), second);
+        assert!(editor.has_buffer(first));
+        assert_eq!(editor.buffer_count(), 2);
+    }
+
+    #[test]
+    fn kill_buffer_for_rejects_buffers_the_viewer_cannot_see() {
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+
+        let error = editor
+            .kill_buffer_for(private, Some(ClientId(2)))
+            .unwrap_err();
+
+        assert!(matches!(error, CoreError::NoSuchBuffer(_)));
+        assert!(editor.has_buffer(private));
+    }
+
+    #[test]
+    fn kill_buffer_for_requires_a_visible_fallback() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+
+        let error = editor
+            .kill_buffer_for(shared, Some(ClientId(1)))
+            .unwrap_err();
+
+        assert!(matches!(error, CoreError::LastBuffer));
+        assert!(editor.has_buffer(shared));
     }
 
     #[test]

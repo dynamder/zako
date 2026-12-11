@@ -11,9 +11,9 @@ use crate::runtime::Runtime;
 
 /// Load the Scheme core from disk.
 ///
-/// There is no file list here on purpose: `init.scm` is the entry module and
-/// every other file declares its own `require`/`provide` edges. Adding a core
-/// file means adding a `require` line in Scheme, not editing Rust.
+/// `init.scm` is the entry module and every module it pulls in declares its own
+/// `require`/`provide` edges. Only the modules that replace built-ins the rest
+/// of the core depends on (`with-handler`, `eval`) are loaded ahead of it.
 pub fn resolve_core_dir(core_dir: Option<&Path>) -> Result<PathBuf, String> {
     match core_dir {
         Some(dir) => Ok(dir.to_path_buf()),
@@ -29,6 +29,10 @@ pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), Str
 }
 
 fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
+    // These replace Steel built-ins, so they have to be in scope before any
+    // module that uses the replacements is loaded.
+    load_module(engine, dir, "handler.scm")?;
+    load_module(engine, dir, "eval.scm")?;
     let entry = dir.join("init.scm");
     if !entry.is_file() {
         return Err(format!("missing core entry point: {}", entry.display()));
@@ -41,7 +45,23 @@ fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     engine
         .run(source)
         .map_err(|error| format!("{}: {error}", entry.display()))?;
+    // Loading the core imports `steel/base` into the module scope, which
+    // binds `eval` back to the native primitive. Re-install the wrapper once
+    // the imports are done so user scripts and the event loop see it.
+    load_module(engine, dir, "eval.scm")?;
     Ok(())
+}
+
+fn load_module(engine: &mut Engine, dir: &Path, name: &str) -> Result<(), String> {
+    let path = dir.join(name);
+    if !path.is_file() {
+        return Err(format!("missing core prelude: {}", path.display()));
+    }
+    let source = format!("(load \"{}\")", scheme_path(&path));
+    engine
+        .run(source)
+        .map(|_| ())
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {

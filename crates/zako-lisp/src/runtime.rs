@@ -350,7 +350,7 @@ impl Runtime {
 
     fn detach_client(&self, id: ClientId) {
         if let Some(state) = self.clients.lock().remove(&id) {
-            let _ = self.editor.lock().kill_buffer(state.context);
+            let _ = self.editor.lock().kill_buffer_for(state.context, Some(id));
         }
         self.send_to(Some(id), ServerMessage::Detached);
         self.reply_routes.remove(id);

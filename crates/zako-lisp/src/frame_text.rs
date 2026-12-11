@@ -67,8 +67,10 @@ pub(super) fn screen_rows(frame: &FrameDisplay) -> Vec<ScreenRow> {
             }
         }
         if let Some(modeline) = &window.modeline {
-            let row = window.rect.y as usize + window.rect.h as usize - 1;
-            if let Some(slot) = rows.get_mut(row) {
+            let row = (window.rect.y as usize)
+                .checked_add(window.rect.h as usize)
+                .and_then(|bottom| bottom.checked_sub(1));
+            if let Some(slot) = row.and_then(|row| rows.get_mut(row)) {
                 slot.push(Segment {
                     x: window.rect.x,
                     text: modeline.text.clone(),

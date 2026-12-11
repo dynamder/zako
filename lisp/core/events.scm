@@ -54,7 +54,7 @@
             (%client-eval-failed! (value->string error))
             (%client-eval-end!))
           (begin
-            (%client-eval-result! (value->string (eval (read (open-input-string source)))))
+            (%client-eval-result! (value->string (eval-string source)))
             (%client-eval-end!)))
         #f)))
 

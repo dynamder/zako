@@ -176,6 +176,7 @@ impl Extension for LspExtension {
                             match workspace_edit::apply(
                                 editor,
                                 session.capabilities.encoding,
+                                &session.root,
                                 &params,
                             ) {
                                 Ok(files) => {

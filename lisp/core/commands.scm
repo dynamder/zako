@@ -67,7 +67,12 @@
     (if (string=? character "")
         #f
         (begin
+          ;; A run of self-inserts shares one undo group; the first character
+          ;; after another command starts a fresh group.
+          (if (not (eq? (last-command) 'self-insert-command))
+              (undo-boundary))
           (self-insert character)
+          (record-command! 'self-insert-command)
           #t))))
 
 (define (handle-key key)
@@ -92,7 +97,7 @@
            (let ((was-prefix (not (null? (key-prefix)))))
              (set-key-prefix! '())
              (if (and (not was-prefix) (self-insert-key key))
-                 (begin (record-command! 'self-insert) #t)
+                 #t
                  (message (string-append key-string " is undefined"))))))))))
 
 (define (handle-event event)
@@ -333,8 +338,11 @@
 
 (define (yank-pop)
   (let ((session (unbox *yank-session*))
-        (ring (kill-ring)))
+        (ring (kill-ring))
+        (previous (last-command)))
     (cond
+      ((and (not (eq? previous 'yank)) (not (eq? previous 'yank-pop)))
+       (error "Previous command was not a yank"))
       ((not (yank-session-current? session))
        (error "Previous command was not a yank"))
       ((<= (length ring) 1)
@@ -519,12 +527,19 @@
 (define (save-file-buffer buffer force)
   (if force
       (%buffer-save-force! buffer)
-      (with-handler
-        (lambda (error)
-          (if (stale-file-error? error)
-              (list 'stale buffer)
-              (error (value->string error))))
-        (%buffer-save! buffer))))
+      (let ((result
+             (with-handler
+               (lambda (error)
+                 (if (stale-file-error? error)
+                     (list 'stale buffer)
+                     ;; The handler must not re-raise: Steel's original
+                     ;; with-handler panics when it does. The error is raised
+                     ;; once the handler has returned.
+                     (list 'save-error (value->string error))))
+               (%buffer-save! buffer))))
+        (if (and (pair? result) (eq? (car result) 'save-error))
+            (error (car (cdr result)))
+            result))))
 
 ;; `path` is only used for buffers without a file. An empty path cancels the
 ;; save; the caller decides what that means. Optional FORCE overwrites a file
@@ -570,12 +585,22 @@
   (if (null? (modified-buffers))
       (begin (zako-quit) 'quit)
       (if (string-prefix? "y" answer)
-          (let ((result (save-modified-buffers paths)))
+          (let* ((error-text (box #f))
+                 (result
+                  (with-handler
+                    (lambda (error)
+                      (set-box! error-text (value->string error))
+                      'failed)
+                    (save-modified-buffers paths))))
             (cond
               ((eq? result 'saved) (zako-quit) 'quit)
               ((stale-result? result) result)
               ((and (pair? result) (eq? (car result) 'needs-path)) result)
-              (else (message "Quit canceled") 'canceled)))
+              (else
+               (message (if (unbox error-text)
+                            (string-append "Quit canceled: " (unbox error-text))
+                            "Quit canceled"))
+               'canceled)))
           (begin (zako-quit) 'quit))))
 
 (define (save-buffers-and-quit-interactive)

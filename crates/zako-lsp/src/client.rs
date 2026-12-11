@@ -12,7 +12,7 @@ use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::{Value, json};
 
 use crate::id::ServerRequestId;
-use crate::jsonrpc::{read_message, write_message};
+use crate::jsonrpc::{ReadError, read_message, write_message};
 
 /// Everything needed to launch a language server.
 #[derive(Clone, Debug)]
@@ -274,7 +274,12 @@ fn read_loop(inner: Arc<Inner>, reader: Box<dyn Read + Send>) {
                 finish(&inner, "server closed stdout".to_string());
                 return;
             }
-            Err(error) => {
+            Err(ReadError::Malformed(error)) => {
+                let _ = inner
+                    .events_tx
+                    .send(Event::Log(format!("ignoring malformed message: {error}")));
+            }
+            Err(ReadError::Io(error)) => {
                 finish(&inner, format!("transport error: {error}"));
                 return;
             }
@@ -517,6 +522,40 @@ mod tests {
         }
         assert!(client.is_exited(), "client should notice EOF");
         assert!(client.wait_response(1, Duration::from_millis(10)).is_none());
+    }
+
+    #[test]
+    fn keeps_reading_after_a_malformed_body() {
+        let (reader, writer, _server_read, mut server_write) = pair();
+        let client = Client::from_io(reader, writer);
+
+        let body = b"not json";
+        write!(server_write, "Content-Length: {}\r\n\r\n", body.len()).unwrap();
+        server_write.write_all(body).unwrap();
+        write_message(
+            &mut server_write,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": {"uri": "file:///a.scm", "diagnostics": []}
+            }),
+        )
+        .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match client.wait_event(remaining) {
+                Some(Event::Notification { method, .. }) => {
+                    assert_eq!(method, "textDocument/publishDiagnostics");
+                    break;
+                }
+                Some(Event::Log(_)) => continue,
+                Some(other) => panic!("unexpected event: {other:?}"),
+                None => panic!("notification was not delivered"),
+            }
+        }
+        assert!(!client.is_exited());
     }
 
     #[test]

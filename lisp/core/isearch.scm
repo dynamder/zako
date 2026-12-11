@@ -75,6 +75,18 @@
 (define (isearch-match-empty? match)
   (= (isearch-match-start match) (isearch-match-end match)))
 
+;; A concurrent edit can leave the cached match beyond the end of the buffer.
+(define (isearch-match-in-bounds? buffer match)
+  (and match
+       (>= (isearch-match-start match) 0)
+       (<= (isearch-match-start match) (isearch-match-end match))
+       (<= (isearch-match-end match) (buffer-size buffer))))
+
+(define (isearch-range-in-bounds? buffer start end)
+  (and (>= start 0)
+       (<= start end)
+       (<= end (buffer-size buffer))))
+
 (define (isearch-forward-start advance? previous-match origin)
   (cond
     ((not previous-match) origin)
@@ -196,10 +208,23 @@
   (for-each (lambda (overlay) (%overlay-remove buffer overlay)) overlays)
   '())
 
+;; Every highlight goes through this guard: an overlay whose range raced past
+;; the buffer end is skipped instead of raising out of the isearch handler.
+(define (isearch-add-overlay! buffer created start end face)
+  (if (isearch-range-in-bounds? buffer start end)
+      (let ((overlay (%overlay-add buffer start end face)))
+        (set-box! created (cons overlay (unbox created)))
+        overlay)
+      #f))
+
 (define (isearch-visible-range buffer)
   (let ((window (selected-window)))
     (if (= (window-buffer window) buffer)
-        (%window-visible-range window)
+        (let* ((range (%window-visible-range window))
+               (size (buffer-size buffer))
+               (start (min (max (vector-ref range 0) 0) size))
+               (end (min (max (vector-ref range 1) start) size)))
+          (vector start end))
         (vector 0 0))))
 
 (define (isearch-search-all mode buffer start end query case-sensitive)
@@ -209,7 +234,7 @@
       (%buffer-search-all
        buffer start end query case-sensitive *isearch-highlight-limit*)))
 
-(define (isearch-lazy-overlays buffer matches)
+(define (isearch-lazy-overlays buffer created matches)
   (let loop ((rest (vector->list matches)) (overlays '()))
     (if (null? rest)
         (reverse overlays)
@@ -217,41 +242,57 @@
           (loop (cdr rest)
                 (if (isearch-match-empty? match)
                     overlays
-                    (cons (%overlay-add buffer
-                                        (isearch-match-start match)
-                                        (isearch-match-end match)
-                                        "isearch-lazy")
-                          overlays)))))))
+                    (let ((overlay (isearch-add-overlay!
+                                    buffer created
+                                    (isearch-match-start match)
+                                    (isearch-match-end match)
+                                    "isearch-lazy")))
+                      (if overlay (cons overlay overlays) overlays))))))))
 
 (define (isearch-show-highlights! buffer state)
-  (let ((match (isearch-state-match state)))
-    (cond
-      ((or (isearch-state-error state) (isearch-state-failing state))
-       (if (and match (not (isearch-match-empty? match)))
-           (list (%overlay-add buffer
+  (let ((created (box '())))
+    (with-handler
+      (lambda (error)
+        (isearch-hide-overlays! buffer (unbox created))
+        '())
+      (let ((match (isearch-state-match state))
+            (query (isearch-state-query state)))
+        (cond
+          ((or (isearch-state-error state) (isearch-state-failing state))
+           (if (and (isearch-match-in-bounds? buffer match)
+                    (not (isearch-match-empty? match)))
+               (let ((overlay (isearch-add-overlay!
+                               buffer created
                                (isearch-match-start match)
                                (isearch-match-end match)
-                               "isearch-fail"))
-           '()))
-      ((or (not match) (string=? (isearch-state-query state) ""))
-       '())
-      (else
-       (let* ((range (isearch-visible-range buffer))
-              (matches (isearch-search-all
-                        (isearch-state-mode state)
-                        buffer
-                        (vector-ref range 0)
-                        (vector-ref range 1)
-                        (isearch-state-query state)
-                        (isearch-case-sensitive? (isearch-state-query state))))
-              (overlays (isearch-lazy-overlays buffer matches)))
-         (if (isearch-match-empty? match)
-             overlays
-             (append overlays
-                     (list (%overlay-add buffer
-                                         (isearch-match-start match)
-                                         (isearch-match-end match)
-                                         "isearch")))))))))
+                               "isearch-fail")))
+                 (if overlay (list overlay) '()))
+               '()))
+          ;; A stale cached match drops its highlights rather than raising.
+          ((or (not match)
+               (string=? query "")
+               (not (isearch-match-in-bounds? buffer match)))
+           '())
+          (else
+           (let* ((range (isearch-visible-range buffer))
+                  (matches (isearch-search-all
+                            (isearch-state-mode state)
+                            buffer
+                            (vector-ref range 0)
+                            (vector-ref range 1)
+                            query
+                            (isearch-case-sensitive? query)))
+                  (overlays (isearch-lazy-overlays buffer created matches)))
+             (if (isearch-match-empty? match)
+                 overlays
+                 (let ((overlay (isearch-add-overlay!
+                                 buffer created
+                                 (isearch-match-start match)
+                                 (isearch-match-end match)
+                                 "isearch")))
+                   (if overlay
+                       (append overlays (list overlay))
+                       overlays))))))))))
 
 ;; Applies one state to the editor and returns the current overlay ids.
 (define (isearch-apply! buffer overlays state note)
@@ -272,7 +313,8 @@
       (else
        (let ((match (isearch-state-match state)))
          (cond
-           ((not match)
+           ((or (not match)
+                (not (isearch-match-in-bounds? buffer match)))
             (if (string=? (isearch-state-query state) "")
                 (goto-char (isearch-state-origin state))
                 #f))
@@ -339,6 +381,11 @@
                'cancelled)
               (else (loop state overlays))))))))
 
+(define (isearch-error-result? result)
+  (and (vector? result)
+       (= (vector-length result) 2)
+       (eq? (vector-ref result 0) 'error)))
+
 (define (isearch-run mode direction)
   (let* ((buffer (current-buffer))
          (origin (point))
@@ -348,9 +395,10 @@
           (with-handler
             (lambda (error)
               (isearch-safe-cleanup! buffer (unbox overlays) origin)
-              (error (value->string error)))
+              (vector 'error (value->string error)))
             (isearch-loop buffer origin overlays state))))
     (cond
+      ((isearch-error-result? outcome) (error (vector-ref outcome 1)))
       ((eq? outcome 'cancelled) (error "Quit"))
       ((eq? outcome 'aborted) (error "Search aborted: buffer changed"))
       (else outcome))))

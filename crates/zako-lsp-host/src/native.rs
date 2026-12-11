@@ -55,20 +55,24 @@ fn document_uri_params(rt: &Runtime, buffer: usize) -> Result<Value, SteelErr> {
     Ok(json!({ "textDocument": { "uri": path_to_uri(path) } }))
 }
 
-fn folding_ranges(result: &Value) -> Result<Vec<FoldRange>, SteelErr> {
+fn folding_ranges(result: &Value, line_count: usize) -> Result<Vec<FoldRange>, SteelErr> {
     let items = match result {
         Value::Null => return Ok(Vec::new()),
         Value::Array(items) => items,
         _ => return Err(err("textDocument/foldingRange result is not an array")),
     };
+    let line_count = line_count.max(1) as u64;
     Ok(items
         .iter()
         .filter_map(|item| {
-            let start_line = item.get("startLine")?.as_u64()? as usize;
-            let end_line = item.get("endLine")?.as_u64()? as usize;
+            let start_line = item.get("startLine")?.as_u64()?;
+            if start_line >= line_count {
+                return None;
+            }
+            let end_line = item.get("endLine")?.as_u64()?.min(line_count - 1);
             (end_line > start_line).then(|| FoldRange {
-                start_line,
-                end_line,
+                start_line: start_line as usize,
+                end_line: end_line as usize,
                 kind: item
                     .get("kind")
                     .and_then(Value::as_str)
@@ -414,10 +418,18 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 return Err(err("server does not support textDocument/foldingRange"));
             }
             let params = document_uri_params(&rt, buffer)?;
+            let line_count = {
+                let editor = rt.editor.lock();
+                editor
+                    .buffer(id_of(buffer))
+                    .map_err(core_err)?
+                    .rope()
+                    .len_lines()
+            };
             let result = session
                 .request("textDocument/foldingRange", params)
                 .map_err(err)?;
-            let folds = folding_ranges(&result)?;
+            let folds = folding_ranges(&result, line_count)?;
             Ok(vector(
                 folds
                     .into_iter()
@@ -658,5 +670,22 @@ mod tests {
 
         assert_eq!(workspace_root(&sub), repo);
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn folding_ranges_stay_inside_the_buffer_lines() {
+        let result = json!([
+            { "startLine": 0, "endLine": u64::MAX },
+            { "startLine": 5, "endLine": 2 }
+        ]);
+        let folds = folding_ranges(&result, 2).expect("folds");
+        assert_eq!(
+            folds,
+            vec![FoldRange {
+                start_line: 0,
+                end_line: 1,
+                kind: "region".to_string(),
+            }]
+        );
     }
 }

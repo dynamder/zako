@@ -58,26 +58,31 @@ pub fn next_boundary(rope: &Rope, pos: usize) -> usize {
         return len;
     }
     let line_end = rope.line_to_char((rope.char_to_line(pos) + 1).min(rope.len_lines()));
-    let start = pos;
-    let end = if line_end.saturating_sub(pos) <= SCAN_WINDOW {
-        line_end
-    } else {
+    let truncated = line_end.saturating_sub(pos) > SCAN_WINDOW;
+    let end = if truncated {
         (pos + SCAN_WINDOW).min(len)
+    } else {
+        line_end
     };
-    let slice: String = rope.slice(start..end).to_string();
+    let slice: String = rope.slice(pos..end).to_string();
     let mut offset = 0;
     for cluster in slice.graphemes(true) {
         if offset > 0 {
-            return start + offset;
+            return pos + offset;
         }
         offset += cluster.chars().count();
-        if start + offset >= end {
-            // The cluster reaches the scan window edge; advance by one char
-            // rather than reporting a boundary we cannot prove.
-            return (start + 1).min(len);
+        if pos + offset >= end {
+            // A cluster that ends exactly at a known line/EOF boundary is
+            // complete, so report its real end. Only a scan window that was
+            // cut short leaves us unable to prove the boundary.
+            return if truncated {
+                (pos + 1).min(len)
+            } else {
+                (pos + offset).min(len)
+            };
         }
     }
-    (start + 1).min(len)
+    (pos + 1).min(len)
 }
 
 /// Display width (cells) of the text in `line_start..pos`, with tab stops.
@@ -159,6 +164,13 @@ mod tests {
         let family_chars: usize = "👨‍👩‍👧‍👦".chars().count();
         assert_eq!(next_boundary(&r, 0), family_chars);
         assert_eq!(prev_boundary(&r, family_chars), 0);
+    }
+
+    #[test]
+    fn cluster_reaching_eof_without_newline_is_one_grapheme() {
+        let text = "a👨‍👩‍👧‍👦";
+        let r = rope(text);
+        assert_eq!(next_boundary(&r, 1), text.chars().count());
     }
 
     #[test]

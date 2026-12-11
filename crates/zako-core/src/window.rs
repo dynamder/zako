@@ -9,8 +9,11 @@ use crate::rect::Rect;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     buffer: BufferId,
-    /// Char index of the first visible line.
+    /// Char index of the first visible line, materialized from `start_marker`
+    /// before each frame is built.
     start: CharPos,
+    /// Marker in the viewed buffer that tracks edits above the viewport.
+    start_marker: Option<u32>,
     /// Horizontal scroll offset in display cells.
     hscroll: CellPos,
     rect: Rect,
@@ -25,6 +28,7 @@ impl Window {
         Self {
             buffer,
             start: CharPos::ZERO,
+            start_marker: None,
             hscroll: CellPos::ZERO,
             rect,
             modeline: true,
@@ -40,12 +44,26 @@ impl Window {
         self.buffer = buffer;
     }
 
+    /// Materialized viewport start; rendering must call
+    /// `Editor::materialize_window_starts` first so edits above the viewport
+    /// are reflected.
     pub fn start(&self) -> CharPos {
         self.start
     }
 
+    /// Set the materialized value only. Callers outside `Editor` must not use
+    /// this; the editor keeps `start_marker` in sync through
+    /// `Editor::place_window_start`.
     pub(crate) fn set_start(&mut self, start: CharPos) {
         self.start = start;
+    }
+
+    pub(crate) fn start_marker(&self) -> Option<u32> {
+        self.start_marker
+    }
+
+    pub(crate) fn set_start_marker(&mut self, marker: Option<u32>) {
+        self.start_marker = marker;
     }
 
     pub fn hscroll(&self) -> CellPos {
@@ -60,6 +78,7 @@ impl Window {
     /// changes.
     pub(crate) fn reset_view(&mut self) {
         self.start = CharPos::ZERO;
+        self.start_marker = None;
         self.hscroll = CellPos::ZERO;
     }
 

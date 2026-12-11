@@ -1,9 +1,10 @@
 //! File encoding / EOL detection and round-tripping.
 //!
-//! Internally every buffer is UTF-8 with `\n`. Reading detects UTF-8 (with or
-//! without BOM), UTF-16LE/BE (BOM) and falls back to chardetng, which usually
-//! finds GBK for Chinese legacy files. Saving converts back to the original
-//! encoding, EOL style and BOM.
+//! Internally every buffer is UTF-8. CRLF line endings become `\n`; bare CR
+//! line endings are kept verbatim so classic-Mac files round-trip unchanged.
+//! Reading detects UTF-8 (with or without BOM), UTF-16LE/BE (BOM) and falls
+//! back to chardetng, which usually finds GBK for Chinese legacy files. Saving
+//! converts back to the original encoding, EOL style and BOM.
 
 use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
@@ -24,6 +25,8 @@ const BOM_UTF16BE: &[u8] = &[0xFE, 0xFF];
 pub enum Eol {
     Lf,
     CrLf,
+    /// Bare CR line endings (classic Mac). The buffer keeps the CRs verbatim.
+    Cr,
 }
 
 impl Eol {
@@ -31,6 +34,7 @@ impl Eol {
         match self {
             Eol::Lf => "lf",
             Eol::CrLf => "crlf",
+            Eol::Cr => "cr",
         }
     }
 
@@ -38,6 +42,7 @@ impl Eol {
         match value.to_ascii_lowercase().as_str() {
             "lf" | "unix" | "\n" => Some(Eol::Lf),
             "crlf" | "dos" | "\r\n" => Some(Eol::CrLf),
+            "cr" | "mac" | "\r" => Some(Eol::Cr),
             _ => None,
         }
     }
@@ -116,7 +121,10 @@ pub fn read_file(path: &Path) -> Result<FileData> {
     }
 }
 
-/// Decode raw file bytes, normalising newlines to `\n`.
+/// Decode raw file bytes, converting CRLF newlines to `\n`.
+///
+/// Bare CRs are preserved: a classic-Mac file must round-trip unchanged, and a
+/// stray CR inside an LF/CRLF file must not silently become another newline.
 ///
 /// Invalid byte sequences are an error: opening the file with replacement
 /// characters would let the next save silently rewrite the damaged bytes.
@@ -191,17 +199,24 @@ fn encode_utf16(text: &str, little_endian: bool) -> Vec<u8> {
 }
 
 pub fn normalise_newlines(text: &str) -> String {
-    if !text.contains('\r') {
-        return text.to_string();
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_string()
     }
-    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 pub fn detect_eol(text: &str) -> Eol {
     let crlf = text.matches("\r\n").count();
-    let total_lf = text.matches('\n').count();
-    let lone_lf = total_lf.saturating_sub(crlf);
-    if crlf > lone_lf { Eol::CrLf } else { Eol::Lf }
+    let lone_cr = text.matches('\r').count().saturating_sub(crlf);
+    let lone_lf = text.matches('\n').count().saturating_sub(crlf);
+    if crlf > lone_lf && crlf >= lone_cr {
+        Eol::CrLf
+    } else if lone_cr > lone_lf {
+        Eol::Cr
+    } else {
+        Eol::Lf
+    }
 }
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -218,6 +233,9 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
         Eol::CrLf => Cow::Owned(text.replace('\n', "\r\n")),
+        // The buffer text already holds the bare CRs; rewriting them would
+        // corrupt the file.
+        Eol::Cr => Cow::Borrowed(text),
     };
     let mut bytes = Vec::with_capacity(body.len() * 2 + 3);
     if encoding.bom {
@@ -349,6 +367,26 @@ mod tests {
         assert_eq!(detect_eol("a\r\nb\r\nc\n"), Eol::CrLf);
         assert_eq!(detect_eol("a\nb\nc"), Eol::Lf);
         assert_eq!(detect_eol("no newline"), Eol::Lf);
+        assert_eq!(detect_eol("a\rb\rc"), Eol::Cr);
+    }
+
+    #[test]
+    fn bare_cr_files_roundtrip_verbatim() {
+        let dir = crate::test_support::dir("encoding-cr");
+        let path = dir.join("mac.txt");
+        fs::write(&path, b"a\rb\rc").unwrap();
+        let data = read_file(&path).unwrap();
+        assert_eq!(data.text, "a\rb\rc");
+        assert_eq!(data.eol, Eol::Cr);
+        assert_eq!(Eol::from_name("mac"), Some(Eol::Cr));
+        assert_eq!(Eol::Cr.as_str(), "cr");
+        write_file(&path, &data.text, data.eol, data.encoding).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\rb\rc");
+    }
+
+    #[test]
+    fn crlf_is_normalised_but_lone_cr_survives() {
+        assert_eq!(normalise_newlines("a\r\nb\rc"), "a\nb\rc");
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub enum CoreError {
     OverlappingEdits { start: usize },
     #[error("cannot delete the last window")]
     LastWindow,
+    #[error("window is too small to split")]
+    WindowTooSmall,
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("encoding: {0}")]

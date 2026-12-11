@@ -74,12 +74,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%window-start", |rt| {
         move |window: usize| -> Result<usize, SteelErr> {
-            Ok(rt
-                .editor
-                .lock()
-                .window(win_of(window))
+            let mut editor = rt.editor.lock();
+            Ok(editor
+                .materialize_window_start(win_of(window))
                 .map_err(core_err)?
-                .start()
                 .get())
         }
     });
@@ -134,12 +132,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%split-window", |rt| {
         move |window: usize, side_by_side: bool| -> Result<usize, SteelErr> {
-            let id = rt
-                .editor
-                .lock()
-                .split_window(win_of(window), side_by_side)
-                .map_err(core_err)?;
-            Ok(key_to_u64(id) as usize)
+            match rt.editor.lock().split_window(win_of(window), side_by_side) {
+                Ok(id) => Ok(key_to_u64(id) as usize),
+                // Scheme's split commands are best-effort: a window that cannot
+                // hold two text rows simply refuses instead of failing the key.
+                Err(zako_core::CoreError::WindowTooSmall) => Ok(0),
+                Err(error) => Err(core_err(error)),
+            }
         }
     });
     prim(engine, &rt, "%delete-window", |rt| {

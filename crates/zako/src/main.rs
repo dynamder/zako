@@ -241,19 +241,22 @@ fn one_shot_result(
             },
         ),
         OneShotAction::Load(paths) => {
-            let mut source = String::new();
-            for path in paths {
-                let text = std::fs::read_to_string(path)
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                source.push_str(&text);
-                source.push('\n');
-            }
+            let loads = paths
+                .iter()
+                .map(|path| {
+                    format!(
+                        "(load \"{}\")",
+                        zako_lisp::engine::scheme_path(path.as_path())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
             cli::exchange(
                 client,
                 1,
                 ClientMessage::Eval {
                     id: 1,
-                    source: format!("(begin {source})"),
+                    source: format!("(begin {loads})"),
                 },
             )
         }
