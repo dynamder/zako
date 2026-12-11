@@ -1,8 +1,9 @@
 # 虚拟内容：可编辑的显示文本层
 
-> 状态：设计稿（2026-12-11）。P1a 已落地：`crates/zako-core/src/virtuals.rs` 的
-> `VirtualSet`、display/source/real 三投影与映射、`Region` normalize；
-> Buffer 接入、路由 undo、原语与语言层仍待做。
+> 状态：设计稿（2026-12-11）。P1a/P1b 已落地：`virtuals.rs` 的 `VirtualSet`、
+> display/source/real 三投影与映射、`Region` normalize；`Buffer` 接入
+> `spans` / `point_region` / `source_version`，保存与 `source_text()` 走投影。
+> P1c（region 局部编辑与路由 undo）、原语与语言层仍待做。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，

@@ -18,8 +18,9 @@ use crate::highlight::HighlightLayer;
 use crate::ids::ClientId;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
-use crate::pos::{CellPos, CharPos};
+use crate::pos::{CellPos, CharPos, SourcePos};
 use crate::undo::UndoLog;
+use crate::virtuals::{Region, TextProjection, VirtualSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BufferVisibility {
@@ -50,16 +51,22 @@ pub struct Buffer {
     pub file: Option<PathBuf>,
     rope: Rope,
     point: CharPos,
+    /// Which region `point` belongs to at a span boundary.
+    point_region: Region,
     /// Marker id of the mark; resolves through `markers` so edits move it.
     mark_id: Option<u32>,
     pub markers: MarkerSet,
     pub overlays: OverlaySet,
+    /// Display-only/replacement ranges over `rope`; see `virtuals`.
+    pub spans: VirtualSet,
     pub undo: UndoLog,
     pub modified: bool,
     /// Fingerprint of the file as last read or written; `None` when the buffer
     /// has never observed its file on disk.
     pub disk: Option<DiskStamp>,
     pub version: u64,
+    /// Version of the source projection; spans alone do not bump it.
+    pub source_version: u64,
     pub eol: Eol,
     pub encoding: TextEncoding,
     pub mode_name: String,
@@ -81,13 +88,16 @@ impl Buffer {
             file: None,
             rope: Rope::new(),
             point: CharPos::ZERO,
+            point_region: Region::Real,
             mark_id: None,
             markers: MarkerSet::default(),
             overlays: OverlaySet::default(),
+            spans: VirtualSet::default(),
             undo: UndoLog::default(),
             modified: false,
             disk: None,
             version: 0,
+            source_version: 0,
             eol: Eol::Lf,
             encoding: TextEncoding::utf8(),
             mode_name: "fundamental-mode".to_string(),
@@ -150,15 +160,49 @@ impl Buffer {
         self.rope.to_string()
     }
 
+    pub fn projection(&self) -> TextProjection<'_> {
+        TextProjection::new(&self.rope, &self.spans)
+    }
+
+    /// Text that is saved and sent to language tools: display text minus
+    /// `Insert` spans, with each `Replace` stand-in swapped for its hidden text.
+    pub fn source_text(&self) -> String {
+        self.projection().source_text()
+    }
+
+    /// Display text with every virtual span removed.
+    pub fn real_text(&self) -> String {
+        self.projection().real_text()
+    }
+
+    pub fn source_len(&self) -> usize {
+        self.projection().source_len()
+    }
+
+    pub fn source_of_display(&self, pos: CharPos) -> Option<SourcePos> {
+        self.projection().source_of_display(pos)
+    }
+
+    pub fn display_of_source(&self, pos: SourcePos) -> Option<CharPos> {
+        self.projection().display_of_source(pos)
+    }
+
+    pub fn point_region(&self) -> Region {
+        self.point_region
+    }
+
     pub fn set_text(&mut self, text: &str) {
         self.rope = Rope::from_str(text);
         self.point = CharPos::ZERO;
+        self.point_region = Region::Real;
         self.mark_id = None;
         self.markers.clear();
         self.overlays.clear();
+        self.spans.clear();
         self.undo.clear();
         self.modified = false;
         self.version += 1;
+        self.source_version += 1;
     }
 
     pub fn clamp_pos(&self, pos: CharPos) -> CharPos {
@@ -166,8 +210,29 @@ impl Buffer {
     }
 
     pub fn set_point(&mut self, pos: CharPos) -> CharPos {
-        self.point = self.clamp_pos(pos);
+        let pos = self.clamp_pos(pos);
+        let (point, region) = self.spans.normalize_region(pos, Region::Real, self.len());
+        self.point = point;
+        self.point_region = region;
         self.point
+    }
+
+    /// Place point in a specific region. Missing/non-enterable spans fall back
+    /// to `Real`; positions outside a span clamp to its boundary.
+    pub fn set_point_region(&mut self, pos: CharPos, region: Region) -> CharPos {
+        let pos = self.clamp_pos(pos);
+        let (point, region) = self.spans.normalize_region(pos, region, self.len());
+        self.point = point;
+        self.point_region = region;
+        self.point
+    }
+
+    fn normalize_cursor(&mut self) {
+        let (point, region) =
+            self.spans
+                .normalize_region(self.point, self.point_region, self.len());
+        self.point = point;
+        self.point_region = region;
     }
 
     pub fn set_mark(&mut self, pos: CharPos) -> CharPos {
@@ -202,6 +267,9 @@ impl Buffer {
     fn touch(&mut self) {
         self.modified = true;
         self.version = self.version.wrapping_add(1);
+        // P1b: no virtual writes exist yet, so every edit reaches source.
+        // P1c splits this once region-aware edits land.
+        self.source_version = self.source_version.wrapping_add(1);
     }
 
     /// Insert `text` at char position `pos`, returning the new position.
@@ -285,9 +353,11 @@ impl Buffer {
         self.rope.insert(pos.get(), text);
         self.markers.after_insert(pos, inserted);
         self.overlays.after_insert(pos, inserted);
+        self.spans.after_insert_gap(pos, inserted);
         if pos <= self.point {
             self.point += inserted;
         }
+        self.normalize_cursor();
         self.touch();
     }
 
@@ -296,11 +366,13 @@ impl Buffer {
         self.rope.remove(start.get()..end.get());
         self.markers.after_delete(start, end);
         self.overlays.after_delete(start, end);
+        self.spans.after_delete(start, end);
         if self.point >= end {
             self.point -= end - start;
         } else if self.point > start {
             self.point = start;
         }
+        self.normalize_cursor();
         self.touch();
         removed
     }
@@ -318,8 +390,10 @@ impl Buffer {
             }
         }
         self.point = CharPos::new(group.point_before).min(self.end());
+        self.normalize_cursor();
         self.modified = true;
         self.version = self.version.wrapping_add(1);
+        self.source_version = self.source_version.wrapping_add(1);
         Some(self.point)
     }
 
@@ -336,8 +410,10 @@ impl Buffer {
             }
         }
         self.point = CharPos::new(group.point_after).min(self.end());
+        self.normalize_cursor();
         self.modified = true;
         self.version = self.version.wrapping_add(1);
+        self.source_version = self.source_version.wrapping_add(1);
         Some(self.point)
     }
 
@@ -540,7 +616,7 @@ impl Buffer {
         if !force {
             self.ensure_disk_unchanged(&path)?;
         }
-        let written = encoding::write_file(&path, &self.rope.to_string(), self.eol, self.encoding)?;
+        let written = encoding::write_file(&path, &self.source_text(), self.eol, self.encoding)?;
         self.disk = Some(DiskStamp::read(&path)?);
         self.modified = false;
         self.version = self.version.wrapping_add(1);
@@ -577,7 +653,7 @@ impl Buffer {
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<usize> {
-        let written = encoding::write_file(path, &self.rope.to_string(), self.eol, self.encoding)?;
+        let written = encoding::write_file(path, &self.source_text(), self.eol, self.encoding)?;
         self.file = Some(path.to_path_buf());
         self.name = path
             .file_name()
@@ -616,6 +692,7 @@ impl Buffer {
 mod tests {
     use super::*;
     use crate::pos::CharRange;
+    use crate::virtuals::{SpanSpec, VirtualAccess};
 
     fn p(n: usize) -> CharPos {
         CharPos::new(n)
@@ -903,5 +980,114 @@ mod tests {
         ];
         buffer.apply_edits(&edits).unwrap();
         assert_eq!(buffer.text(), "aXYbc");
+    }
+
+    #[test]
+    fn insert_spans_stay_out_of_source_and_save() {
+        let dir = crate::test_support::dir("buffer-virtual-insert");
+        let path = dir.join("x.txt");
+        let mut buffer = Buffer::from_text("x.txt", "abXYcd");
+        buffer.file = Some(path.clone());
+        buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+
+        assert_eq!(buffer.text(), "abXYcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.real_text(), "abcd");
+        let source_version = buffer.source_version;
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abcd");
+        assert_eq!(buffer.source_version, source_version);
+        assert_eq!(buffer.spans.len(), 1);
+    }
+
+    #[test]
+    fn replace_spans_save_the_hidden_text() {
+        let dir = crate::test_support::dir("buffer-virtual-replace");
+        let path = dir.join("x.txt");
+        let mut buffer = Buffer::from_text("x.txt", "abZcd");
+        buffer.file = Some(path.clone());
+        buffer
+            .spans
+            .add(
+                SpanSpec::replace(
+                    CharRange::new(p(2), p(3)),
+                    "XY",
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+
+        assert_eq!(buffer.text(), "abZcd");
+        assert_eq!(buffer.source_text(), "abXYcd");
+        assert_eq!(buffer.real_text(), "abcd");
+        assert_eq!(buffer.source_of_display(p(3)), Some(SourcePos::new(4)));
+        buffer.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "abXYcd");
+    }
+
+    #[test]
+    fn set_text_clears_virtual_state() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.set_point_region(p(3), Region::Virtual(span));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+
+        buffer.set_text("new");
+        assert!(buffer.spans.is_empty());
+        assert_eq!(buffer.point_region(), Region::Real);
+        assert_eq!(buffer.source_text(), "new");
+    }
+
+    #[test]
+    fn set_point_and_region_normalize_at_span_boundaries() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(4)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: true },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+
+        assert_eq!(buffer.set_point_region(p(3), Region::Virtual(span)), p(3));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+        assert_eq!(buffer.set_point(p(3)), p(2));
+        assert_eq!(buffer.point_region(), Region::Real);
+        assert_eq!(buffer.set_point_region(p(1), Region::Virtual(span)), p(2));
+        assert_eq!(buffer.point_region(), Region::Virtual(span));
+    }
+
+    #[test]
+    fn source_version_tracks_source_edits() {
+        let mut buffer = Buffer::from_text("t", "a");
+        let before = buffer.source_version;
+        buffer.insert(p(1), "b").unwrap();
+        assert!(buffer.source_version > before);
     }
 }
