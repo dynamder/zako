@@ -18,7 +18,7 @@ fn tui_shows_the_session_startup() {
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
     tui.wait_for("zako 0.1");
-    assert_eq!(tui.cursor(), (0, 0), "point starts at the first cell");
+    tui.wait_for_cursor(0, 0);
     assert!(
         tui.alternate_screen(),
         "TUI did not enter the alternate screen"
@@ -90,7 +90,7 @@ fn tui_typing_updates_the_frame() {
 
     tui.send(b"hello");
     tui.wait_for("hello");
-    assert_eq!(tui.cursor(), (0, 5), "point follows the typed text");
+    tui.wait_for_cursor(0, 5);
     let screen = tui.screen_text();
     assert!(
         screen.contains(" *scratch*  Scheme  L1:6  *"),
@@ -133,7 +133,7 @@ fn tui_find_file_prompt_cancels_with_c_g() {
     tui.wait_for("Find file:");
     let prompt = tui.screen_text();
     assert!(prompt.contains("Find file:"), "prompt missing:\n{prompt}");
-    assert_eq!(tui.cursor(), (23, 11), "cursor waits after the prompt");
+    tui.wait_for_cursor(23, 11);
     insta::assert_snapshot!("find_file_prompt", prompt);
 
     tui.send(b"\x07");
@@ -183,11 +183,7 @@ fn tui_isearch_finds_and_accepts() {
     tui.wait_for_cursor(0, 6);
     tui.send(b"\r");
     tui.wait_for_absent("I-search:");
-    assert_eq!(
-        tui.cursor(),
-        (0, 6),
-        "forward accept leaves point at the match start"
-    );
+    tui.wait_for_cursor(0, 6);
 
     tui.send(b"\x13");
     tui.wait_for("I-search: beta");
@@ -296,11 +292,11 @@ fn tui_isearch_cancels_with_c_g() {
 
     tui.send(b"\x13gamma");
     tui.wait_for("I-search: gamma");
-    assert_eq!(tui.cursor(), (0, 11), "incremental search moves point");
+    tui.wait_for_cursor(0, 11);
 
     tui.send(b"\x07");
     tui.wait_for("Quit");
-    assert_eq!(tui.cursor(), (0, 0), "cancel restores the start point");
+    tui.wait_for_cursor(0, 0);
 
     tui.quit();
     let _ = fs::remove_file(fixture);
@@ -389,7 +385,7 @@ fn tui_isearch_regexp_recovers_from_an_invalid_pattern() {
     tui.wait_for_cursor(0, 16);
     tui.send(b"\r");
     tui.wait_for_absent("Regexp I-search:");
-    assert_eq!(tui.cursor(), (0, 16));
+    tui.wait_for_cursor(0, 16);
 
     tui.quit();
     let _ = fs::remove_file(fixture);
