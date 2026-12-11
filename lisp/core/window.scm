@@ -27,6 +27,14 @@
             "  [R]"))
       ""))
 
+(define (window-modeline-selection buffer)
+  (let ((bounds (%buffer-region buffer)))
+    (if (= (vector-length bounds) 0)
+        ""
+        (string-append
+          "  R:"
+          (number->string (- (vector-ref bounds 1) (vector-ref bounds 0)))))))
+
 (define (window-modeline-text window)
   (let* ((buffer (window-buffer window))
          (point (%buffer-point buffer))
@@ -38,6 +46,7 @@
       "  " (%buffer-mode-name buffer)
       "  L" (number->string line) ":" (number->string col)
       "  " modified
+      (window-modeline-selection buffer)
       (window-modeline-region buffer))))
 
 (define (refresh-modelines)

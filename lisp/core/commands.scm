@@ -80,12 +80,16 @@
          (record-command! 'self-insert-command)
          #t)))))
 
+(define (clear-mark-if-set)
+  (if (mark) (%clear-buffer-mark! (current-buffer)) #f))
+
 (define (handle-key key)
   (clear-echo)
   (cond
     ((and (not (null? (key-prefix)))
           (or (string=? key "C-g") (string=? key "Esc")))
      (set-key-prefix! '())
+     (clear-mark-if-set)
      (message "Quit"))
     (else
       (let* ((sequence (append (key-prefix) (list key)))
@@ -776,6 +780,7 @@
 
 (define (keyboard-quit)
   (set-key-prefix! '())
+  (clear-mark-if-set)
   (message "Quit"))
 
 (define (view-messages)
