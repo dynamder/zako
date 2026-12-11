@@ -13,7 +13,9 @@
 > P4a 已落地：LSP didOpen/didChange 使用 `source_version` + `source_text()`；
 > diagnostics / highlight 改为 source 坐标，`build_frame` 映射到 display；
 > workspace edit、symbol/definition 位置做 source↔display 换算。
-> P4b（region 局部 search/isearch）与 P5 仍待做。
+> P4b 已落地：search / isearch / query-replace 全部 region 局部；Real 匹配不跨
+> hint，Virtual 只在 span 内匹配，替换用 region 局部删除/插入。
+> P5 仍待做。
 > 本文是 P1–P5 的单一事实来源；
 > 实现完成后，`design.md` / `language.md` / `impl.md` 只保留结论与链接。
 > 本文的“虚拟内容”对应 Emacs 的 overlay 显示串加 text properties 的组合，
@@ -620,7 +622,7 @@ undo 栈并报错，不做半执行。
 | P1 | `VirtualSet` + 区间调整 + display/source/real 投影 + region 状态与 normalize + 路由 undo + 版本拆分 | 已完成；无 span 时现有测试全绿，投影/映射属性测试通过 |
 | P2 | `Insert` 原语、`C-c v` 移动与边界切换、region 局部编辑/范围命令、face 渲染、mode-line、Scheme 封装 | 已完成：移动/键位/face/mode-line/编辑/range 命令 |
 | P3 | `Replace` + hidden + 折叠/占位 + 恢复 | 保存写回 hidden；remove 恢复；region 状态正确 |
-| P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | source 映射/版本门控已完成；搜索待做 |
+| P4 | LSP / tree-sitter source 映射与版本门控、region 局部搜索 | 已完成：source 映射/版本门控、search/isearch/query-replace region 局部 |
 | P5 | 首个真实功能（inlay hint 或 scm 折叠）+ demo + 文档收口 | 人工可跑；`design.md` / `language.md` / `impl.md` 更新 |
 
 P1 是核心重写，先在 `zako-core` 内用参考模型做属性测试，再改 `Buffer`；
@@ -642,7 +644,10 @@ provider 位移后的光标恢复和 span 消失后的 undo 预校验失败。
 - `crates/zako-core/src/error.rs`：`VirtualError`；
 - `crates/zako-lisp/src/native/buffer.rs`（或新 `native/virtuals.rs`）：`%virtual-*`、
   `%source-*`、`%point-region` / `%set-point-region!` / `%toggle-point-region!`；
-- `crates/zako-lisp/src/search.rs`：region 局部过滤；
+- `crates/zako-lisp/src/search.rs`：纯 matcher；`crates/zako-lisp/src/native/search.rs`
+  负责 region 文本选择、display 坐标映射与跨 span 过滤；
+- `lisp/core/isearch.scm` / `lisp/core/query-replace.scm`：搜索循环保持 region，
+  替换走 `delete-region-in` / `insert-region`；
 - `crates/zako-render/src/layout.rs`：span face 层；highlight / diagnostics 的
   source→display 映射；
 - `lisp/core/commands.scm`、`lisp/core/init.scm`：`*-cross-region` 命令与 `C-c v` 键位；

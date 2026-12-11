@@ -7,6 +7,7 @@
 (require "vars.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "virtuals.scm")
 
 ;; #(mode direction query origin match failing wrapped error status)
 (define (isearch-state mode direction query origin match failing wrapped error status)
@@ -36,6 +37,13 @@
 (define *isearch-literal-string* (box ""))
 (define *isearch-regexp-string* (box ""))
 (define *isearch-highlight-limit* 1000)
+
+;; The region the search started in. Moving point during the loop must not
+;; silently fall back to Real.
+(define *isearch-region* (box #f))
+
+(define (isearch-goto! buffer position)
+  (set-point-region! buffer position (unbox *isearch-region*)))
 
 (define (isearch-last-string mode)
   (unbox (if (eq? mode 'regexp) *isearch-regexp-string* *isearch-literal-string*)))
@@ -307,7 +315,7 @@
        (%set-echo! "" #f)
        '())
       ((eq? (isearch-state-status state) 'cancelled)
-       (goto-char (isearch-state-origin state))
+       (isearch-goto! buffer (isearch-state-origin state))
        (%set-echo! "" #f)
        '())
       (else
@@ -316,12 +324,12 @@
            ((or (not match)
                 (not (isearch-match-in-bounds? buffer match)))
             (if (string=? (isearch-state-query state) "")
-                (goto-char (isearch-state-origin state))
+                (isearch-goto! buffer (isearch-state-origin state))
                 #f))
            ((isearch-state-failing state) #f)
            ((eq? (isearch-state-direction state) 'forward)
-            (goto-char (isearch-match-start match)))
-           (else (goto-char (isearch-match-end match))))
+            (isearch-goto! buffer (isearch-match-start match)))
+           (else (isearch-goto! buffer (isearch-match-end match))))
          (let ((overlays (isearch-show-highlights! buffer state)))
            (%set-echo! (if note note (isearch-prompt state)) #f)
            (refresh-modelines)
@@ -329,7 +337,7 @@
 
 (define (isearch-restore-origin buffer origin)
   (if (= (current-buffer) buffer)
-      (with-handler (lambda (error) #f) (goto-char origin))
+      (with-handler (lambda (error) #f) (isearch-goto! buffer origin))
       #f))
 
 (define (isearch-cancel! buffer overlays origin)
@@ -389,6 +397,7 @@
 (define (isearch-run mode direction)
   (let* ((buffer (current-buffer))
          (origin (point))
+         (region (point-region buffer))
          (overlays (box '()))
          (state (isearch-initial-state mode direction origin))
          (outcome
@@ -396,7 +405,9 @@
             (lambda (error)
               (isearch-safe-cleanup! buffer (unbox overlays) origin)
               (vector 'error (value->string error)))
-            (isearch-loop buffer origin overlays state))))
+            (begin
+              (set-box! *isearch-region* region)
+              (isearch-loop buffer origin overlays state)))))
     (cond
       ((isearch-error-result? outcome) (error (vector-ref outcome 1)))
       ((eq? outcome 'cancelled) (error "Quit"))
@@ -420,14 +431,16 @@
 ;; forward match and before a backward match, so repeated calls advance.
 (define (isearch-business mode direction query)
   (let* ((buffer (current-buffer))
+         (region (point-region buffer))
          (case-sensitive (isearch-case-sensitive? query))
          (found (isearch-search mode buffer direction (point) query case-sensitive)))
     (if (isearch-no-match? found)
         #f
         (begin
-          (goto-char (if (eq? direction 'forward)
-                         (isearch-match-end found)
-                         (isearch-match-start found)))
+          (set-box! *isearch-region* region)
+          (isearch-goto! buffer (if (eq? direction 'forward)
+                                    (isearch-match-end found)
+                                    (isearch-match-start found)))
           found))))
 
 (define (search-forward query)

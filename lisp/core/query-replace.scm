@@ -11,6 +11,7 @@
 (require "minibuffer.scm")
 (require "undo.scm")
 (require "isearch.scm")
+(require "virtuals.scm")
 
 (define query-replace-help
   "y/SPC replace, n/DEL skip, ! all, . replace+exit, q/RET exit, C-l recenter")
@@ -119,7 +120,8 @@
       (+ (query-replace-match-start match) 1)
       (query-replace-match-end match)))
 
-(define (query-replace-replace-match! mode from to match case-sensitive?)
+(define (query-replace-replace-match!
+         mode from to match case-sensitive? region)
   (let* ((buffer (current-buffer))
          (start (query-replace-match-start match))
          (end (query-replace-match-end match))
@@ -135,18 +137,17 @@
                matched)
               (query-replace-adjust-case
                (query-replace-case-action from matched) to))))
-    (goto-char start)
-    (delete-region start end)
-    (insert replacement)
+    (delete-region-in buffer start end region)
+    (insert-region buffer start replacement region)
     (cond
-      ((not zero-width) (point))
+      ((not zero-width) (+ start (string-length replacement)))
       ;; Advance past the original zero-width position exactly once; at EOF
       ;; return one past the buffer so the next search stops instead of
       ;; matching the same empty position forever.
       (at-eof (+ (buffer-size buffer) 1))
       (else (+ start 1 (string-length replacement))))))
 
-(define (query-replace-all-literal from to case-sensitive? start)
+(define (query-replace-all-literal from to case-sensitive? start region)
   (let* ((buffer (current-buffer))
          (size (buffer-size buffer))
          (matches (%buffer-search-all buffer start size from case-sensitive?
@@ -155,7 +156,9 @@
     (let loop ((index (- count 1)) (after-last #f))
       (if (< index 0)
           (begin
-            (if after-last (goto-char after-last) #f)
+            (if after-last
+                (set-point-region! buffer after-last region)
+                #f)
             count)
           (let* ((match (vector-ref matches index))
                  (match-start (query-replace-match-start match))
@@ -164,30 +167,31 @@
                  (replacement (query-replace-adjust-case
                                (query-replace-case-action from matched) to))
                  (delta (- (string-length replacement) (- match-end match-start))))
-            (goto-char match-start)
-            (delete-region match-start match-end)
-            (insert replacement)
+            (delete-region-in buffer match-start match-end region)
+            (insert-region buffer match-start replacement region)
             (loop (- index 1)
                   (if after-last
                       (+ after-last delta)
-                      (point))))))))
+                      (+ match-start (string-length replacement)))))))))
 
-(define (query-replace-all-from mode from to case-sensitive? start)
+(define (query-replace-all-from mode from to case-sensitive? start region)
   ;; Literal search returns every match from one buffer snapshot, so applying
   ;; them backwards avoids both the per-match full-text clone and the position
   ;; bookkeeping of a forward loop.
   (if (eq? mode 'literal)
-      (query-replace-all-literal from to case-sensitive? start)
+      (query-replace-all-literal from to case-sensitive? start region)
       (let loop ((start start) (count 0))
         (let ((match (query-replace-find mode from case-sensitive? start)))
           (if (query-replace-no-match? match)
               count
               (loop (query-replace-replace-match!
-                     mode from to match case-sensitive?)
+                     mode from to match case-sensitive? region)
                     (+ count 1)))))))
 
 (define (query-replace-all mode from to)
-  (query-replace-all-from mode from to (isearch-case-sensitive? from) (point)))
+  (let ((buffer (current-buffer)))
+    (query-replace-all-from mode from to (isearch-case-sensitive? from)
+                            (point) (point-region buffer))))
 
 (define (query-replace-hide-overlay! buffer overlay)
   (if overlay
@@ -247,19 +251,20 @@
                           " occurrence" (if (= count 1) "" "s"))))
 
 (define (query-replace-hide-and-replace!
-         buffer overlay-box mode from to match case-sensitive?)
+         buffer overlay-box mode from to match case-sensitive? region)
   (set-box! overlay-box
             (query-replace-hide-overlay! buffer (unbox overlay-box)))
-  (query-replace-replace-match! mode from to match case-sensitive?))
+  (query-replace-replace-match! mode from to match case-sensitive? region))
 
-(define (query-replace-loop buffer mode from to case-sensitive? start overlay-box)
+(define (query-replace-loop
+         buffer mode from to case-sensitive? start region overlay-box)
   (let loop ((start start) (count 0))
     (let ((match (query-replace-find mode from case-sensitive? start)))
       (if (query-replace-no-match? match)
           (begin (query-replace-finish count) count)
           (let ((overlay (query-replace-show! buffer (unbox overlay-box) match)))
             (set-box! overlay-box overlay)
-            (goto-char (query-replace-match-end match))
+            (set-point-region! buffer (query-replace-match-end match) region)
             (refresh-modelines)
             (undo-boundary)
             (let ((action (query-replace-read-action
@@ -267,21 +272,23 @@
               (cond
                 ((eq? action 'act)
                  (loop (query-replace-hide-and-replace!
-                        buffer overlay-box mode from to match case-sensitive?)
+                        buffer overlay-box mode from to match case-sensitive?
+                        region)
                        (+ count 1)))
                 ((eq? action 'skip)
                  (loop (query-replace-next-start match) count))
                 ((eq? action 'automatic)
                  (let* ((next (query-replace-hide-and-replace!
-                               buffer overlay-box mode from to match case-sensitive?))
+                               buffer overlay-box mode from to match case-sensitive?
+                               region))
                         (more (query-replace-all-from
-                               mode from to case-sensitive? next))
+                               mode from to case-sensitive? next region))
                         (total (+ count 1 more)))
                    (query-replace-finish total)
                    total))
                 ((eq? action 'act-exit)
                  (query-replace-hide-and-replace!
-                  buffer overlay-box mode from to match case-sensitive?)
+                  buffer overlay-box mode from to match case-sensitive? region)
                  (query-replace-finish (+ count 1))
                  (+ count 1))
                 ((eq? action 'exit)
@@ -316,12 +323,14 @@
          (case-sensitive? (isearch-case-sensitive? from))
          (overlay (box #f))
          (start (point))
+         (region (point-region buffer))
          (outcome
           (with-handler
             (lambda (error)
               (query-replace-safe-cleanup! buffer (unbox overlay))
               (vector 'error (value->string error)))
-            (query-replace-loop buffer mode from to case-sensitive? start overlay))))
+            (query-replace-loop
+             buffer mode from to case-sensitive? start region overlay))))
     (if (query-replace-error-result? outcome)
         (error (vector-ref outcome 1))
         outcome)))

@@ -86,4 +86,42 @@
              (kill-region)
              #f))))
 
+;; Search is region-local: real matches cannot cross a hint, virtual matches
+;; only see the span text.
+(let ((buffer (%buffer-create "vs")))
+  (%buffer-insert! buffer 0 "abcd")
+  (%session-focus-buffer! buffer)
+  (set-buffer buffer)
+  (let ((span (%virtual-insert buffer 2 "XY" "" #t #t)))
+    (%set-buffer-point! buffer 0)
+    (check "real search skips virtual text" #f (search-forward "X"))
+    (check "real search cannot cross span" #f (search-forward "bc"))
+    (check "real search finds after span" (vector 4 6) (search-forward "cd"))
+    (check "real search leaves region real" #f (point-region buffer))
+    (%set-point-region! buffer 2 span)
+    (check "virtual search stays in span" #f (search-forward "c"))
+    (check "virtual search finds span text" (vector 3 4) (search-forward "Y"))
+    (check "virtual search keeps region" span (point-region buffer))))
+
+;; Replacement follows the same region rules; a real replace never rewrites a
+;; hint, and a virtual replace leaves the saved source alone.
+(let ((buffer (%buffer-create "vq")))
+  (%buffer-insert! buffer 0 "abcd")
+  (%session-focus-buffer! buffer)
+  (set-buffer buffer)
+  (let ((span (%virtual-insert buffer 2 "XY" "" #t #t)))
+    (%set-buffer-point! buffer 0)
+    (check "real replace cannot cross span" 0
+           (query-replace-all 'literal "bc" "ZZ"))
+    (check "real replace skips virtual text" "abXYcd" (%buffer-text buffer))
+    (check "real replace after span" 1
+           (query-replace-all 'literal "cd" "CD"))
+    (check "real replace display" "abXYCD" (%buffer-text buffer))
+    (check "real replace source" "abCD" (%source-text buffer))
+    (%set-point-region! buffer 2 span)
+    (check "virtual replace in span" 1
+           (query-replace-all 'literal "X" "Q"))
+    (check "virtual replace display" "abQYCD" (%buffer-text buffer))
+    (check "virtual replace source" "abCD" (%source-text buffer))))
+
 (check "done" #t #t)

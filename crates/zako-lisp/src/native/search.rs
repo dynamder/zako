@@ -1,11 +1,15 @@
-//! Literal and regexp search primitives. The matcher is pure; this module
-//! only converts the result to char positions and a Steel vector.
+//! Literal and regexp search primitives. Searches are region-local: a Real
+//! search never crosses a virtual span and a Virtual search only sees the span
+//! text. The matcher is pure; this module translates between region text and
+//! display positions.
 
 use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
+use zako_core::pos::{CharPos, CharRange, RealPos};
+use zako_core::{Bias, Buffer, Region};
 
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
@@ -132,13 +136,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
               query: String,
               case_sensitive: bool|
               -> Result<SteelVal, SteelErr> {
-            let text = rt
-                .editor
-                .lock()
+            let editor = rt.editor.lock();
+            let target = editor
                 .buffer(buffer_from_u64(buffer as u64))
-                .map_err(core_err)?
-                .text();
-            match search::groups_at(&text, start, end, &query, case_sensitive) {
+                .map_err(core_err)?;
+            let text = target
+                .region_substring(
+                    CharPos::new(start),
+                    CharPos::new(end),
+                    target.point_region(),
+                )
+                .map_err(core_err)?;
+            let length = text.chars().count();
+            match search::groups_at(&text, 0, length, &query, case_sensitive) {
                 Ok(Some(groups)) => Ok(vector(groups.into_iter().map(s).collect())),
                 Ok(None) => Ok(vector(Vec::new())),
                 Err(error) => Err(err(invalid_regexp_message(error))),
@@ -156,20 +166,98 @@ fn search(
     mode: SearchMode,
     direction: Direction,
 ) -> Result<SteelVal, SteelErr> {
-    let text = rt
-        .editor
-        .lock()
+    let editor = rt.editor.lock();
+    let target = editor
         .buffer(buffer_from_u64(buffer as u64))
-        .map_err(core_err)?
-        .text();
-    let found = match direction {
-        Direction::Forward => search::find_forward(&text, start, query, case_sensitive, mode),
-        Direction::Backward => search::find_backward(&text, start, query, case_sensitive, mode),
+        .map_err(core_err)?;
+    let found = match target.point_region() {
+        Region::Real => {
+            let Some(from) = target.real_of_display(CharPos::new(start)) else {
+                return Ok(vector(Vec::new()));
+            };
+            let text = target.real_text();
+            search_real(
+                target,
+                &text,
+                from.get(),
+                query,
+                case_sensitive,
+                mode,
+                direction,
+            )
+        }
+        Region::Virtual(id) => {
+            let Some(span) = target.spans.get(id) else {
+                return Ok(vector(Vec::new()));
+            };
+            let Some(text) = target.span_text(id) else {
+                return Ok(vector(Vec::new()));
+            };
+            let offset = start
+                .saturating_sub(span.range.start.get())
+                .min(text.chars().count());
+            let found = match direction {
+                Direction::Forward => {
+                    search::find_forward(&text, offset, query, case_sensitive, mode)
+                }
+                Direction::Backward => {
+                    search::find_backward(&text, offset, query, case_sensitive, mode)
+                }
+            };
+            found.map(|range| {
+                range.map(|range| {
+                    CharRange::new(
+                        span.range.start + range.start.get(),
+                        span.range.start + range.end.get(),
+                    )
+                })
+            })
+        }
     };
     match found {
         Ok(Some(range)) => Ok(vector(vec![n(range.start.get()), n(range.end.get())])),
         Ok(None) => Ok(vector(Vec::new())),
         Err(error) => Err(err(invalid_regexp_message(error))),
+    }
+}
+
+fn search_real(
+    target: &Buffer,
+    text: &str,
+    start: usize,
+    query: &str,
+    case_sensitive: bool,
+    mode: SearchMode,
+    direction: Direction,
+) -> Result<Option<CharRange>, regex::Error> {
+    let mut cursor = start;
+    loop {
+        let found = match direction {
+            Direction::Forward => search::find_forward(text, cursor, query, case_sensitive, mode)?,
+            Direction::Backward => {
+                search::find_backward(text, cursor, query, case_sensitive, mode)?
+            }
+        };
+        let Some(range) = found else {
+            return Ok(None);
+        };
+        if let Some(display) = map_real_match(target, range) {
+            return Ok(Some(display));
+        }
+        match direction {
+            Direction::Forward => {
+                cursor = range.end.get().max(cursor.saturating_add(1));
+                if cursor >= text.chars().count() {
+                    return Ok(None);
+                }
+            }
+            Direction::Backward => {
+                if range.start.get() == 0 {
+                    return Ok(None);
+                }
+                cursor = range.start.get();
+            }
+        }
     }
 }
 
@@ -183,30 +271,94 @@ fn search_all(
     limit: usize,
 ) -> Result<SteelVal, SteelErr> {
     let id = buffer_from_u64(buffer as u64);
-    let (length, text) = {
-        let editor = rt.editor.lock();
-        let target = editor.buffer(id).map_err(core_err)?;
-        (target.len(), target.text())
+    let editor = rt.editor.lock();
+    let target = editor.buffer(id).map_err(core_err)?;
+    let found: Vec<CharRange> = match target.point_region() {
+        Region::Real => {
+            let Some(start) = real_offset_after(target, CharPos::new(range.start)) else {
+                return Ok(vector(Vec::new()));
+            };
+            let Some(end) = real_offset_before(target, CharPos::new(range.end)) else {
+                return Ok(vector(Vec::new()));
+            };
+            let text = target.real_text();
+            search::find_all_in(
+                &text,
+                start.get(),
+                end.get(),
+                query,
+                case_sensitive,
+                mode,
+                limit,
+            )
+            .map_err(|error| err(invalid_regexp_message(error)))?
+            .into_iter()
+            .filter_map(|range| map_real_match(target, range))
+            .collect()
+        }
+        Region::Virtual(id) => {
+            let Some(span) = target.spans.get(id) else {
+                return Ok(vector(Vec::new()));
+            };
+            let Some(text) = target.span_text(id) else {
+                return Ok(vector(Vec::new()));
+            };
+            let offset = span.range.start.get();
+            let start = range.start.saturating_sub(offset).min(text.chars().count());
+            let end = range.end.saturating_sub(offset).min(text.chars().count());
+            search::find_all_in(&text, start, end, query, case_sensitive, mode, limit)
+                .map_err(|error| err(invalid_regexp_message(error)))?
+                .into_iter()
+                .map(|range| {
+                    CharRange::new(
+                        span.range.start + range.start.get(),
+                        span.range.start + range.end.get(),
+                    )
+                })
+                .collect()
+        }
     };
-    if range.start > range.end || range.end > length {
-        return Err(err("bad search range"));
-    }
-    let ranges = search::find_all_in(
-        &text,
-        range.start,
-        range.end,
-        query,
-        case_sensitive,
-        mode,
-        limit,
-    )
-    .map_err(|error| err(invalid_regexp_message(error)))?;
     Ok(vector(
-        ranges
+        found
             .into_iter()
             .map(|range| vector(vec![n(range.start.get()), n(range.end.get())]))
             .collect(),
     ))
+}
+
+/// Real offset that starts at or after a display position. A position inside a
+/// virtual span is moved to the span end, where real text resumes.
+fn real_offset_after(target: &Buffer, pos: CharPos) -> Option<RealPos> {
+    if let Some(real) = target.real_of_display(pos) {
+        return Some(real);
+    }
+    let span = target.spans.span_at(pos)?;
+    target.real_of_display(span.range.end)
+}
+
+/// Real offset that ends at or before a display position. A position inside a
+/// virtual span is moved back to the span start, where real text stops.
+fn real_offset_before(target: &Buffer, pos: CharPos) -> Option<RealPos> {
+    if let Some(real) = target.real_of_display(pos) {
+        return Some(real);
+    }
+    let span = target.spans.span_at(pos)?;
+    target.real_of_display(span.range.start)
+}
+
+/// Map a match in real text back to display positions. The match must sit in a
+/// single real segment; a match that jumps over a virtual span is rejected.
+fn map_real_match(target: &Buffer, range: CharRange) -> Option<CharRange> {
+    if range.start == range.end {
+        let pos = target.display_of_real(RealPos::new(range.start.get()), Bias::Before)?;
+        return Some(CharRange::new(pos, pos));
+    }
+    let start = target.display_of_real(RealPos::new(range.start.get()), Bias::After)?;
+    let end = target.display_of_real(RealPos::new(range.end.get()), Bias::Before)?;
+    if start >= end || target.spans.overlapping(start, end).next().is_some() {
+        return None;
+    }
+    Some(CharRange::new(start, end))
 }
 
 fn invalid_regexp_message(error: regex::Error) -> String {
