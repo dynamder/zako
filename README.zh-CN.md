@@ -135,7 +135,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `C-M-s` / `C-M-r` | 向前 / 向后 regexp 增量搜索（兜底：`M-x isearch-forward-regexp`） |
 | `M-%` / `C-M-%` | literal / regexp query-replace（`y`/`n`/`!`/`.`/`q`，兜底：`M-x query-replace`） |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | 打开 / 保存 / 另存为 |
-| `C-x C-c` | 保存并退出（`F10`、`Ctrl-Q` 兜底） |
+| `C-x C-c` | 保存并退出；丢弃未保存的 buffer 需要确认（`F10`、`Ctrl-Q` 连按两次强退） |
 | `C-x b` / `C-x k` | 切换 / 杀掉 buffer |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | 分屏 / 切窗口 / 关窗口 |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动 |

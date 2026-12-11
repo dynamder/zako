@@ -206,6 +206,8 @@ per-client writer thread
 - owner 线程仍是唯一执行 Scheme 的地方。
 - 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<ServerMessage>`。
 - 断开时从 registry 移除，并删除 context buffer（通过 owner 队列执行）。
+- session 退出（`ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）结束 daemon 进程：
+  连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
 
 ### 7.2 传输
 

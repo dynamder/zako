@@ -59,21 +59,25 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 实测：![](assets/2026-12-08-18-59-57-image.png)
   - 结论：时间对人类不可感知，体感是瞬间
 
-- [x] **A2 正常退出 `C-x C-c`**
+- [ ] **A2 正常退出 `C-x C-c`**
   
   - 操作：`*scratch*` 里输入几个字，按 `C-x C-c`。
-  - 期望：回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
-    已知限制：未关联文件的 buffer 被直接放弃、不提示——
-    确认这就是实际行为。
-  - 实测：![](assets/2026-12-08-19-00-45-image.png)![](assets/2026-12-08-19-01-04-image.png)
-  - 结论：通过，但是退出时是有prompt提示的
+  - 期望：先提示 `Save modified buffers? (y/n)`；直接 Enter 或非 `y`/`n` 回答会提示
+    `Quit canceled` 并留在编辑器；回答 `n` 后还要在
+    `Discard 1 unsaved buffer (*scratch*)? (yes/no)` 输入 `yes` 才退出。退出后
+    回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
+  - 实测：
+  - 结论：退出流程在 #12 修复后改写，需重测
 
-- [x] **A3 兜底退出**
+- [ ] **A3 兜底退出**
   
-  - 操作：重开，按 `F10`；再重开，按 `Ctrl-Q`。
-  - 期望：两条都直接退出并恢复终端，不保存、不提示（UI 层兜底，owner 卡住时 2 s 内也拆终端）。
-  - 实测：![](assets/2026-12-08-19-01-56-image.png)
-  - 结论：通过
+  - 操作：重开，按一次 `F10`；再按一次 `F10`。再用 `Ctrl-Q` 重做一遍。
+  - 期望：第一次按键只在底部提示
+    `Press F10 again to force quit; unsaved changes will be lost` 并保持运行；
+    1.5 s 内再按一次才直接退出并恢复终端，不保存（UI 层兜底，owner 卡住时
+    2 s 内也拆终端）。
+  - 实测：
+  - 结论：兜底退出改为双击强退，需重测
 
 - [x] **A4 panic 恢复（`--panic`）**
   

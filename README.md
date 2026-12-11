@@ -146,7 +146,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `C-M-s` / `C-M-r` | incremental regexp search forward / backward (fallback: `M-x isearch-forward-regexp`) |
 | `M-%` / `C-M-%` | query-replace literal / regexp (`y`/`n`/`!`/`.`/`q`, fallback: `M-x query-replace`) |
 | `C-x C-f` / `C-x C-s` / `C-x C-w` | open / save / save as |
-| `C-x C-c` | save and exit (`F10`, `Ctrl-Q` as fallback) |
+| `C-x C-c` | save and exit; discarding unsaved buffers needs confirmation (`F10`, `Ctrl-Q`: press twice to force quit) |
 | `C-x b` / `C-x k` | switch / kill buffer |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | split / select / delete window |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme |
