@@ -15,6 +15,9 @@ pub enum Command {
     Check,
     Ci,
     Dist,
+    Docs {
+        check: bool,
+    },
     Version,
     Fmt,
     Doctor,
@@ -100,6 +103,21 @@ impl Cli {
             "check" => bare(Command::Check, &before, &after, "check")?,
             "ci" => bare(Command::Ci, &before, &after, "ci")?,
             "dist" => bare(Command::Dist, &before, &after, "dist")?,
+            "docs" => {
+                reject(&after, "`--` 之后的参数")?;
+                let mut check = false;
+                for arg in &before {
+                    if arg == "--check" {
+                        check = true;
+                    } else {
+                        return Err(ParseError::UnexpectedArgs {
+                            args: vec![arg.clone()],
+                            context: "docs 只接受 --check".to_string(),
+                        });
+                    }
+                }
+                Command::Docs { check }
+            }
             "version" => bare(Command::Version, &before, &after, "version")?,
             "fmt" => bare(Command::Fmt, &before, &after, "fmt")?,
             "doctor" => bare(Command::Doctor, &before, &after, "doctor")?,
@@ -192,6 +210,7 @@ pub fn usage() -> &'static str {
   check                    rustfmt --check + clippy -D warnings
   ci                       check + test + lsp-smoke
   dist                     release 构建并打包发行归档到 dist/
+  docs [--check]           由 docs/*.md 生成 lisp/doc；--check 只校验是否最新
   version                  打印工作区版本
   fmt                      格式化整个工作区
   doctor                   打印工具链与环境诊断
@@ -310,5 +329,15 @@ mod tests {
     #[test]
     fn version_prints_the_workspace_version() {
         assert_eq!(parse(&["version"]).command, Command::Version);
+    }
+
+    #[test]
+    fn docs_accepts_an_optional_check_flag() {
+        assert_eq!(parse(&["docs"]).command, Command::Docs { check: false });
+        assert_eq!(
+            parse(&["docs", "--check"]).command,
+            Command::Docs { check: true }
+        );
+        assert!(Cli::parse(["docs".to_string(), "--bogus".to_string()]).is_err());
     }
 }

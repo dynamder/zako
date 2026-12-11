@@ -15,6 +15,19 @@
 (%define-face "fold" "gray" "" #f #t #f #f)
 (%define-face "virtual" "light-cyan" "" #f #t #f #f)
 
+;; Manual/help buffers use these; generated text only names them.
+(%define-face "doc-header" "gray" "" #f #f #f #f)
+(%define-face "doc-heading-1" "light-cyan" "" #t #f #f #f)
+(%define-face "doc-heading-2" "light-blue" "" #t #f #f #f)
+(%define-face "doc-heading-3" "light-blue" "" #f #t #f #f)
+(%define-face "doc-code" "green" "" #f #f #f #f)
+(%define-face "doc-link" "light-blue" "" #f #f #t #f)
+(%define-face "doc-strong" "" "" #t #f #f #f)
+(%define-face "doc-em" "" "" #f #t #f #f)
+(%define-face "doc-quote" "gray" "" #f #t #f #f)
+(%define-face "doc-table-header" "light-cyan" "" #t #f #f #f)
+(%define-face "doc-rule" "dark-gray" "" #f #f #f #f)
+
 ;; Diagnostics are underlined rather than recoloured: crossterm has no wavy
 ;; underline, so severity is carried by colour plus a solid underline.
 (%define-face "error" "light-red" "" #f #f #t #f)

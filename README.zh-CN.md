@@ -107,6 +107,8 @@ cargo xtask ci
   只做 eval 的 CLI 客户端共享编辑器，每个 client 有私有 context buffer。
 - **无终端**——`--cli` REPL、`--batch`、彩色帧 dump，以及直接调用命令、断言
   buffer/窗口/face/光标的 Scheme 测试；不模拟按键。
+- **文档**——内置手册（`C-c h i`）以及 `describe-command`、`describe-key`、
+  `apropos`、键位绑定帮助。手册由 `docs/*.md` 生成，随 `lisp/doc` 分发。
 
 ## 配置
 
@@ -114,6 +116,9 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 当前目录 → 可执行文件所在目录及其祖先。`init.scm` 是组合根，每个文件自己
 `require`/`provide` 模块。改 `lisp/core/*.scm` 只需要重启。发布时 `lisp/` 要和
 二进制一起分发。
+
+手册数据在 `lisp/doc`。改 `docs/*.md` 后运行 `cargo xtask docs`；
+`cargo xtask docs --check` 校验生成物是否最新。
 
 用户配置在平台配置目录：
 
@@ -141,6 +146,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | 执行命令（支持前缀补全） |
+| `C-c h i` / `F1` | 打开手册 / 显示帮助 |
+| `C-c h f` / `C-c h k` / `C-c h a` / `C-c h b` | describe-command / describe-key / apropos / 键位绑定 |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | 跳到定义（需要先 `M-x lsp-start`） |
 | `C-j` | scm-mode：换行并缩进 |
@@ -168,6 +175,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 | `cargo xtask lsp-smoke` | 用 fake LSP server 验证诊断/定义/hover |
 | `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask docs [--check]` | 生成 / 校验内置手册 |
 | `cargo xtask dist` | release 构建并打包发行归档到 `dist/` |
 | `cargo xtask version` | 打印工作区版本 |
 | `cargo xtask fmt` | 格式化整个工作区 |
@@ -199,11 +207,15 @@ crates/zako-platform  STEEL_HOME、配置目录、daemon endpoint
 crates/zako           CLI 入口
 crates/zako-spike     历史 Steel/TUI spike，保留作终端行为回归参考
 xtask                 构建/测试/CI 驱动
-lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP）
+lisp/core             Scheme 用户态（命令循环、keymap、minibuffer、窗口、scm-mode、faces、LSP、手册阅读器）
+lisp/doc              生成的手册数据（来自 docs/*.md）
 lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LSP server
 ```
 
 ## 文档
+
+在 zako 里按 `C-c h i` 打开手册。手册源是 `docs/manual.md` 和各章文件，
+`cargo xtask docs` 把它们编译到 `lisp/doc`。
 
 - [设计](docs/design.md)
 - [架构与边界](docs/architecture.md)

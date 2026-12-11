@@ -30,6 +30,8 @@ pub enum CoreError {
     Virtual(#[from] VirtualError),
     #[error("virtual span {0} is read-only")]
     VirtualReadOnly(u32),
+    #[error("buffer is read-only")]
+    ReadOnly,
     #[error("edit does not belong to the requested region")]
     RegionMismatch,
     #[error("undo target is no longer valid")]

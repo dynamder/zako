@@ -54,6 +54,11 @@
 (define (delete-region start end) (%buffer-delete! (%current-buffer) start end))
 (define (buffer-modified? buffer) (%buffer-modified? buffer))
 (define (set-buffer-modified! buffer value) (%set-buffer-modified! buffer value))
+(define (buffer-read-only? buffer) (%buffer-read-only? buffer))
+(define (set-buffer-read-only! buffer value)
+  (%set-buffer-read-only! buffer value)
+  value)
+(define (set-buffer-text! buffer text) (%buffer-set-text! buffer text))
 (define (mark)
   (let ((position (%buffer-mark (%current-buffer))))
     (if (< position 0) #f position)))
@@ -74,7 +79,9 @@
 
 (provide
   beginning-of-line-position buffer-char-at buffer-file-name buffer-list
-  buffer-modified? buffer-name buffer-names buffer-size buffer-substring buffer-text
+  buffer-modified? buffer-name buffer-names buffer-read-only? buffer-size
+  buffer-substring buffer-text
   char-line current-buffer current-line-index delete-region find-buffer
   get-buffer-create goto-char insert kill-buffer-object line-bounds
-  line-number-at-pos mark point point-max region set-buffer set-buffer-file-name!)
+  line-number-at-pos mark point point-max region set-buffer set-buffer-file-name!
+  set-buffer-modified! set-buffer-read-only! set-buffer-text!)

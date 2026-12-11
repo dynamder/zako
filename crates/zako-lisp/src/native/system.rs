@@ -8,10 +8,17 @@ use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
 
 use super::register::prim;
-use super::{b, s, vector};
+use super::{b, err, s, vector};
 use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
+    prim(engine, &rt, "%doc-dir", |rt| {
+        move || -> Result<String, steel::SteelErr> {
+            rt.doc_dir()
+                .map(|dir| dir.to_string_lossy().replace('\\', "/"))
+                .ok_or_else(|| err("documentation is not available"))
+        }
+    });
     prim(engine, &rt, "%extension-status", |rt| {
         move |name: String| -> SteelVal {
             match rt.extension_status(&name) {

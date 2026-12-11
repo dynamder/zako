@@ -186,4 +186,4 @@
   electric-pair-close-skip? electric-pair-delete-backward
   electric-pair-insert-char electric-pair-mode fundamental-mode
   indent-line-function major-mode maybe-set-auto-mode-for-name
-  minor-mode-enabled? mode-name scm-mode set-auto-mode)
+  minor-mode-enabled? mode-name scm-mode set-auto-mode set-major-mode!)

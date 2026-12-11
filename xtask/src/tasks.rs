@@ -1,5 +1,6 @@
 use crate::cli::Command;
 use crate::dist;
+use crate::docs;
 use crate::doctor;
 use crate::lsp_smoke;
 use crate::process;
@@ -26,6 +27,7 @@ pub fn execute(command: Command, offline: bool, locked: bool, release: bool) -> 
         Command::Check => check(&workspace),
         Command::Ci => ci(&workspace),
         Command::Dist => dist::run(&workspace),
+        Command::Docs { check } => docs::run(&workspace, check),
         Command::Version => version(),
         Command::Fmt => fmt(&workspace),
         Command::Doctor => doctor::run(&workspace),
@@ -130,6 +132,7 @@ pub fn check(workspace: &Workspace) -> Result<(), String> {
 
 pub fn ci(workspace: &Workspace) -> Result<(), String> {
     check(workspace)?;
+    docs::run(workspace, true)?;
     test(workspace, false, &[], &[])?;
     lsp_smoke::run(workspace)?;
     println!("==> CI 全部通过");

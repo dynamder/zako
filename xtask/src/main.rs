@@ -1,5 +1,6 @@
 mod cli;
 mod dist;
+mod docs;
 mod doctor;
 mod lsp_smoke;
 mod process;

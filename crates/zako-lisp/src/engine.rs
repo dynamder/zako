@@ -90,6 +90,7 @@ pub fn create_engine(runtime: &Arc<Runtime>) -> Engine {
 pub fn bootstrap(runtime: &Arc<Runtime>, core_dir: Option<&Path>) -> Result<Engine, String> {
     let mut engine = create_engine(runtime);
     let dir = resolve_core_dir(core_dir)?;
+    runtime.set_core_dir(&dir);
     load_core_from(&mut engine, &dir)?;
     for extension in runtime.extensions() {
         if let Err(error) = extension.load(&mut engine, &dir) {

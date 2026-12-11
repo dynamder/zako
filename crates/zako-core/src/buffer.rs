@@ -67,6 +67,8 @@ pub struct Buffer {
     pub spans: VirtualSet,
     pub undo: UndoLog,
     pub modified: bool,
+    /// Rejects text changes while still allowing buffer metadata and saving.
+    pub read_only: bool,
     /// Fingerprint of the file as last read or written; `None` when the buffer
     /// has never observed its file on disk.
     pub disk: Option<DiskStamp>,
@@ -115,6 +117,7 @@ impl Buffer {
             spans: VirtualSet::default(),
             undo: UndoLog::default(),
             modified: false,
+            read_only: false,
             disk: None,
             version: 0,
             source_version: 0,
@@ -155,6 +158,22 @@ impl Buffer {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+    }
+
+    fn ensure_writable(&self) -> Result<()> {
+        if self.read_only {
+            Err(CoreError::ReadOnly)
+        } else {
+            Ok(())
+        }
     }
 
     /// Position one past the last char.
@@ -617,6 +636,7 @@ impl Buffer {
     }
 
     pub fn insert_region(&mut self, pos: CharPos, text: &str, region: Region) -> Result<CharPos> {
+        self.ensure_writable()?;
         if pos > self.end() {
             return Err(CoreError::OutOfRange {
                 pos: pos.get(),
@@ -679,6 +699,7 @@ impl Buffer {
     /// Display-space delete used by language-server batches and legacy callers.
     /// User commands should pass an explicit region to [`Buffer::delete_region`].
     pub fn delete(&mut self, start: CharPos, end: CharPos) -> Result<String> {
+        self.ensure_writable()?;
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
                 start: start.get(),
@@ -699,6 +720,7 @@ impl Buffer {
         end: CharPos,
         region: Region,
     ) -> Result<String> {
+        self.ensure_writable()?;
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
                 start: start.get(),
@@ -849,6 +871,7 @@ impl Buffer {
         face: Option<FaceId>,
         access: VirtualAccess,
     ) -> Result<SpanId> {
+        self.ensure_writable()?;
         if at > self.end() {
             return Err(CoreError::OutOfRange {
                 pos: at.get(),
@@ -884,6 +907,7 @@ impl Buffer {
         face: Option<FaceId>,
         access: VirtualAccess,
     ) -> Result<SpanId> {
+        self.ensure_writable()?;
         if source_start > source_end || source_end.get() > self.source_len() {
             return Err(CoreError::RegionMismatch);
         }
@@ -943,6 +967,7 @@ impl Buffer {
     /// `Replace` stand-in is swapped back for its hidden source text. Source
     /// text itself is unchanged.
     pub fn remove_span(&mut self, id: SpanId) -> Result<()> {
+        self.ensure_writable()?;
         let span = self
             .spans
             .remove(id)
@@ -1063,6 +1088,7 @@ impl Buffer {
     /// Apply a checked batch as one undo group. Edits are applied backwards so
     /// earlier character positions stay valid.
     pub fn apply_edits(&mut self, edits: &[TextEdit]) -> Result<()> {
+        self.ensure_writable()?;
         self.check_edits(edits)?;
         if edits.is_empty() {
             return Ok(());
@@ -1139,6 +1165,7 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> Result<Option<CharPos>> {
+        self.ensure_writable()?;
         let Some(group) = self.undo.undo() else {
             return Ok(None);
         };
@@ -1156,6 +1183,7 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> Result<Option<CharPos>> {
+        self.ensure_writable()?;
         let Some(group) = self.undo.redo() else {
             return Ok(None);
         };
@@ -1746,6 +1774,7 @@ impl Buffer {
     }
 
     pub fn insert_file(&mut self, path: &Path) -> Result<usize> {
+        self.ensure_writable()?;
         let data = encoding::read_file(path)?;
         let point = self.point;
         self.insert(point, &data.text)
@@ -2666,5 +2695,27 @@ mod tests {
         assert!(matches!(buffer.undo(), Err(CoreError::StaleUndoTarget)));
         assert_eq!(buffer.text(), text);
         assert!(buffer.can_undo());
+    }
+
+    #[test]
+    fn read_only_rejects_edits_but_allows_generated_text() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        buffer.set_read_only(true);
+
+        assert!(matches!(buffer.insert(p(0), "x"), Err(CoreError::ReadOnly)));
+        assert!(matches!(
+            buffer.delete(p(0), p(1)),
+            Err(CoreError::ReadOnly)
+        ));
+        assert!(matches!(buffer.undo(), Err(CoreError::ReadOnly)));
+        assert_eq!(buffer.text(), "abc");
+
+        buffer.set_text("rendered");
+        assert_eq!(buffer.text(), "rendered");
+        assert!(buffer.is_read_only());
+
+        buffer.set_read_only(false);
+        buffer.insert(p(0), "new ").unwrap();
+        assert_eq!(buffer.text(), "new rendered");
     }
 }

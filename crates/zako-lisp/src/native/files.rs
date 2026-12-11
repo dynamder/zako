@@ -38,6 +38,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%file-exists?", |path: String| -> bool {
         Path::new(&path).exists()
     });
+    engine.register_fn("%read-file", |path: String| -> Result<String, SteelErr> {
+        std::fs::read_to_string(&path).map_err(io_err)
+    });
     engine.register_fn("%file-directory?", |path: String| -> bool {
         Path::new(&path).is_dir()
     });

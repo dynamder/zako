@@ -308,6 +308,39 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(())
         }
     });
+    prim(engine, &rt, "%buffer-read-only?", |rt| {
+        move |id: usize| -> Result<bool, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            Ok(rt
+                .editor
+                .lock()
+                .buffer(id)
+                .map_err(core_err)?
+                .is_read_only())
+        }
+    });
+    prim(engine, &rt, "%set-buffer-read-only!", |rt| {
+        move |id: usize, read_only: bool| -> Result<(), SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            rt.editor
+                .lock()
+                .buffer_mut(id)
+                .map_err(core_err)?
+                .set_read_only(read_only);
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%buffer-set-text!", |rt| {
+        move |id: usize, text: String| -> Result<(), SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            rt.editor
+                .lock()
+                .buffer_mut(id)
+                .map_err(core_err)?
+                .set_text(&text);
+            Ok(())
+        }
+    });
     prim(engine, &rt, "%buffer-line-count", |rt| {
         move |id: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;

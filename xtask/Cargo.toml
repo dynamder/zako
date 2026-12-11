@@ -11,3 +11,5 @@ name = "xtask"
 path = "src/main.rs"
 
 [dependencies]
+pulldown-cmark = { version = "0.13.4", default-features = false }
+unicode-width.workspace = true

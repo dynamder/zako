@@ -116,6 +116,9 @@ Add `--offline` to any xtask command when building without network access.
   each client gets a private context buffer.
 - **Headless** — `--cli` REPL, `--batch`, colored frame dumps, and command-level
   Scheme tests that assert buffers, windows, faces and cursors, without key simulation.
+- **Documentation** — an in-editor manual (`C-c h i`) plus `describe-command`,
+  `describe-key`, `apropos` and key-binding help. The manual is generated from
+  `docs/*.md` and shipped in `lisp/doc`.
 
 ## Configuration
 
@@ -124,6 +127,9 @@ The Scheme core is not embedded in the binary. At startup zako searches for
 executable's directory and its ancestors. `init.scm` is the composition root, and
 every file `require`s/`provide`s its own modules. Editing `lisp/core/*.scm` needs
 only a restart. When distributing zako, ship `lisp/` next to the binary.
+
+The manual lives in `lisp/doc`. Edit `docs/*.md`, then run `cargo xtask docs`;
+`cargo xtask docs --check` verifies the generated files are current.
 
 User configuration lives in the platform config directory:
 
@@ -151,6 +157,8 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
 | `M-x` | run command (prefix completion) |
+| `C-c h i` / `F1` | open the manual / show help |
+| `C-c h f` / `C-c h k` / `C-c h a` / `C-c h b` | describe command / key / apropos / bindings |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | go to definition (start LSP with `M-x lsp-start` first) |
 | `C-j` | scm-mode: newline and indent |
@@ -178,6 +186,7 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 | `cargo xtask lsp-smoke` | diagnostics/definition/hover against a fake LSP server |
 | `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask docs [--check]` | generate / verify the in-editor manual |
 | `cargo xtask dist` | build a release archive under `dist/` |
 | `cargo xtask version` | print the workspace version |
 | `cargo xtask fmt` | format the whole workspace |
@@ -212,11 +221,15 @@ crates/zako-platform  STEEL_HOME, config dirs, daemon endpoint
 crates/zako           CLI entry point
 crates/zako-spike     historical Steel/TUI spikes, kept as terminal regressions
 xtask                 build/test/CI driver
-lisp/core             Scheme userspace (command loop, keymap, minibuffer, windows, scm-mode, faces, LSP)
+lisp/core             Scheme userspace (command loop, keymap, minibuffer, windows, scm-mode, faces, LSP, manual reader)
+lisp/doc              generated manual data (from docs/*.md)
 lisp/tests            feature-grouped Scheme behavior scripts, fixtures, fake LSP servers
 ```
 
 ## Documentation
+
+In zako, `C-c h i` opens the manual. The manual source is `docs/manual.md` plus the
+chapter files; `cargo xtask docs` compiles them into `lisp/doc`.
 
 - [Design](docs/design.md)
 - [Architecture and boundaries](docs/architecture.md)

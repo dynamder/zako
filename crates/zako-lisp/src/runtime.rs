@@ -2,7 +2,7 @@
 //! the editor, read input and publish frames.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -65,6 +65,9 @@ pub struct Runtime {
     /// Session working directory. Natives resolve relative paths against this
     /// instead of the process cwd, so sessions can be isolated later.
     pub cwd: PathBuf,
+    /// Directory holding the generated manual (`lisp/doc`); set once the core
+    /// directory is resolved.
+    doc_dir: Mutex<Option<PathBuf>>,
     /// Evals waiting for the command loop, in arrival order.
     pending_eval: Mutex<VecDeque<PendingRequest>>,
     /// Eval most recently taken from the queue; `reply_eval` targets it even
@@ -124,6 +127,7 @@ impl Runtime {
             quit,
             committed_version: AtomicU64::new(0),
             cwd,
+            doc_dir: Mutex::new(None),
             pending_eval: Mutex::new(VecDeque::new()),
             current_eval: Mutex::new(None),
             rejected: Mutex::new(HashSet::new()),
@@ -148,6 +152,16 @@ impl Runtime {
             topic: topic.into(),
             payload: payload.into(),
         });
+    }
+
+    /// Remember where the generated manual lives. `core_dir` is `lisp/core`, so
+    /// the manual is its sibling `lisp/doc`.
+    pub fn set_core_dir(&self, core_dir: &Path) {
+        *self.doc_dir.lock() = core_dir.parent().map(|dir| dir.join("doc"));
+    }
+
+    pub fn doc_dir(&self) -> Option<PathBuf> {
+        self.doc_dir.lock().clone()
     }
 
     pub fn set_minibuffer(&self, state: Option<(String, String)>) {

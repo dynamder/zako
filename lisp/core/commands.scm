@@ -65,16 +65,20 @@
 
 (define (self-insert-key key)
   (let ((character (%key-char key)))
-    (if (string=? character "")
-        #f
-        (begin
-          ;; A run of self-inserts shares one undo group; the first character
-          ;; after another command starts a fresh group.
-          (if (not (eq? (last-command) 'self-insert-command))
-              (undo-boundary))
-          (self-insert character)
-          (record-command! 'self-insert-command)
-          #t))))
+    (cond
+      ((string=? character "") #f)
+      ((buffer-read-only? (current-buffer))
+       (message "Buffer is read-only")
+       #t)
+      (else
+       (begin
+         ;; A run of self-inserts shares one undo group; the first character
+         ;; after another command starts a fresh group.
+         (if (not (eq? (last-command) 'self-insert-command))
+             (undo-boundary))
+         (self-insert character)
+         (record-command! 'self-insert-command)
+         #t)))))
 
 (define (handle-key key)
   (clear-echo)
@@ -108,10 +112,13 @@
       ((string=? kind "resize")
        (%resize-frame! (vector-ref event 1) (vector-ref event 2)))
       ((string=? kind "paste")
-       (undo-boundary)
-       (clear-echo)
-       (insert (vector-ref event 1))
-       (record-command! 'paste))
+       (if (buffer-read-only? (current-buffer))
+           (message "Buffer is read-only")
+           (begin
+             (undo-boundary)
+             (clear-echo)
+             (insert (vector-ref event 1))
+             (record-command! 'paste))))
       ((string=? kind "quit") (zako-quit))
       ((string=? kind "interrupt") (message "Quit"))
       ((string=? kind "focus") #f)
