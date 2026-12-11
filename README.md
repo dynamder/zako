@@ -244,6 +244,11 @@ architecture, language internals, testing, and collaboration. The source is
 - [Language architecture](docs/language-architecture.md)
 - [Testing](docs/testing.md)
 - [Collaboration and the session daemon](docs/collaboration.md)
+- Implementation notes: [search](docs/isearch-internals.md),
+  [replace](docs/query-replace-internals.md),
+  [kill ring](docs/kill-ring-internals.md),
+  [virtual content](docs/virtual-content-internals.md),
+  [scm-mode](docs/scm-mode-internals.md)
 - [Manual acceptance checklist](docs/acceptance.md)
 
 The design, architecture, and testing docs are currently written in Chinese.

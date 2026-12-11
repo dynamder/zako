@@ -5,13 +5,13 @@
 共用。
 
 这一章按“启动命令、逐匹配按键、point 落点、大小写、regexp 替换串”的顺序说明。
-与 Emacs 的差异集中列在最后，便于你判断哪些习惯需要调整。
+与 Emacs 的差异集中列在最后。实现分层、新增原语和 undo 细节见 Hacking 中的
+[替换实现](query-replace-internals.md)。
 
 ## 1. 行为约定
 
 - 从 point 开始向前替换，不自动回绕；到 buffer 末尾停止。
 - 每次替换、跳过都让 point 前进，零宽匹配也必须前进，不能原地打转。
-- 替换是 `delete-region` + `insert`，不引入新的文本编辑原语；undo 仍走现有机制。
 - 当前匹配用 `isearch` face 高亮；退出时移除。
 - 所有退出路径（完成、q、C-g、异常）都清理 overlay 和 echo。
 
@@ -55,14 +55,7 @@ Emacs 的实测结果：
 - `y` 后 point 在替换文本末尾；`n` 后 point 在跳过匹配的末尾。
 - `q` / `RET` 退出时 point 停在当前（未处理）匹配的末尾。
 - `.` 后 point 在替换末尾；`!` 后 point 在最后一次替换末尾。
-- 空匹配（零宽）必须显式前进一个字符，否则重复匹配同一位置。
-
-实现约定：
-
-- 找到匹配后先把 point 放到匹配 end，再高亮并提示。
-- 替换：`goto-char start` → `delete-region` → `insert TO`，point 自然落在 TO 末尾。
-- 跳过：`search-start = match end`；零宽匹配则 `match start + 1`。
-- 替换空匹配且 TO 为空：`search-start = match start + 1`；否则用插入后的 point。
+- 空匹配（零宽）也会前进一个字符，不会在同一位置反复停下。
 
 ## 5. 大小写保持（literal only）
 
@@ -119,42 +112,3 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 | `\,` | Lisp 求值 | 报错 | 不在当前安全模型内 |
 | region / 反向 / delimited | 支持 | 只做 point 到末尾的向前替换 | 先固定最小可用闭环 |
 | lazy highlight | 高亮其他匹配 | 只高亮当前匹配 | query-replace 未做；isearch 已做可见范围 lazy highlight |
-
-## 8. 分层与实现
-
-```
-┌──────────────────────────────────────────────┐
-│ Scheme: query-replace.scm                    │
-│  提示 / 键循环 / 大小写 / 展开 / undo boundary │
-├──────────────────────────────────────────────┤
-│ Rust 原语                                     │
-│  %buffer-search-*（复用）                     │
-│  %buffer-regexp-groups（新增）                │
-└──────────────────────────────────────────────┘
-```
-
-| 文件 | 内容 |
-|---|---|
-| `lisp/core/query-replace.scm` | 命令、循环、大小写、展开、业务函数 |
-| `lisp/core/init.scm` | `M-%` / `C-M-%` 绑定、加载模块 |
-| `crates/zako-lisp/src/search.rs` | `groups_at` 与单测 |
-| `crates/zako-lisp/src/native/search.rs` | `%buffer-regexp-groups` |
-| `lisp/tests/search/query-replace.scm` | 大小写/展开/全量替换断言 |
-| `crates/zako/tests/tui/main.rs` | 真按键的 query-replace 用例 |
-
-### 8.1 新增原语
-
-```scheme
-(%buffer-regexp-groups BUFFER START END PATTERN CASE-SENSITIVE?)
-  ; => #(FULL GROUP1 ...) | #()
-```
-
-- 在 `START`/`END` 处必须正好匹配 `PATTERN`；不匹配返回空 vector。
-- 未参与匹配的组返回 `""`。
-- 非法 regexp 返回 `Invalid regexp: ...` 错误。
-
-### 8.2 undo
-
-- 每个交互匹配提示前调用 `undo-boundary`；一次 `y`/`.` 的替换自成一个 undo 组。
-- `!` 的自动批量替换不再插 boundary，整批作为一组。
-- `q`/`RET` 之前已完成的替换保留；退出后 `C-x u` 逐组撤销。

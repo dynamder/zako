@@ -16,10 +16,15 @@
 
 ## Hacking zako
 
-这一部分收设计、架构和测试说明，面向想改 zako 本身的读者。
+这一部分收设计、架构、测试和各功能的实现说明，面向想改 zako 本身的读者。
 
 - [zako 的设计](design.md)
 - [架构：边界、Model/View 与客户端](architecture.md)
 - [语言架构：tree-sitter、query/consumer 与 LSP](language-architecture.md)
 - [测试策略：原语、命令与显示](testing.md)
 - [协作模型：单会话、CLI 与私有 context buffer](collaboration.md)
+- [搜索实现](isearch-internals.md)
+- [替换实现](query-replace-internals.md)
+- [kill ring 实现](kill-ring-internals.md)
+- [虚拟内容实现](virtual-content-internals.md)
+- [scm-mode 实现](scm-mode-internals.md)

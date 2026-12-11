@@ -1,87 +1,20 @@
 # scm-mode：编辑 Scheme
 
 `.scm`、`.ss`、`.sld`、`.sls` 文件自动进入 `scm-mode`。它提供缩进、括号配对、
-sexp/defun 导航、注释切换和求值命令；语法高亮由 tree-sitter 提供，相关分层见
-[`language-architecture.md`](language-architecture.md)。
+sexp/defun 导航、注释切换和求值命令；语法高亮由 tree-sitter 提供。
 
-这一章先说明 Steel 的编译单元约束和文件分层，再按日常编辑顺序讲缩进、括号、
-结构移动、注释与求值。最后是测试命令。
+这一章按日常编辑顺序讲缩进、括号、结构移动、注释与求值。Steel 编译单元约束、
+文件分层、通用语法原语和测试见 Hacking 中的 [scm-mode 实现](scm-mode-internals.md)。
 
-## 1. 编译单元约束
+## 1. 编辑行为
 
-实测 Steel 0.8.3 的顶层引用在编译期解析。`load` 一个新单元会创建新的顶层
-binding，**旧单元里已经编译好的调用点不会更新**：
-
-```scheme
-;; a.scm
-(define (foo) 1)
-(define (caller) (foo))
-;; b.scm
-(define (foo) 2)
-;; load b 之后
-(caller)        ; => 1（旧绑定）
-((eval 'foo))   ; => 2（最新绑定）
-```
-
-因此设计分三层：
-
-- **命令级**：keymap 存 symbol；命令表存 `(symbol doc function)`，优先调用闭包，
-  缺函数时才回退到 `(eval symbol)`。`C-x C-e` / `load-file` 重定义命令后，M-x 和
-  键位立即生效。
-- **编辑模式级**：`scm.scm` 作为新文件加载时，内部函数互相引用的是同一代定义，
-  所以新增/修改 mode 命令是自洽的。
-- **核心 helper/macro 级**：已经在运行的旧代码不会更新，必须重启进程。真正的
-  generation-swap 热重载留到以后，当前不把它伪装成可用。
-
-## 2. 分层与文件
-
-```
-crates/zako-lang/src/sexp.rs            tree-sitter 之上的 sexp 原语：位置、配对、defun、check-parens
-crates/zako-lang/src/tree.rs            共享的 byte/char 换算与节点查找
-crates/zako-lisp/src/native/syntax.rs   %parse-partial-sexp / %scan-sexps / %matching-paren
-                                        %defun-bounds / %check-parens
-lisp/core/keymap.scm                    global + buffer-local keymap
-lisp/core/modes.scm                     major/minor mode、electric-pair/indent
-lisp/core/scm.scm                       缩进、sexp 导航、注释、求值命令、scm-mode-map
-```
-
-`scm-mode` 是模式函数名，文件是 `lisp/core/scm.scm`；`scheme-mode` 和裸 `scm`
-保留为别名。`.scm`、`.ss`、`.sld`、`.sls` 自动进入 `scm-mode`。
-
-`set-auto-mode` 优先看 visited file；没有文件时退回 buffer 名。新建 buffer 时
-（`switch-to-buffer` / `C-x b`）会按名字推断一次，所以新建 `foo.scm` 直接是
-`scm-mode`。`write-file` 把 fundamental buffer 存成 `.scm` 后也会补一次推断；
-已经显式选过模式的 buffer 不会被覆盖。这与 Emacs“只看 visited file”略有不同，
-是有意为 dogfooding 放宽的。
-
-## 3. 通用原语
-
-`%parse-partial-sexp` 返回一个向量：
-
-```
-[depth, innermost-open, in-string, in-comment,
- arg-index, first-arg, head, head-is-list]
-```
-
-- `arg-index`：innermost list 中 head 之后已经完成的 datum 数。
-- `first-arg`：head 之后第一个参数的 char 位置，没有则为 -1。
-- `head`：开括号后的 symbol；头部是列表/字符串时为空。
-- 所有构造（`;`、嵌套 `#| |#`、`#;`、字符串转义、`#(...)`、`#u8(...)`、
-  `'`/`` ` ``/`,`/`,@`、`[]`、`#\`、`|...|`）由 tree-sitter grammar 识别；
-  native 只把树上的位置换算成 char index，不再维护第二套扫描器。
-
-`%scan-sexps` 前后移动，`%matching-paren` 匹配括号，`%defun-bounds` 取 point 所在
-顶层 form，`%check-parens` 返回第一个不平衡位置。所有位置都是 char index。
-
-## 4. 编辑行为
-
-### 4.1 local keymap
+### 1.1 local keymap
 
 keymap 是可变 vector：`#(keymap ALIST)`。`use-local-map` 设置 buffer-local
 `*local-keymap*`；查找顺序 local → global，prefix 判断取并集。`set-major-mode!`
 会先清掉 local map，再由 mode body 安装。
 
-### 4.2 缩进
+### 1.2 缩进
 
 TAB 调用 buffer-local `indent-line-function`。`scm-indent-line` 的规则：
 
@@ -100,7 +33,7 @@ TAB 调用 buffer-local `indent-line-function`。`scm-indent-line` 的规则：
 绑定列表、参数列表由内层括号递归处理，不需要为 `let` 单独写规则。
 `indent-line` 会保留 point 相对代码的位置；行首闭括号行会自动对齐开括号。
 
-### 4.3 RET / C-j
+### 1.3 RET / C-j
 
 Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 
@@ -114,13 +47,12 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 - 不希望 Enter 自动缩进时，`M-x electric-indent-mode` 关掉即可；`C-j` 仍然显式缩进。
   字符串/注释里 `scm-indent-column` 返回 `#f`，Enter 和 `C-j` 都不会动缩进。
 
-### 4.4 electric-pair-mode
+### 1.4 electric-pair-mode
 
 `(`、`[`、`"` 配对；输入闭括号时若下一个字符相同则跳过；Backspace 在成对括号
-之间删除一对；字符串和注释里不配对。配对判断使用 `%parse-partial-sexp`，不靠
-行首猜测。
+之间删除一对；字符串和注释里不配对。配对判断基于语法状态，不靠行首猜测。
 
-### 4.5 结构编辑与注释
+### 1.5 结构编辑与注释
 
 - `C-M-f/b` forward/backward-sexp，`C-M-k` kill-sexp，`C-M-a/e` defun 首尾，
   `C-M-h` mark-defun，`C-M-SPC` mark-sexp。
@@ -128,7 +60,7 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 - `C-c C-k` check-parens，报第一个不平衡位置并跳过去；`C-c C-p` 跳到匹配括号；
   `C-c C-i` 缩进 region。
 
-## 5. 求值
+## 2. 求值
 
 | 键 | 命令 | 说明 |
 |---|---|---|
@@ -144,20 +76,8 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 
 - `(define-command foo ...)` 重新求值后，M-x 和键位调用新函数；
 - `load-file` 重新注册的命令也立即生效；
-- **但**已被其他函数直接调用的 helper/macro 不会因为 `load` 而改变，见第 1 节。
+- **但**已被其他函数直接调用的 helper/macro 不会因为 `load` 而改变，见 [scm-mode 实现](scm-mode-internals.md) 的编译单元约束。
 
 `*scratch*` 启动即 `scm-mode`；`C-x C-e` / `C-M-x` 的结果进 echo area，错误
 显示 `Eval error at line N: ...`。`load-file` 错误进 echo，完整 Steel span 仍由
 Steel 自己给出。
-
-## 6. 测试
-
-```powershell
-cargo xtask test --offline
-cargo xtask run -- --batch lisp\tests\scm-test.scm
-cargo xtask run -- --load lisp\tests\harness.scm --load lisp\tests\scm-mode\newline-indent.scm
-```
-
-`scm-test.scm` 覆盖：local keymap、缩进（define/let/if/cond/闭括号）、electric
-pair、注释、sexp 导航、eval-defun、eval-last-sexp、check-parens、auto-mode。
-`crates/zako/tests/headless/scheme.rs` 把它们和现有 core/key 回放一起跑。

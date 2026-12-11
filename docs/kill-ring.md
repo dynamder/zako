@@ -4,8 +4,9 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 放进 ring，`C-y` 取回最近一项，`M-y` 继续向前翻。连续 kill 会自动合并成一条，
 所以“杀一行再杀一个词”通常只占一个历史条目。
 
-这一章说明 ring 的内容、常用命令、合并规则和 `yank-pop` 的使用条件。寄存器、
-矩形操作和系统剪贴板暂无内置支持。
+这一章说明 ring 的内容、常用命令、合并规则和 `yank-pop` 的使用条件。数据模型、
+Scheme API 和文件依赖见 Hacking 中的 [kill ring 实现](kill-ring-internals.md)。
+寄存器、矩形操作和系统剪贴板暂无内置支持。
 
 ## 1. 行为约定
 
@@ -15,34 +16,8 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 - 空 ring 上 `yank` 必须报错，不能静默插入空串。
 - 空字符串 kill 不进入 ring（Emacs 在空 region / buffer 尾会留下空条目，这里有意
   跳过）。
-- 全部逻辑在 Scheme；Rust 只提供 buffer、mark、substring、insert、delete 原语。
 
-## 2. 数据模型
-
-| 状态 | 形态 | 说明 |
-|---|---|---|
-| `kill-ring` | 字符串 list，队首最新 | `(kill-ring)` 只读访问 |
-| `kill-ring-max` | box，默认 120 | `(set-kill-ring-max! n)` 最小 1；下次 `kill-new` 时截断 |
-| `kill-do-not-save-duplicates` | box，默认 `#f` | 非 `#f` 时，与队首相同的 kill 不重复入 ring |
-| `kill-ring-version` | box，整数 | 每次 ring 变更 +1，用来拒绝过期 yank 会话 |
-| yank 会话 | `#(buffer start end index text version)` | 仅 `yank` / `yank-pop` 使用 |
-
-`kill-ring-ref` 越界返回 `#f`。重复项默认**保留**（与 Emacs 的
-`kill-do-not-save-duplicates` 默认值一致）；只有把该 option 打开时才跳过队首重复。
-
-## 3. API
-
-| 函数 | 行为 |
-|---|---|
-| `(kill-new text)` | 空串忽略；按 option 跳过队首重复；否则入队首并按上限截断 |
-| `(kill-append text before?)` | 与队首拼接；`before?` 为真时前插，否则后接 |
-| `(kill-ring)` | 当前 ring（最新在前） |
-| `(kill-ring-ref index)` | 取第 index 项（0 = 最新） |
-| `(kill-ring-max)` / `(set-kill-ring-max! n)` | 读/写上限 |
-| `(kill-do-not-save-duplicates)` / `(set-kill-do-not-save-duplicates! v)` | 读/写去重 option |
-| `(kill-ring-version)` | 版本号，供会话校验 |
-
-## 4. 命令
+## 2. 命令
 
 | 键 | 命令 | 行为 |
 |---|---|---|
@@ -56,7 +31,7 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 | `M-y` | `yank-pop` | 把上一次 yank 替换成更旧的一项，末尾回绕 |
 | `C-M-k` | `kill-sexp` | scm-mode 下向前杀一个 sexp，走同一套 kill 链规则 |
 
-### 4.1 连续 kill 合并（Emacs 语义）
+### 2.1 连续 kill 合并（Emacs 语义）
 
 采用 Emacs `kill-region` 的做法：任何 kill 命令成功删除文本后，把 `this-command`
 归一为 `kill-region`；命令循环结束时它成为 `last-command`。下一条命令只检查
@@ -76,7 +51,7 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 `kill-new` 默认保留重复项；把 `kill-do-not-save-duplicates` 设为真时，与队首相同的
 文本会被跳过（Emacs 只比较队首）。
 
-### 4.2 yank-pop
+### 2.2 yank-pop
 
 - 只有紧跟在 `yank` / `yank-pop` 之后、且以下条件全部成立时才有效：同一 buffer、
   point 仍是上次插入的末尾、插入区间文本未变、ring 版本未变。否则报
@@ -86,7 +61,7 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 - ring 只有一项时提示 `Kill ring has only one entry`，不改 buffer。
 - 替换后 point 停在新文本末尾，mark 停在新文本起点。
 
-### 4.3 undo
+### 2.3 undo
 
 - 每条 kill 命令各自一个 undo 组（命令循环统一 boundary）。
 - `yank` 与随后的 `yank-pop` 共享一个 undo 组：`run-command` 对 `yank-pop` 跳过
@@ -96,21 +71,11 @@ kill ring 是所有 buffer 共用的一份剪切历史。`C-w`、`C-k`、`M-d` �
 - 通过 `M-x yank-pop` 调用时，`execute-extended-command` 自己的 boundary 已经切开了
   上一组；这是已知边界，不影响按键路径。
 
-## 5. 文件与依赖
-
-- `lisp/core/kill-ring.scm`：ring 数据与 API，只依赖 `util.scm`。
-- `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令。
-- `buffer.scm`：新增 `(mark)` 包装 `%buffer-mark`（无 mark 返回 `#f`），用于判断 kill 方向。
-- `scm.scm`：`kill-sexp` 调用 `kill-text`，与其他 kill 命令共用合并规则。
-- `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d` / `M-Backspace` / `C-M-w`。
-
-加载顺序：`minibuffer → kill-ring → commands → … → scm`。
-
-## 6. 与 Emacs 的差异
+## 3. 与 Emacs 的差异
 
 - 没有 text properties / `yank-handler`，因此 yank 后不恢复字体、只恢复文本。
-- `yank-pop` 的有效性由 yank 会话（位置、文本、ring 版本）判断，而不是只比较
-  `last-command = yank`；效果更严格，也便于直接调用命令函数的测试。
+- `M-y` 的有效性检查比 Emacs 更严格：除了命令顺序，还要求 buffer 和插入区间
+  未被改动；不满足时提示 `Previous command was not a yank`。
 - 空字符串 kill 会被忽略；Emacs 31 在 buffer 尾按 `M-d` 会往 ring 里放一个空串。
 - `kill-region` 杀完直接清掉 mark（用于模拟 Emacs 的 deactivate），而不是保留一个
   inactive mark。

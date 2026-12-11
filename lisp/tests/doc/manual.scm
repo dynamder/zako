@@ -37,8 +37,8 @@
   (check "read-only text" before (buffer-text (current-buffer)))
   (check-echo "read-only echo" "buffer is locked"))
 
-(doc-open "kill-ring/2-数据模型")
-(check "table node" "kill-ring/2-数据模型" (doc-current-node))
+(doc-open "kill-ring-internals/1-数据模型")
+(check "table node" "kill-ring-internals/1-数据模型" (doc-current-node))
 (check "table labels" #t (contains? "◆ 状态: kill-ring" (buffer-text (current-buffer))))
 (check "table header names" #t (contains? "  形态:" (buffer-text (current-buffer))))
 
@@ -63,4 +63,6 @@
           #t
           (> (buffer-size (current-buffer)) 0)))
  '("isearch" "query-replace" "kill-ring" "virtual-content" "scheme-mode"
-   "design" "architecture" "language-architecture" "testing" "collaboration"))
+   "design" "architecture" "language-architecture" "testing" "collaboration"
+   "isearch-internals" "query-replace-internals" "kill-ring-internals"
+   "virtual-content-internals" "scm-mode-internals"))
