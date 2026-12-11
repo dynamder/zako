@@ -1,7 +1,7 @@
 ;;; BUG: on the last line without a trailing newline, grapheme boundaries are
 ;;; computed per code point; the ZWJ family emoji must stay one grapheme.
 
-(bug-start "13-grapheme-boundary-eol")
+(test-start "13-grapheme-boundary-eol")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "a👨‍👩‍👧‍👦")

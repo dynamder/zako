@@ -2,8 +2,8 @@
 ;;; re-saved as LF. Visiting the fixture must keep the CR characters the file
 ;;; really contains instead of silently normalising them away.
 
-(bug-start "16-cr-only-encoding")
-(define dir (bug-dir "cr-only"))
+(test-start "16-cr-only-encoding")
+(define dir (test-dir "cr-only"))
 (define file (string-append dir "mac.txt"))
 
 ;; Saving with eol "lf" writes the buffer text verbatim, so this fixture holds

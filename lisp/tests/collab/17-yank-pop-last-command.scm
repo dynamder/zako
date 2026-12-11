@@ -1,7 +1,7 @@
 ;;; BUG: yank-pop accepts a yank session that is still positionally valid after
 ;;; an unrelated command. Emacs only allows yank-pop right after a yank.
 
-(bug-start "17-yank-pop-last-command")
+(test-start "17-yank-pop-last-command")
 (set-buffer (get-buffer-create "*bug17*"))
 (delete-region 0 (point-max))
 (kill-new "OLD")

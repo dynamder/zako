@@ -534,7 +534,6 @@ fn tui_query_replace_regexp_expands_groups() {
 }
 
 #[test]
-#[ignore = "BUG(22): a concurrent edit leaves isearch's match stale and the owner panics"]
 fn tui_isearch_survives_a_concurrent_edit() {
     let mut daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

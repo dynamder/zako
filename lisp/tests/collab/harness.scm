@@ -81,6 +81,61 @@
       (set-buffer previous)
       text)))
 
+(define (test-start id)
+  (display (string-append "TEST " id " START\n")))
+
+(define (test-dir name)
+  (let ((path (string-append "target/tests/" name "/")))
+    (%make-directory path)
+    path))
+
+(define (test-write path text)
+  (let ((previous (current-buffer))
+        (buffer (get-buffer-create " *test-write*")))
+    (set-buffer buffer)
+    (delete-region 0 (point-max))
+    (insert text)
+    (%buffer-save-as! buffer (expand-file-name path))
+    (set-buffer previous)
+    #t))
+
+(define (test-python)
+  (let ((value (%getenv "BUG_PYTHON")))
+    (if (string=? value "") "python" value)))
+
+(define (test-outside-path) (%getenv "BUG_SECRET_PATH"))
+
+(define (test-outside-text) (%getenv "BUG_SECRET_TEXT"))
+
+(define (test-lsp-spec id mode log args)
+  (define-language id "scheme" "scheme" (list "txt") '() '()
+    (list (vector id
+                  (test-python)
+                  (append (list "lisp/tests/bugs/lsp-server.py" mode log) args)
+                  "scheme" #t 1500 "null" "null"))))
+
+(define (test-lsp-start id mode log args)
+  (test-lsp-spec id mode log args)
+  (with-handler (lambda (error) (string-append "ERR " (value->string error)))
+                (%lsp-start (current-buffer))))
+
+(define (test-wait ms)
+  (let loop ((left ms))
+    (if (> left 0)
+        (begin (%sleep-ms 20) (%redisplay) (loop (- left 20)))
+        #t)))
+
+(define (test-log-text path)
+  (if (file-exists? path) (file-text path) ""))
+
+(define (test-count-buffers-with-suffix suffix)
+  (let loop ((buffers (buffer-list)) (count 0))
+    (if (null? buffers)
+        count
+        (let ((file (%buffer-file-name (car buffers))))
+          (loop (cdr buffers)
+                (if (string-suffix? suffix file) (+ count 1) count))))))
+
 (define (check-snapshot name)
   (let ((actual (%frame-snapshot)))
     (check name
@@ -95,4 +150,7 @@
 
 (provide check check-buffer check-line check-point check-echo check-echo-prefix check-frame-row
          check-face check-cursor check-mode-line check-minibuffer check-window
-         check-snapshot reset-buffer! file-text)
+         check-snapshot reset-buffer! file-text
+         test-start test-dir test-write test-python test-outside-path test-outside-text
+         test-lsp-spec test-lsp-start test-wait test-log-text
+         test-count-buffers-with-suffix)

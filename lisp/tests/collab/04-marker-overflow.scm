@@ -1,7 +1,7 @@
 ;;; BUG: marker positions are not validated; an out-of-range position must be
 ;;; clamped/rejected rather than overflowing an internal offset.
 
-(bug-start "04-marker-overflow")
+(test-start "04-marker-overflow")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "abc")

@@ -1,7 +1,7 @@
 ;;; BUG: creating many buffers with the same base name is O(n^3) because every
 ;;; candidate name is checked with a full scan of the buffer table.
 
-(bug-start "19-buffer-name-quadratic")
+(test-start "19-buffer-name-quadratic")
 (define baseline (length (buffer-names)))
 (define start (%now-ms))
 (define created '())

@@ -1,7 +1,7 @@
 ;;; BUG: repeated vertical splits can leave the selected window with height 0,
 ;;; so it can never display a cursor; every window must keep at least one row.
 
-(bug-start "15-zero-height-window")
+(test-start "15-zero-height-window")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "hello")

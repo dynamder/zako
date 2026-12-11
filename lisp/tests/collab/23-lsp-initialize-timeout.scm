@@ -2,14 +2,14 @@
 ;;; must fail within the configured timeout instead of blocking the owner
 ;;; thread for 15s (and killing a `--load` session at the CLI's 10s limit).
 
-(bug-start "23-lsp-initialize-timeout")
-(define dir (bug-dir "silent"))
+(test-start "23-lsp-initialize-timeout")
+(define dir (test-dir "silent"))
 (define file (string-append dir "doc.txt"))
-(bug-write file "abcdef\n")
+(test-write file "abcdef\n")
 
 (set-buffer (visit-file file))
 (define start (%now-ms))
-(define status (bug-lsp-start "bug23" "silent" (string-append dir "lsp.log") '()))
+(define status (test-lsp-start "bug23" "silent" (string-append dir "lsp.log") '()))
 (define elapsed (- (%now-ms) start))
 
 (check "initialize fails within the configured timeout" #t (< elapsed 4000))

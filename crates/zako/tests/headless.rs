@@ -358,7 +358,9 @@ fn missing_core_is_a_clear_error() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("missing core entry point") || stderr.contains("cannot find lisp/core"),
+        stderr.contains("missing core entry point")
+            || stderr.contains("missing core prelude")
+            || stderr.contains("cannot find lisp/core"),
         "stderr: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -668,7 +670,6 @@ fn daemon_serves_private_context_to_remote_clients() {
 }
 
 #[test]
-#[ignore = "BUG(3): a remote client can read and kill another client's private context buffer"]
 fn private_buffers_are_not_reachable_from_other_clients() {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -885,16 +886,36 @@ fn collab_scheme_tests_pass() {
         .collect();
     scripts.sort();
     assert!(!scripts.is_empty(), "no collab tests");
+
+    let python = python_command();
+    let secret =
+        std::env::temp_dir().join(format!("zako-collab-secret-{}.txt", std::process::id()));
+    let secret_text = "ZAKO-COLLAB-SECRET-9f3c";
+    std::fs::write(&secret, format!("{secret_text}\n")).expect("write secret fixture");
+
+    let mut skipped = Vec::new();
     for script in scripts {
-        let output = zako()
+        let text = std::fs::read_to_string(&script).expect("read script");
+        let needs_python = text.contains("test-lsp-start");
+        if needs_python && python.is_none() {
+            skipped.push(script.display().to_string());
+            continue;
+        }
+        let mut command = zako();
+        command
             .args([
                 "--load",
                 "lisp/tests/collab/harness.scm",
                 "--load",
                 script.to_str().expect("utf8 script"),
             ])
-            .output()
-            .expect("run collab script");
+            .env("STEEL_HOME", root().join("target/steel-home"))
+            .env("BUG_SECRET_PATH", &secret)
+            .env("BUG_SECRET_TEXT", secret_text);
+        if let Some(python) = python {
+            command.env("BUG_PYTHON", python);
+        }
+        let output = command.output().expect("run collab script");
         assert!(
             output.status.success(),
             "{} failed:\n{}{}",
@@ -902,5 +923,9 @@ fn collab_scheme_tests_pass() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+    let _ = std::fs::remove_file(&secret);
+    if !skipped.is_empty() {
+        println!("skipped (no python): {}", skipped.join(", "));
     }
 }

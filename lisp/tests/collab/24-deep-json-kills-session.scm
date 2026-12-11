@@ -2,19 +2,19 @@
 ;;; After the server sends a 300-deep documentSymbol result, a later
 ;;; `textDocument/foldingRange` request must still reach the server.
 
-(bug-start "24-deep-json-kills-session")
-(define dir (bug-dir "deep"))
+(test-start "24-deep-json-kills-session")
+(define dir (test-dir "deep"))
 (define file (string-append dir "doc.txt"))
-(bug-write file "abcdef\n")
+(test-write file "abcdef\n")
 
 (set-buffer (visit-file file))
 (define log (string-append dir "lsp.log"))
-(define status (bug-lsp-start "bug24" "deep" log '()))
-(bug-wait 500)
+(define status (test-lsp-start "bug24" "deep" log '()))
+(test-wait 500)
 (folds)
-(bug-wait 300)
+(test-wait 300)
 
 (check "session still serves requests after a malformed message"
        #t
-       (string-contains? (bug-log-text log) "REQ textDocument/foldingRange"))
+       (string-contains? (test-log-text log) "REQ textDocument/foldingRange"))
 (display (string-append "STATUS " (value->string status) "\n"))

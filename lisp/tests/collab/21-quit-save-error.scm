@@ -1,8 +1,8 @@
 ;;; BUG: a save that fails while quitting panics the interpreter instead of
 ;;; reporting the write error and cancelling the quit.
 
-(bug-start "21-quit-save-error")
-(define dir (bug-dir "quit-save"))
+(test-start "21-quit-save-error")
+(define dir (test-dir "quit-save"))
 (define file (string-append dir "missing-dir/x.txt"))
 (define buffer (get-buffer-create "*bug21*"))
 (set-buffer buffer)

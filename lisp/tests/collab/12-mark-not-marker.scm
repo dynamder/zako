@@ -1,7 +1,7 @@
 ;;; BUG: the mark is a plain position, so it does not move when text is
 ;;; inserted before it; it must behave as a marker.
 
-(bug-start "12-mark-not-marker")
+(test-start "12-mark-not-marker")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "abcdef")

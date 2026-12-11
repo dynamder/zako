@@ -1,7 +1,7 @@
 ;;; BUG: query-replace-all clones the whole buffer for every match, so a
 ;;; 50000-match replacement takes quadratic time and exceeds the CLI limit.
 
-(bug-start "20-query-replace-quadratic")
+(test-start "20-query-replace-quadratic")
 (set-buffer (get-buffer-create "*bug20*"))
 (insert (make-string 50000 #\a))
 (goto-char 0)

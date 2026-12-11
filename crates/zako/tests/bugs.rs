@@ -19,6 +19,10 @@ use support::{root, zako_binary};
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(12);
 
+/// A script whose header starts with this marker is skipped by default. Set
+/// `ZAKO_BUGS_INCLUDE_IGNORED=1` to run it (for example after upgrading Steel).
+const IGNORED_MARKER: &str = ";;; IGNORED:";
+
 fn python_command() -> Option<&'static str> {
     ["python3", "python", "py"].into_iter().find(|candidate| {
         Command::new(candidate)
@@ -105,7 +109,9 @@ fn documented_bugs_still_reproduce() {
 
     let mut fixed = Vec::new();
     let mut skipped = Vec::new();
+    let mut ignored = Vec::new();
     let mut problems = Vec::new();
+    let include_ignored = std::env::var_os("ZAKO_BUGS_INCLUDE_IGNORED").is_some();
 
     for script in scripts {
         let name = script
@@ -114,6 +120,14 @@ fn documented_bugs_still_reproduce() {
             .unwrap_or("?")
             .to_string();
         let text = std::fs::read_to_string(&script).expect("read script");
+        if let Some(reason) = text
+            .lines()
+            .find_map(|line| line.strip_prefix(IGNORED_MARKER).map(str::trim))
+            && !include_ignored
+        {
+            ignored.push(format!("{name}: {reason}"));
+            continue;
+        }
         let needs_python = text.contains("bug-lsp-start");
         if needs_python && python.is_none() {
             skipped.push(name);
@@ -185,6 +199,12 @@ fn documented_bugs_still_reproduce() {
 
     if !skipped.is_empty() {
         println!("skipped (no python): {}", skipped.join(", "));
+    }
+    if !ignored.is_empty() {
+        println!(
+            "ignored upstream/tracked case(s) (set ZAKO_BUGS_INCLUDE_IGNORED=1 to run): {}",
+            ignored.join(", ")
+        );
     }
     if !problems.is_empty() {
         panic!(

@@ -1,7 +1,7 @@
 ;;; BUG: a zero-width regexp match at EOF with a non-empty replacement loops
 ;;; forever because the search position never advances past it.
 
-(bug-start "07-zero-width-eof-loop")
+(test-start "07-zero-width-eof-loop")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "abc")

@@ -1,7 +1,7 @@
 ;;; BUG: inserting text above the viewport does not shift `window-start`, so
 ;;; the displayed first line jumps even though point keeps its line.
 
-(bug-start "14-window-start-shift")
+(test-start "14-window-start-shift")
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (let loop ((i 0))
