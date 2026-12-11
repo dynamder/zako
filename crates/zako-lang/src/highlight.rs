@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use zako_core::face::FaceTable;
 use zako_core::highlight::HighlightRun;
+use zako_core::pos::SourcePos;
 use zako_core::pos::CharRange;
 
 use crate::profile::{LanguageError, LanguageProfile};
@@ -68,8 +69,8 @@ impl Highlighter {
                 };
                 if capture.range.start < capture.range.end {
                     runs.push(HighlightRun {
-                        start: capture.range.start,
-                        end: capture.range.end,
+                        start: SourcePos::new(capture.range.start.get()),
+                        end: SourcePos::new(capture.range.end.get()),
                         face,
                     });
                 }

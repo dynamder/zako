@@ -151,6 +151,41 @@ impl From<std::ops::Range<CharPos>> for CharRange {
     }
 }
 
+/// Half-open source range, used by tree-sitter/LSP data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourceRange {
+    pub start: SourcePos,
+    pub end: SourcePos,
+}
+
+impl SourceRange {
+    pub const fn new(start: SourcePos, end: SourcePos) -> Self {
+        Self { start, end }
+    }
+
+    pub fn len(self) -> usize {
+        self.end - self.start
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.start >= self.end
+    }
+
+    pub fn contains(self, pos: SourcePos) -> bool {
+        self.start <= pos && pos < self.end
+    }
+
+    pub fn overlaps(self, start: SourcePos, end: SourcePos) -> bool {
+        self.start < end && self.end > start
+    }
+}
+
+impl From<std::ops::Range<SourcePos>> for SourceRange {
+    fn from(range: std::ops::Range<SourcePos>) -> Self {
+        Self::new(range.start, range.end)
+    }
+}
+
 /// Half-open byte range inside one rendered line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ByteRange {

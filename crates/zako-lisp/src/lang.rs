@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use zako_core::highlight::{HighlightLayer, HighlightRun};
 use zako_core::ids::BufferId;
-use zako_core::pos::{CharPos, CharRange};
+use zako_core::pos::{CharPos, CharRange, SourcePos, SourceRange};
 use zako_core::{Buffer, Editor};
 use zako_lang::highlight::Highlighter;
 use zako_lang::parse::Document;
@@ -178,8 +178,8 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(None);
         };
-        let text = buffer.rope().to_string();
-        let document = self.document(id, &profile, &text, buffer.version)?;
+        let text = buffer.source_text();
+        let document = self.document(id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         Ok(Some(f(tree, &text)))
     }
@@ -197,7 +197,7 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
+        let text = buffer.source_text();
         let query_text = match source {
             Some(source) => {
                 match self
@@ -225,7 +225,7 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let result = query.run(&profile, name, &query_text, tree, &text, range);
         if let Err(error) = &result {
@@ -244,14 +244,14 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
+        let text = buffer.source_text();
         let LangState {
             documents,
             query,
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let result = zako_lang::injection::injections(query, &profile, tree, &text);
         if let Err(error) = &result {
@@ -268,14 +268,14 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
+        let text = buffer.source_text();
         let LangState {
             documents,
             query,
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let result = zako_lang::fold::folds(query, &profile, tree, &text);
         if let Err(error) = &result {
@@ -292,14 +292,14 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
+        let text = buffer.source_text();
         let LangState {
             documents,
             query,
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let result = zako_lang::textobject::textobjects(query, &profile, tree, &text);
         if let Err(error) = &result {
@@ -316,14 +316,14 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
+        let text = buffer.source_text();
         let LangState {
             documents,
             query,
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.version)?;
+        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let result = zako_lang::symbol::symbols(query, &profile, tree, &text);
         if let Err(error) = &result {
@@ -342,8 +342,8 @@ impl LangState {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(Vec::new());
         };
-        let text = buffer.rope().to_string();
-        let document = self.document(id, &profile, &text, buffer.version)?;
+        let text = buffer.source_text();
+        let document = self.document(id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
         let mut diagnostics = Vec::new();
         collect_errors(tree.root_node(), &text, &mut diagnostics);
@@ -361,16 +361,28 @@ impl LangState {
     }
 
     fn refresh_buffer(&mut self, id: BufferId, editor: &mut Editor, range: CharRange) {
-        let Some((profile, version, text, oversized, covered)) = ({
+        let Some((profile, version, text, oversized, source_range, char_range, covered)) = ({
             match editor.buffer(id) {
                 Ok(buffer) => self.profile_for_buffer(buffer).map(|profile| {
+                    let projection = buffer.projection();
+                    let start = projection.source_of_display_clamped(range.start).get();
+                    let end = projection.source_of_display_clamped(range.end).get();
+                    let (start, end) = if start <= end {
+                        (start, end)
+                    } else {
+                        (0, buffer.source_len())
+                    };
+                    let source_range = SourceRange::new(SourcePos::new(start), SourcePos::new(end));
+                    let char_range = CharRange::new(CharPos::new(start), CharPos::new(end));
                     (
                         profile,
-                        buffer.version,
-                        buffer.rope().to_string(),
-                        buffer.rope().len_chars() > MAX_HIGHLIGHT_CHARS,
+                        buffer.source_version,
+                        buffer.source_text(),
+                        buffer.source_len() > MAX_HIGHLIGHT_CHARS,
+                        source_range,
+                        char_range,
                         buffer.highlight.as_ref().is_some_and(|layer| {
-                            layer.is_current(buffer.version) && layer.covers(range)
+                            layer.is_current(buffer.source_version) && layer.covers(source_range)
                         }),
                     )
                 }),
@@ -395,9 +407,9 @@ impl LangState {
         }
 
         let mut runs = self
-            .highlight_primary(id, &profile, &text, version, range, &editor.faces)
+            .highlight_primary(id, &profile, &text, version, char_range, &editor.faces)
             .unwrap_or_default();
-        match self.highlight_injections(id, &profile, &text, version, range, &editor.faces) {
+        match self.highlight_injections(id, &profile, &text, version, char_range, &editor.faces) {
             Ok(injected) => runs.extend(injected),
             Err(error) => {
                 self.errors
@@ -409,7 +421,7 @@ impl LangState {
             buffer.highlight = Some(HighlightLayer {
                 runs,
                 version,
-                covered: range,
+                covered: source_range,
             });
         }
     }
@@ -690,8 +702,8 @@ impl LangState {
                 Some(query_range),
             ) {
                 Ok(found) => runs.extend(found.into_iter().map(|run| HighlightRun {
-                    start: CharPos::new(run.start.get() + child.range.start.get()),
-                    end: CharPos::new(run.end.get() + child.range.start.get()),
+                    start: SourcePos::new(run.start.get() + child.range.start.get()),
+                    end: SourcePos::new(run.end.get() + child.range.start.get()),
                     face: run.face,
                 })),
                 Err(error) => {
@@ -744,7 +756,7 @@ fn document_for<'a>(
 fn collect_errors(node: Node<'_>, text: &str, diagnostics: &mut Vec<zako_core::Diagnostic>) {
     if node.is_error() || node.is_missing() {
         let start = char_of_byte(text, node.start_byte());
-        let end = char_of_byte(text, node.end_byte()).max(CharPos::new(start.get() + 1));
+        let end = char_of_byte(text, node.end_byte()).max(SourcePos::new(start.get() + 1));
         diagnostics.push(zako_core::Diagnostic {
             start,
             end,
@@ -765,8 +777,8 @@ fn collect_errors(node: Node<'_>, text: &str, diagnostics: &mut Vec<zako_core::D
     }
 }
 
-fn char_of_byte(text: &str, byte: usize) -> CharPos {
-    CharPos::new(text[..byte.min(text.len())].chars().count())
+fn char_of_byte(text: &str, byte: usize) -> SourcePos {
+    SourcePos::new(text[..byte.min(text.len())].chars().count())
 }
 
 /// Char range of the lines the window shows, plus one line of margin so
@@ -796,7 +808,7 @@ mod tests {
     fn language_switch_rebuilds_the_document() {
         let mut state = LangState::new();
         let mut buffer = buffer("(a)");
-        buffer.version = 1;
+        buffer.source_version = 1;
         let first = state
             .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, |tree, _| {
                 tree.root_node().kind().to_string()
@@ -818,7 +830,7 @@ mod tests {
     fn bad_query_is_recorded_in_health() {
         let mut state = LangState::new();
         let mut buffer = buffer("(a)");
-        buffer.version = 1;
+        buffer.source_version = 1;
         let id = zako_core::ids::buffer_from_u64(2);
         let result = state.run_query(id, &buffer, "broken", Some("((list"), None);
         assert!(result.is_err());
@@ -838,7 +850,7 @@ mod tests {
 
         let id = zako_core::ids::buffer_from_u64(3);
         let mut buffer = buffer("(a)");
-        buffer.version = 1;
+        buffer.source_version = 1;
         assert!(
             state.run_query(id, &buffer, "probe", None, None).is_err(),
             "scheme has no probe query"
@@ -873,7 +885,7 @@ mod tests {
 
         let mut buffer = buffer("(a)");
         buffer.language = Some("child".to_string());
-        buffer.version = 1;
+        buffer.source_version = 1;
         let matches = state
             .run_query(
                 zako_core::ids::buffer_from_u64(4),
@@ -967,7 +979,7 @@ mod tests {
         let buffer = editor.buffer(id).unwrap();
         let layer = buffer.highlight.as_ref().expect("highlight layer");
         let number = editor.faces.id("number").expect("number face");
-        let one = CharPos::new("'(+ 1 2)".find('1').expect("one"));
+        let one = SourcePos::new("'(+ 1 2)".find('1').expect("one"));
         assert!(
             layer
                 .runs
@@ -1014,7 +1026,7 @@ mod tests {
         let buffer = editor.buffer(id).unwrap();
         let layer = buffer.highlight.as_ref().expect("highlight layer");
         let operator = editor.faces.id("operator").expect("operator face");
-        let plus = CharPos::new("'(+ 1 2)".find('+').expect("plus"));
+        let plus = SourcePos::new("'(+ 1 2)".find('+').expect("plus"));
         assert!(
             layer
                 .runs
@@ -1031,7 +1043,7 @@ mod tests {
         state.refresh(&mut editor);
         let buffer = editor.buffer(id).unwrap();
         let layer = buffer.highlight.as_ref().expect("highlight layer");
-        let minus = CharPos::new("'(- 3 4)".find('-').expect("minus"));
+        let minus = SourcePos::new("'(- 3 4)".find('-').expect("minus"));
         assert!(
             layer
                 .runs

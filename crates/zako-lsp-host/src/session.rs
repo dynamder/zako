@@ -13,8 +13,9 @@ use std::time::Duration;
 
 use crossbeam_channel::{Sender, unbounded};
 use parking_lot::Mutex;
+use ropey::Rope;
 use serde_json::{Value, json};
-use zako_core::pos::CharPos;
+use zako_core::pos::SourcePos;
 use zako_core::{Buffer, Diagnostic, Editor};
 use zako_lang::profile::ServerSpec;
 use zako_lsp::{Client, Event, ServerRequestId, SpawnOptions};
@@ -282,11 +283,11 @@ impl Session {
         (events, logs, exited)
     }
 
-    pub fn position_of(&self, buffer: &Buffer, position: CharPos) -> Value {
+    pub fn position_of(&self, buffer: &Buffer, position: SourcePos) -> Value {
         position_of(buffer, position, self.capabilities.encoding)
     }
 
-    pub fn char_at(&self, buffer: &Buffer, line: u64, character: u64) -> CharPos {
+    pub fn char_at(&self, buffer: &Buffer, line: u64, character: u64) -> SourcePos {
         char_at(buffer, line, character, self.capabilities.encoding)
     }
 
@@ -635,9 +636,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// LSP position for a char index, using the negotiated encoding.
-pub fn position_of(buffer: &Buffer, pos: CharPos, encoding: PositionEncoding) -> Value {
-    let pos = buffer.clamp_pos(pos);
-    let rope = buffer.rope();
+pub fn position_of(buffer: &Buffer, pos: SourcePos, encoding: PositionEncoding) -> Value {
+    let rope = Rope::from_str(&buffer.source_text());
+    let pos = pos.min(SourcePos::new(rope.len_chars()));
     let line = rope.char_to_line(pos.get());
     let line_start = rope.line_to_char(line);
     let offset = pos.get() - line_start;
@@ -657,8 +658,8 @@ pub fn char_at_checked(
     line: u64,
     character: u64,
     encoding: PositionEncoding,
-) -> Option<CharPos> {
-    let rope = buffer.rope();
+) -> Option<SourcePos> {
+    let rope = Rope::from_str(&buffer.source_text());
     let line = line as usize;
     if line >= rope.len_lines() {
         return None;
@@ -683,12 +684,17 @@ pub fn char_at_checked(
         units += width;
         chars += 1;
     }
-    (units == target).then_some(CharPos::new((line_start + chars).min(rope.len_chars())))
+    (units == target).then_some(SourcePos::new((line_start + chars).min(rope.len_chars())))
 }
 
 /// Char index for an LSP position, using the negotiated encoding.
-pub fn char_at(buffer: &Buffer, line: u64, character: u64, encoding: PositionEncoding) -> CharPos {
-    let rope = buffer.rope();
+pub fn char_at(
+    buffer: &Buffer,
+    line: u64,
+    character: u64,
+    encoding: PositionEncoding,
+) -> SourcePos {
+    let rope = Rope::from_str(&buffer.source_text());
     let line = (line as usize).min(rope.len_lines().saturating_sub(1));
     let line_start = rope.line_to_char(line);
     let text = rope.line(line).to_string();
@@ -710,7 +716,7 @@ pub fn char_at(buffer: &Buffer, line: u64, character: u64, encoding: PositionEnc
         units += width;
         chars += 1;
     }
-    CharPos::new((line_start + chars).min(rope.len_chars()))
+    SourcePos::new((line_start + chars).min(rope.len_chars()))
 }
 
 #[cfg(test)]
@@ -754,7 +760,7 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert_eq!(
             (diagnostics[0].start, diagnostics[0].end),
-            (CharPos::new(5), CharPos::new(6))
+            (SourcePos::new(5), SourcePos::new(6))
         );
         assert_eq!(diagnostics[0].severity, 1);
         assert_eq!(diagnostics[0].message, "boom");
@@ -855,32 +861,32 @@ mod tests {
     fn positions_follow_the_negotiated_encoding() {
         let buffer = buffer("你好👍x\nsecond\n");
         // `x` is at char 3.
-        let utf8 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf8);
+        let utf8 = position_of(&buffer, SourcePos::new(3), PositionEncoding::Utf8);
         assert_eq!(utf8["character"], 10);
-        let utf16 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf16);
+        let utf16 = position_of(&buffer, SourcePos::new(3), PositionEncoding::Utf16);
         assert_eq!(utf16["character"], 4);
-        let utf32 = position_of(&buffer, CharPos::new(3), PositionEncoding::Utf32);
+        let utf32 = position_of(&buffer, SourcePos::new(3), PositionEncoding::Utf32);
         assert_eq!(utf32["character"], 3);
 
         assert_eq!(
             char_at(&buffer, 0, 10, PositionEncoding::Utf8),
-            CharPos::new(3)
+            SourcePos::new(3)
         );
         assert_eq!(
             char_at(&buffer, 0, 4, PositionEncoding::Utf16),
-            CharPos::new(3)
+            SourcePos::new(3)
         );
         assert_eq!(
             char_at(&buffer, 0, 3, PositionEncoding::Utf32),
-            CharPos::new(3)
+            SourcePos::new(3)
         );
         assert_eq!(
             char_at(&buffer, 1, 0, PositionEncoding::Utf16),
-            CharPos::new(5)
+            SourcePos::new(5)
         );
         assert_eq!(
             char_at_checked(&buffer, 0, 4, PositionEncoding::Utf16),
-            Some(CharPos::new(3))
+            Some(SourcePos::new(3))
         );
         assert_eq!(
             char_at_checked(&buffer, 0, 3, PositionEncoding::Utf16),

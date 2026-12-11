@@ -4,19 +4,19 @@
 //! indices, so neither side needs to know about the other.
 
 use crate::face::FaceId;
-use crate::pos::{CharPos, CharRange};
+use crate::pos::{SourcePos, SourceRange};
 
-/// A half-open `[start, end)` span of chars carrying one face.
+/// A half-open `[start, end)` span of source chars carrying one face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HighlightRun {
-    pub start: CharPos,
-    pub end: CharPos,
+    pub start: SourcePos,
+    pub end: SourcePos,
     pub face: FaceId,
 }
 
 impl HighlightRun {
-    pub fn range(&self) -> CharRange {
-        CharRange::new(self.start, self.end)
+    pub fn range(&self) -> SourceRange {
+        SourceRange::new(self.start, self.end)
     }
 }
 
@@ -28,7 +28,7 @@ pub struct HighlightLayer {
     /// Buffer version this layer was computed from.
     pub version: u64,
     /// Char range the runs cover (usually just the visible viewport).
-    pub covered: CharRange,
+    pub covered: SourceRange,
 }
 
 impl HighlightLayer {
@@ -37,12 +37,16 @@ impl HighlightLayer {
     }
 
     /// True when the layer already has runs for the whole of `range`.
-    pub fn covers(&self, range: CharRange) -> bool {
+    pub fn covers(&self, range: SourceRange) -> bool {
         self.covered.start <= range.start && self.covered.end >= range.end
     }
 
     /// Runs overlapping `[start, end)`, in paint order.
-    pub fn overlapping(&self, start: CharPos, end: CharPos) -> impl Iterator<Item = &HighlightRun> {
+    pub fn overlapping(
+        &self,
+        start: SourcePos,
+        end: SourcePos,
+    ) -> impl Iterator<Item = &HighlightRun> {
         self.runs
             .iter()
             .filter(move |run| run.start < end && run.end > start)

@@ -4,13 +4,13 @@
 //! message is kept for `describe-node`-style commands and future diagnostic
 //! listings.
 
-use crate::pos::CharPos;
+use crate::pos::SourcePos;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
-    /// Char range in the buffer.
-    pub start: CharPos,
-    pub end: CharPos,
+    /// Source range (tree-sitter/LSP coordinates).
+    pub start: SourcePos,
+    pub end: SourcePos,
     /// LSP severity: 1 = error, 2 = warning, 3 = information, 4 = hint.
     pub severity: u8,
     pub message: String,

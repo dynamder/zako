@@ -43,7 +43,9 @@ pub use ids::{
     BufferId, ClientId, FrameId, WindowId, buffer_from_u64, key_to_u64, window_from_u64,
 };
 pub use options::DisplayOptions;
-pub use pos::{BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, RealPos, SourcePos};
+pub use pos::{
+    BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, RealPos, SourcePos, SourceRange,
+};
 pub use rect::Rect;
 pub use virtuals::{
     Bias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,

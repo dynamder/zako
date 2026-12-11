@@ -38,6 +38,9 @@ fn document_params(
         .file
         .as_deref()
         .ok_or_else(|| err("buffer has no file"))?;
+    let position = buffer
+        .source_of_display(position)
+        .ok_or_else(|| err("point is not in real text"))?;
     Ok(json!({
         "textDocument": { "uri": path_to_uri(path) },
         "position": session.position_of(buffer, position),
@@ -96,6 +99,8 @@ fn lsp_range(value: &Value, session: &Session, buffer: &zako_core::Buffer) -> Op
         end.get("line")?.as_u64()?,
         end.get("character")?.as_u64()?,
     );
+    let start = buffer.display_of_source_clamped(start);
+    let end = buffer.display_of_source_clamped(end);
     (start <= end).then_some(CharRange::new(start, end))
 }
 
@@ -357,6 +362,8 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let buffer = editor.buffer(buffer_id).map_err(core_err)?;
             let start = session.char_at(buffer, start_line, start_column);
             let end = session.char_at(buffer, end_line, end_column);
+            let start = buffer.display_of_source_clamped(start);
+            let end = buffer.display_of_source_clamped(end);
             Ok(vector(vec![
                 n(key_to_u64(buffer_id) as usize),
                 n(start.get()),
@@ -600,9 +607,11 @@ fn positions_in_editor(
     let (_, buffer) = editor
         .buffers()
         .find(|(_, buffer)| buffer.file.as_deref() == Some(path))?;
+    let start = session.char_at(buffer, start.0, start.1);
+    let end = session.char_at(buffer, end.0, end.1);
     Some((
-        session.char_at(buffer, start.0, start.1).get(),
-        session.char_at(buffer, end.0, end.1).get(),
+        buffer.display_of_source_clamped(start).get(),
+        buffer.display_of_source_clamped(end).get(),
     ))
 }
 

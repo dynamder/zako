@@ -5,13 +5,134 @@ use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use zako_core::highlight::HighlightRun;
 use zako_core::overlay::Overlay;
-use zako_core::pos::{BytePos, ByteRange, CellPos, CellRange, CharPos};
-use zako_core::{Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64};
+use zako_core::pos::{
+    BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, SourcePos, SourceRange,
+};
+use zako_core::{
+    Buffer, Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64,
+};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
 use zako_core::face::FaceId;
+
+#[derive(Clone, Copy, Debug)]
+struct DisplayRun {
+    start: CharPos,
+    end: CharPos,
+    face: FaceId,
+}
+
+struct SourceSegment {
+    display: CharRange,
+    source: SourcePos,
+}
+
+fn line_source_segments(buffer: &Buffer, start: CharPos, end: CharPos) -> Vec<SourceSegment> {
+    let mut segments = Vec::new();
+    let mut cursor = start;
+    for span in buffer.spans.overlapping(start, end) {
+        let gap_end = span.range.start.max(cursor).min(end);
+        if cursor < gap_end
+            && let Some(source) = buffer.source_of_display(cursor)
+        {
+            segments.push(SourceSegment {
+                display: CharRange::new(cursor, gap_end),
+                source,
+            });
+        }
+        cursor = cursor.max(span.range.end).min(end);
+        if cursor >= end {
+            break;
+        }
+    }
+    if cursor < end
+        && let Some(source) = buffer.source_of_display(cursor)
+    {
+        segments.push(SourceSegment {
+            display: CharRange::new(cursor, end),
+            source,
+        });
+    }
+    segments
+}
+
+fn line_source_bounds(segments: &[SourceSegment]) -> Option<SourceRange> {
+    let first = segments.first()?;
+    let last = segments.last()?;
+    Some(SourceRange::new(
+        first.source,
+        last.source + last.display.len(),
+    ))
+}
+
+fn map_source_run(
+    start: SourcePos,
+    end: SourcePos,
+    face: FaceId,
+    segments: &[SourceSegment],
+) -> Vec<DisplayRun> {
+    let mut runs = Vec::new();
+    for segment in segments {
+        let segment_end = segment.source + segment.display.len();
+        let start = start.max(segment.source);
+        let end = end.min(segment_end);
+        if start < end {
+            let offset_start = start.get() - segment.source.get();
+            let offset_end = end.get() - segment.source.get();
+            runs.push(DisplayRun {
+                start: segment.display.start + offset_start,
+                end: segment.display.start + offset_end,
+                face,
+            });
+        }
+    }
+    runs
+}
+
+fn diagnostic_runs(
+    editor: &Editor,
+    buffer: &Buffer,
+    line_start: CharPos,
+    line_end: CharPos,
+    segments: &[SourceSegment],
+) -> Vec<DisplayRun> {
+    let mut runs = Vec::new();
+    for diagnostic in &buffer.diagnostics {
+        let Some(face) = editor
+            .options
+            .diagnostic_faces
+            .get(diagnostic.severity as usize)
+            .copied()
+            .flatten()
+        else {
+            continue;
+        };
+        runs.extend(map_source_run(
+            diagnostic.start,
+            diagnostic.end,
+            face,
+            segments,
+        ));
+        for span in buffer.spans.overlapping(line_start, line_end) {
+            let Some(hidden) = span.kind.hidden() else {
+                continue;
+            };
+            let Some(hidden_start) = buffer.source_of_display(span.range.start) else {
+                continue;
+            };
+            let hidden_end = hidden_start + hidden.chars().count();
+            if diagnostic.start < hidden_end && diagnostic.end > hidden_start {
+                let start = span.range.start.max(line_start);
+                let end = span.range.end.min(line_end);
+                if start < end {
+                    runs.push(DisplayRun { start, end, face });
+                }
+            }
+        }
+    }
+    runs
+}
 
 pub fn build_frame(editor: &Editor) -> FrameDisplay {
     let size = editor.size();
@@ -81,34 +202,21 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
         let (text, faces) = if line_index < buffer.line_count() {
             let (start, end) = buffer.line_bounds(line_index);
             let overlays = buffer.overlays.overlapping(start, end);
-            let highlight: Vec<HighlightRun> = buffer
-                .highlight
-                .as_ref()
-                .map(|layer| layer.overlapping(start, end).copied().collect())
-                .unwrap_or_default();
-            let diagnostics: Vec<HighlightRun> = buffer
-                .diagnostics
-                .iter()
-                .filter(|diagnostic| diagnostic.start < end && diagnostic.end > start)
-                .filter_map(|diagnostic| {
-                    let face = editor
-                        .options
-                        .diagnostic_faces
-                        .get(diagnostic.severity as usize)
-                        .copied()
-                        .flatten()?;
-                    Some(HighlightRun {
-                        start: diagnostic.start,
-                        end: diagnostic.end,
-                        face,
-                    })
-                })
-                .collect();
-            let span_faces: Vec<HighlightRun> = buffer
+            let segments = line_source_segments(buffer, start, end);
+            let mut highlight = Vec::new();
+            if let (Some(bounds), Some(layer)) =
+                (line_source_bounds(&segments), buffer.highlight.as_ref())
+            {
+                for run in layer.overlapping(bounds.start, bounds.end) {
+                    highlight.extend(map_source_run(run.start, run.end, run.face, &segments));
+                }
+            }
+            let diagnostics = diagnostic_runs(editor, buffer, start, end, &segments);
+            let span_faces: Vec<DisplayRun> = buffer
                 .spans
                 .overlapping(start, end)
                 .filter_map(|span| {
-                    span.face.map(|face| HighlightRun {
+                    span.face.map(|face| DisplayRun {
                         start: span.range.start,
                         end: span.range.end,
                         face,
@@ -148,9 +256,9 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
 struct LineRender<'a> {
     text: &'a str,
     base: CharPos,
-    span_faces: &'a [HighlightRun],
-    highlight: &'a [HighlightRun],
-    diagnostics: &'a [HighlightRun],
+    span_faces: &'a [DisplayRun],
+    highlight: &'a [DisplayRun],
+    diagnostics: &'a [DisplayRun],
     overlays: &'a [Overlay],
     hscroll: usize,
     width: usize,
@@ -565,6 +673,76 @@ mod tests {
         assert_eq!(line.text, "abXYcd");
         assert!(line.faces.iter().any(|run| run.face == accent
             && run.cells == CellRange::new(CellPos::new(2), CellPos::new(4))));
+    }
+
+    #[test]
+    fn source_highlight_runs_map_around_insert_spans() {
+        use zako_core::highlight::{HighlightLayer, HighlightRun};
+        use zako_core::pos::{SourcePos, SourceRange};
+        use zako_core::{Color, Face};
+
+        let mut editor = editor_with("abcd\n", (20, 6));
+        let accent = editor.faces.define("syntax", Face::fg(Color::Blue));
+        let id = editor.current_buffer_id();
+        let buffer = editor.buffer_mut(id).unwrap();
+        buffer
+            .add_insert_span(
+                CharPos::new(2),
+                "XY",
+                None,
+                zako_core::virtuals::VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        buffer.highlight = Some(HighlightLayer {
+            runs: vec![HighlightRun {
+                start: SourcePos::new(2),
+                end: SourcePos::new(3),
+                face: accent,
+            }],
+            version: buffer.source_version,
+            covered: SourceRange::new(SourcePos::new(0), SourcePos::new(4)),
+        });
+
+        let frame = build_frame(&editor);
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "abXYcd");
+        assert!(line.faces.iter().any(|run| run.face == accent
+            && run.cells == CellRange::new(CellPos::new(4), CellPos::new(5))));
+    }
+
+    #[test]
+    fn diagnostics_inside_hidden_text_paint_the_stand_in() {
+        use zako_core::pos::SourcePos;
+        use zako_core::{Color, Diagnostic, Face};
+
+        let mut editor = editor_with("abcd\n", (20, 6));
+        let accent = editor.faces.define("error", Face::fg(Color::Red));
+        editor.options.diagnostic_faces[1] = Some(accent);
+        let id = editor.current_buffer_id();
+        let buffer = editor.buffer_mut(id).unwrap();
+        buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(3),
+                "Z",
+                None,
+                zako_core::virtuals::VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        buffer.diagnostics = vec![Diagnostic {
+            start: SourcePos::new(1),
+            end: SourcePos::new(3),
+            severity: 1,
+            message: "boom".to_string(),
+            source: None,
+            code: None,
+        }];
+
+        let frame = build_frame(&editor);
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "aZd");
+        assert!(line.faces.iter().any(|run| run.face == accent
+            && run.cells == CellRange::new(CellPos::new(1), CellPos::new(2))));
     }
 
     #[test]

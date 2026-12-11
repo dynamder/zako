@@ -105,12 +105,12 @@ fn apply_simultaneous(
         let id = buffer_for(editor, &document.path)?;
         let buffer = editor.buffer(id).map_err(|error| error.to_string())?;
         if let Some(version) = document.version
-            && version != buffer.version
+            && version != buffer.source_version
         {
             return Err(format!(
                 "stale version for {}: edit has {version}, buffer has {}",
                 document.path.display(),
-                buffer.version
+                buffer.source_version
             ));
         }
         let edits = parse_edits(buffer, encoding, &document.edits)?;
@@ -145,7 +145,7 @@ fn apply_sequential(
         let current = editor
             .buffer(id)
             .map_err(|error| error.to_string())?
-            .version;
+            .source_version;
         let start = *start_versions
             .entry(document.path.clone())
             .or_insert(current);
@@ -301,14 +301,16 @@ fn parse_range(
             "edit range starts after it ends: {start:?}..{end:?}"
         ));
     }
-    Ok(zako_core::CharRange::new(start, end))
+    buffer
+        .display_range_of_source(start, end)
+        .map_err(|error| error.to_string())
 }
 
 fn parse_position(
     position: Option<&Value>,
     buffer: &zako_core::Buffer,
     encoding: PositionEncoding,
-) -> Result<zako_core::CharPos, String> {
+) -> Result<zako_core::SourcePos, String> {
     let position = position.ok_or_else(|| "range has no position".to_string())?;
     let line = position
         .get("line")

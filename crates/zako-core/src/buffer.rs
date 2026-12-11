@@ -475,6 +475,67 @@ impl Buffer {
         }
     }
 
+    /// Source position mapped to a display gap; positions inside a
+    /// replacement's hidden text clamp to the stand-in.
+    pub fn display_of_source_clamped(&self, pos: SourcePos) -> CharPos {
+        if let Some(display) = self.display_of_source(pos) {
+            return display;
+        }
+        let source_len = self.source_len();
+        if pos.get() >= source_len {
+            return self.end();
+        }
+        let mut source_cursor = 0;
+        let mut display_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let gap = start.saturating_sub(display_cursor);
+            source_cursor += gap;
+            if let Some(hidden) = span.kind.hidden() {
+                let hidden_end = source_cursor + hidden.chars().count();
+                if source_cursor < pos.get() && pos.get() < hidden_end {
+                    return span.range.start;
+                }
+                if pos.get() == hidden_end {
+                    return span.range.end;
+                }
+                source_cursor = hidden_end;
+            }
+            display_cursor = span.range.end.get();
+        }
+        self.end()
+    }
+
+    /// Convert a source edit range to a display range. Edits that cross a
+    /// `Replace` span are rejected; edits over `Insert` spans expand over them.
+    pub fn display_range_of_source(&self, start: SourcePos, end: SourcePos) -> Result<CharRange> {
+        if start > end || end.get() > self.source_len() {
+            return Err(CoreError::RegionMismatch);
+        }
+        for span in self.spans.iter() {
+            let Some(hidden) = span.kind.hidden() else {
+                continue;
+            };
+            let Some(hidden_start) = self.source_of_display(span.range.start) else {
+                continue;
+            };
+            let hidden_end = hidden_start + hidden.chars().count();
+            if start < hidden_end && end > hidden_start {
+                return Err(CoreError::RegionMismatch);
+            }
+        }
+        let start = self
+            .display_of_source(start)
+            .ok_or(CoreError::RegionMismatch)?;
+        let end = self
+            .display_of_source(end)
+            .ok_or(CoreError::RegionMismatch)?;
+        if start > end {
+            return Err(CoreError::RegionMismatch);
+        }
+        Ok(CharRange::new(start, end))
+    }
+
     pub fn region_end(&self, region: Region) -> Result<CharPos> {
         match region {
             Region::Real => Ok(self.end()),

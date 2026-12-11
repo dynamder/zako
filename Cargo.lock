@@ -2398,6 +2398,7 @@ version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
  "parking_lot",
+ "ropey",
  "serde_json",
  "steel-core",
  "zako-core",

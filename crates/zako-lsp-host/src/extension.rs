@@ -342,8 +342,8 @@ impl LspExtension {
                 continue;
             };
             let uri = path_to_uri(path);
-            let version = buffer.version;
-            let text = buffer.rope().to_string();
+            let version = buffer.source_version;
+            let text = buffer.source_text();
             let modified = buffer.modified;
             updates.push((uri, version, text, modified, entries));
         }
