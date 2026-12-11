@@ -63,7 +63,8 @@ target\release\zako.exe --eval "(zako-state)" --connect
 
 # One-shot observation for scripts and AI
 target\release\zako.exe --eval "(zako-state)"
-target\release\zako.exe --query version
+target\release\zako.exe --query version              # the app version
+target\release\zako.exe --query snapshot-version     # the commit counter
 target\release\zako.exe --size 120x40 --query frame
 target\release\zako.exe --eval "(+ 1 2)"
 
@@ -111,7 +112,8 @@ Add `--offline` to any xtask command when building without network access.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, paste, focus, resize), tuned for Windows terminals.
 - **Observability** — `--eval "(zako-state)"` exposes buffers, windows, tasks, echo and
-  LSP status from the same session the TUI renders; `--query` handles frame/version.
+  LSP status from the same session the TUI renders; `--query` handles frame,
+  version and buffer text.
 - **Collaboration** — an optional single-session daemon with a local socket/pipe
   transport; one TUI plus any number of eval-only CLI clients share the editor, and
   each client gets a private context buffer.

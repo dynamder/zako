@@ -13,10 +13,8 @@ use zako_core::Editor;
 use zako_lisp::{HeadlessOptions, OwnerOptions, run_headless};
 use zako_protocol::{
     Client, ClientId, ClientMessage, ClientRole, LocalClient, Query, QueryResult, RemoteClient,
-    SessionId,
+    SessionId, VERSION,
 };
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) fn extensions() -> zako_lisp::Extensions {
     Arc::from([Arc::new(zako_lsp_host::LspExtension::new()) as Arc<dyn zako_lisp::Extension>])
@@ -265,12 +263,15 @@ fn one_shot_result(
 
 fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, String> {
     if path == "version" {
+        return Ok(QueryResult::Text(VERSION.to_string()));
+    }
+    if path == "snapshot-version" {
         return cli::exchange(
             client,
             1,
             ClientMessage::Query {
                 id: 1,
-                query: Query::Version,
+                query: Query::SnapshotVersion,
             },
         );
     }
@@ -691,7 +692,7 @@ fn print_help() {
     println!("  --daemon        run the single-session local daemon");
     println!("  --connect       connect to the running daemon instead of starting a local session");
     println!("  --cli           REPL: :frame, :version, :eval, :quit; a bare line is eval");
-    println!("  --query PATH    frame, version, buffer/ID/text");
+    println!("  --query PATH    version, snapshot-version, frame, buffer/ID/text");
     println!("  --eval SRC      evaluate one expression, print its value");
     println!("  --load FILE     evaluate Scheme file(s) as one (begin ...) form; repeatable");
     println!("  --size WxH      session frame size (default 80x24)");

@@ -53,16 +53,16 @@ fn one_shot_query_and_state_eval() {
     assert!(state.contains("windows"), "no windows: {state}");
 
     let output = zako()
-        .args(["--query", "version"])
+        .args(["--query", "snapshot-version"])
         .output()
-        .expect("run --query version");
+        .expect("run --query snapshot-version");
     assert!(output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stdout)
             .trim()
             .parse::<u64>()
             .is_ok(),
-        "version is not a number: {}",
+        "snapshot version is not a number: {}",
         String::from_utf8_lossy(&output.stdout)
     );
 
@@ -91,4 +91,35 @@ fn one_shot_eval_prints_the_value() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+}
+
+/// `--version`, the startup banner and `--query version` must agree, because
+/// they all come from the crate version.
+#[test]
+fn version_surfaces_agree() {
+    let version = env!("CARGO_PKG_VERSION");
+
+    let output = zako().arg("--version").output().expect("run --version");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("zako {version}")
+    );
+
+    let output = zako()
+        .args(["--query", "version"])
+        .output()
+        .expect("run --query version");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), version);
+
+    let output = zako()
+        .args(["--eval", "(current-message)"])
+        .output()
+        .expect("run --eval (current-message)");
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("zako {version}  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands")
+    );
 }

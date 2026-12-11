@@ -29,6 +29,10 @@ pub use remote::RemoteClient;
 
 pub type InterruptFn = Arc<dyn Fn() + Send + Sync>;
 
+/// The application version: `--version`, the startup banner and
+/// `--query version` all read this one constant.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Per-client reply routes shared by the daemon transport and the owner.
 ///
 /// The transport registers a sender when a connection is accepted; the owner
@@ -101,8 +105,8 @@ pub enum ClientRole {
 pub enum Query {
     /// Build a frame from the committed model; never mutates it.
     Frame,
-    /// Monotonic version of the last committed snapshot.
-    Version,
+    /// Monotonic counter of the last committed snapshot; not the app version.
+    SnapshotVersion,
     /// Text slice of a buffer, addressed by its opaque id.
     BufferText {
         buffer: u64,

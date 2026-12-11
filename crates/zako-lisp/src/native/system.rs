@@ -36,6 +36,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%quit?", |rt| move || -> bool { rt.is_quit() });
+    engine.register_fn("%version", || -> String {
+        zako_protocol::VERSION.to_string()
+    });
     engine.register_fn("%getenv", |name: String| -> String {
         std::env::var(name).unwrap_or_default()
     });

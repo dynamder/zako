@@ -480,7 +480,7 @@ impl Runtime {
     fn answer_query(&self, client: Option<ClientId>, id: u64, query: Query) {
         let result = match query {
             Query::Frame => QueryResult::Frame(Arc::new(self.view())),
-            Query::Version => QueryResult::Text(self.committed_version().to_string()),
+            Query::SnapshotVersion => QueryResult::Text(self.committed_version().to_string()),
             Query::BufferText { buffer, start, end } => {
                 let editor = self.editor.lock();
                 let buffer_id = buffer_from_u64(buffer);

@@ -60,7 +60,8 @@ target\release\zako.exe --eval "(zako-state)" --connect
 
 # 给脚本和 AI 用的一次性观测
 target\release\zako.exe --eval "(zako-state)"
-target\release\zako.exe --query version
+target\release\zako.exe --query version              # 应用版本
+target\release\zako.exe --query snapshot-version     # 快照计数器
 target\release\zako.exe --size 120x40 --query frame
 target\release\zako.exe --eval "(+ 1 2)"
 
@@ -102,7 +103,7 @@ cargo xtask ci
 - **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、paste、
   focus、resize），针对 Windows 终端调优。
 - **观测**——`--eval "(zako-state)"` 从 TUI 正在渲染的同一会话读取 buffer、窗口、
-  任务、echo 和 LSP 状态；`--query` 支持 frame/version。
+  任务、echo 和 LSP 状态；`--query` 支持 frame、version 和 buffer 文本。
 - **协作**——可选的单会话 daemon 与本地 socket/pipe 传输；一个 TUI 加任意多个
   只做 eval 的 CLI 客户端共享编辑器，每个 client 有私有 context buffer。
 - **无终端**——`--cli` REPL、`--batch`、彩色帧 dump，以及直接调用命令、断言

@@ -127,6 +127,12 @@
   (define-key global-map (kbd "C-g") 'keyboard-quit)
   (define-key global-map (kbd "Esc") 'keyboard-quit))
 
+(define (zako-version) (%version))
+
+(define (zako-banner)
+  (string-append "zako " (zako-version)
+                 "  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
+
 (define (zako-init)
   (set-running! #t)
   (install-default-keymap)
@@ -134,6 +140,6 @@
       (set-auto-mode)
       (scm-mode))
   (refresh-modelines)
-  (message "zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
+  (message (zako-banner)))
 
 (zako-init)

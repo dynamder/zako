@@ -9,11 +9,7 @@ fn core_override_is_used() {
     copy_dir_all(&root().join("lisp/core"), &copy);
     let init = copy.join("init.scm");
     let source = std::fs::read_to_string(&init).expect("read init");
-    let patched = source.replace(
-        "(message \"zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands\")",
-        "(message \"custom core loaded\")",
-    );
-    assert_ne!(source, patched, "startup message not found");
+    let patched = format!("{source}\n(message \"custom core loaded\")\n");
     std::fs::write(&init, patched).expect("write init");
 
     let output = zako()

@@ -47,15 +47,7 @@ pub fn run(client: Arc<dyn Client>) -> Result<(), String> {
             )?;
             print_result(result);
         } else if input == ":version" {
-            let result = exchange(
-                &client,
-                id,
-                ClientMessage::Query {
-                    id,
-                    query: Query::Version,
-                },
-            )?;
-            print_result(result);
+            println!("{}", zako_protocol::VERSION);
         } else if let Some(rest) = input.strip_prefix(":eval ") {
             let result = exchange(
                 &client,
