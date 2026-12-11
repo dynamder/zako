@@ -25,4 +25,4 @@ expression: tui.screen_text()
 
 
  *scratch*  Scheme  L1:1  -
-zako 0.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands
+zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands
