@@ -228,16 +228,23 @@ lisp/tests            feature-grouped Scheme behavior scripts, fixtures, fake LS
 
 ## Documentation
 
-In zako, `C-c h i` opens the manual. The manual source is `docs/manual.md` plus the
-chapter files; `cargo xtask docs` compiles them into `lisp/doc`.
+In zako, `C-c h i` opens the manual. It covers search, replace, the kill ring,
+virtual content, and `scm-mode`, followed by a Hacking section for design,
+architecture, language internals, testing, and collaboration. The source is
+`docs/manual.md` plus the chapter files; `cargo xtask docs` compiles them into
+`lisp/doc`.
 
+- [Search](docs/isearch.md)
+- [Replace](docs/query-replace.md)
+- [Kill ring](docs/kill-ring.md)
+- [Virtual content](docs/virtual-content.md)
+- [scm-mode](docs/scheme-mode.md)
 - [Design](docs/design.md)
 - [Architecture and boundaries](docs/architecture.md)
-- [Collaboration and the session daemon](docs/collaboration.md)
-- [scm-mode](docs/scheme-mode.md)
-- [Language architecture and design principles](docs/language-architecture.md)
-- [Manual acceptance checklist](docs/acceptance.md)
+- [Language architecture](docs/language-architecture.md)
 - [Testing](docs/testing.md)
+- [Collaboration and the session daemon](docs/collaboration.md)
+- [Manual acceptance checklist](docs/acceptance.md)
 
 The design, architecture, and testing docs are currently written in Chinese.
 
