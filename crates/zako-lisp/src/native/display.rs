@@ -11,24 +11,34 @@ use super::register::prim;
 use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
 
-/// Parse a Scheme-side colour name into a resolved colour.
-fn parse_color(value: &str) -> Option<zako_core::Color> {
+fn invalid_color(name: &str) -> String {
+    format!("invalid colour: {name} (expected a colour name or #RRGGBB)")
+}
+
+/// Resolve a Scheme-side colour name or `#RRGGBB` into a concrete colour.
+///
+/// An empty name, `default` and `none` mean "unset" and resolve to `None`.
+/// Anything else is rejected, so a theme typo reaches Scheme as an error
+/// instead of silently painting nothing.
+fn parse_color(value: &str) -> Result<Option<zako_core::Color>, String> {
     use zako_core::Color;
     let name = value.trim();
     if name.is_empty() || name.eq_ignore_ascii_case("default") || name.eq_ignore_ascii_case("none")
     {
-        return None;
+        return Ok(None);
     }
     if let Some(hex) = name.strip_prefix('#') {
-        if hex.len() == 6 {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            return Some(Color::Rgb(r, g, b));
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid_color(name));
         }
-        return None;
+        let rgb = u32::from_str_radix(hex, 16).map_err(|_| invalid_color(name))?;
+        return Ok(Some(Color::Rgb(
+            ((rgb >> 16) & 0xff) as u8,
+            ((rgb >> 8) & 0xff) as u8,
+            (rgb & 0xff) as u8,
+        )));
     }
-    Some(match name.to_ascii_lowercase().as_str() {
+    let color = match name.to_ascii_lowercase().as_str() {
         "black" => Color::Black,
         "red" => Color::Red,
         "green" => Color::Green,
@@ -45,8 +55,9 @@ fn parse_color(value: &str) -> Option<zako_core::Color> {
         "light-magenta" => Color::LightMagenta,
         "light-cyan" => Color::LightCyan,
         "white" => Color::White,
-        _ => return None,
-    })
+        _ => return Err(invalid_color(name)),
+    };
+    Ok(Some(color))
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
@@ -58,17 +69,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
               italic: bool,
               underline: bool,
               dim: bool|
-              -> usize {
-            let mut editor = rt.editor.lock();
+              -> Result<usize, SteelErr> {
             let face = zako_core::Face {
-                fg: parse_color(&fg),
-                bg: parse_color(&bg),
+                fg: parse_color(&fg).map_err(err)?,
+                bg: parse_color(&bg).map_err(err)?,
                 bold,
                 italic,
                 underline,
                 dim,
             };
-            editor.faces.define(&name, face).0 as usize
+            let id = rt.editor.lock().faces.define(&name, face);
+            Ok(id.0 as usize)
         }
     });
     prim(engine, &rt, "%face-id", |rt| {
@@ -192,4 +203,40 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(buffer.diagnostics.len())
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zako_core::Color;
+
+    #[test]
+    fn parses_hex_colours_in_any_case() {
+        assert_eq!(
+            parse_color("#0aB1c2"),
+            Ok(Some(Color::Rgb(0x0a, 0xb1, 0xc2)))
+        );
+    }
+
+    #[test]
+    fn parses_names_and_unset_markers() {
+        assert_eq!(parse_color("light-blue"), Ok(Some(Color::LightBlue)));
+        assert_eq!(parse_color(" Grey "), Ok(Some(Color::Gray)));
+        assert_eq!(parse_color(""), Ok(None));
+        assert_eq!(parse_color("default"), Ok(None));
+        assert_eq!(parse_color("NONE"), Ok(None));
+    }
+
+    #[test]
+    fn rejects_malformed_hex_without_panicking() {
+        for value in ["#ab😀", "#fff", "#gggggg", "#1234567", "#", "#12 456"] {
+            assert!(parse_color(value).is_err(), "{value:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_names() {
+        assert!(parse_color("gren").is_err());
+        assert!(parse_color("rgb(1,2,3)").is_err());
+    }
 }
