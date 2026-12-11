@@ -205,6 +205,12 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
 }
 
 fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<(), String> {
+    // The version is a property of this binary, not of a session.
+    if let OneShotAction::Query(path) = &options.action
+        && path == "version"
+    {
+        return print_one_shot(QueryResult::Text(VERSION.to_string()), &options);
+    }
     if options.connect {
         let client: Arc<dyn Client> = connect(ClientRole::Cli, "one-shot")?;
         let result = one_shot_result(&client, &options)?;
@@ -268,9 +274,6 @@ fn one_shot_result(
 }
 
 fn query_result(client: &Arc<dyn Client>, path: &str) -> Result<QueryResult, String> {
-    if path == "version" {
-        return Ok(QueryResult::Text(VERSION.to_string()));
-    }
     if path == "snapshot-version" {
         return cli::exchange(
             client,
