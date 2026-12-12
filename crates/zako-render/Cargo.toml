@@ -3,6 +3,9 @@ name = "zako-render"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "FrameDisplay snapshot builder shared by backend and editor threads"
 
 [dependencies]

@@ -3,8 +3,10 @@ name = "zako-spike"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Original Steel/TUI spikes, kept as regression harnesses"
-publish = false
 
 [dependencies]
 steel-core = { workspace = true }

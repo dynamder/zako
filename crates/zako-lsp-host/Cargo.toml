@@ -3,6 +3,9 @@ name = "zako-lsp-host"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Language server extension for the zako runtime"
 
 [dependencies]

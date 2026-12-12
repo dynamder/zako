@@ -3,6 +3,9 @@ name = "zako-protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 description = "Client/server messages, queries and the client transport contract"
 
 [dependencies]
