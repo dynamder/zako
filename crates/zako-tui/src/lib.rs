@@ -95,11 +95,16 @@ pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
                             armed_at: Instant::now(),
                             notice,
                         });
-                        if let Some(display) = &last_frame {
-                            let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
-                            terminal
-                                .draw(|frame| paint::paint_with_notice(frame, display, notice))?;
-                        }
+                        // The last frame may have arrived on the blocking path
+                        // below, before `last_frame` was ever filled; paint the
+                        // empty display rather than dropping the notice.
+                        let display = last_frame.clone().unwrap_or_else(|| {
+                            Arc::new(FrameDisplay::empty((size.width, size.height)))
+                        });
+                        let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
+                        terminal.draw(|frame| {
+                            paint::paint_with_notice(frame, display.as_ref(), notice)
+                        })?;
                     }
                     continue;
                 }
@@ -128,6 +133,7 @@ pub fn run_ui(client: Arc<dyn Client>, startup: Startup) -> io::Result<()> {
         {
             let notice = force_quit.as_ref().map(|armed| armed.notice.as_str());
             terminal.draw(|frame| paint::paint_with_notice(frame, &display, notice))?;
+            last_frame = Some(display);
         }
     }
 
