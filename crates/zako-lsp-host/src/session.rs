@@ -553,17 +553,28 @@ pub fn apply_diagnostics(
     encoding: PositionEncoding,
     source: &str,
 ) {
-    let Some(path) = params
-        .get("uri")
-        .and_then(Value::as_str)
-        .and_then(uri_to_path)
-    else {
+    let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(path) = uri_to_path(uri) else {
+        editor.chrome.echo = Some(format!("LSP: ignored diagnostics for unreadable URI {uri}"));
         return;
     };
     let Some((id, _)) = editor
         .buffers()
         .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
     else {
+        let ignored = params
+            .get("diagnostics")
+            .and_then(Value::as_array)
+            .map(|diagnostics| diagnostics.len())
+            .unwrap_or(0);
+        if ignored > 0 {
+            editor.chrome.echo = Some(format!(
+                "LSP: ignored {ignored} diagnostic(s) for {} (no buffer)",
+                path.display()
+            ));
+        }
         return;
     };
     let Some(buffer) = editor.buffer(id).ok() else {
@@ -604,35 +615,92 @@ pub fn path_to_uri(path: &Path) -> String {
     } else {
         String::from("file:///")
     };
-    for ch in text.chars() {
-        match ch {
-            ' ' => uri.push_str("%20"),
-            '#' => uri.push_str("%23"),
-            '?' => uri.push_str("%3F"),
-            '%' => uri.push_str("%25"),
-            _ => uri.push(ch),
+    for &byte in text.as_bytes() {
+        if uri_path_byte(byte) {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
         }
     }
     uri
 }
 
+/// Bytes allowed verbatim in the path of a `file:` URI (RFC 3986 unreserved
+/// plus the path/trailing punctuation that keeps drive letters and paths
+/// readable).
+fn uri_path_byte(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'/'
+            | b':'
+            | b'@'
+            | b'!'
+            | b'$'
+            | b'&'
+            | b'\''
+            | b'('
+            | b')'
+            | b'*'
+            | b'+'
+            | b','
+            | b';'
+            | b'='
+    )
+}
+
 pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    let decoded = rest
-        .replace("%25", "%")
-        .replace("%20", " ")
-        .replace("%23", "#")
-        .replace("%3F", "?");
+    // Skip an authority component (`file://host/path`) so the leading slash of
+    // the path is the one we strip below.
+    let rest = match rest.find('/') {
+        Some(0) => rest,
+        Some(index) => &rest[index..],
+        None => return None,
+    };
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut iter = rest.bytes();
+    while let Some(byte) = iter.next() {
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let high = iter.next().and_then(hex_value);
+        let low = iter.next().and_then(hex_value);
+        match (high, low) {
+            (Some(high), Some(low)) => bytes.push(high << 4 | low),
+            _ => return None,
+        }
+    }
+    let decoded = String::from_utf8(bytes).ok()?;
     // `/D:/...` (from `file:///D:/...`) drops the leading slash; `/home/...` keeps it.
-    let decoded =
-        if decoded.len() > 2 && decoded.as_bytes()[0] == b'/' && decoded.as_bytes()[2] == b':' {
-            decoded[1..].to_string()
-        } else {
-            decoded
-        };
+    let decoded = if decoded.len() > 2
+        && decoded.as_bytes()[0] == b'/'
+        && decoded.as_bytes()[1].is_ascii_alphabetic()
+        && decoded.as_bytes()[2] == b':'
+    {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    };
     Some(PathBuf::from(
         decoded.replace('/', std::path::MAIN_SEPARATOR_STR),
     ))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// LSP position for a char index, using the negotiated encoding.
@@ -768,6 +836,29 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_for_unknown_files_report_the_drop() {
+        let mut editor = Editor::new((80, 24));
+        apply_diagnostics(
+            &mut editor,
+            &json!({
+                "uri": "file:///D:/tmp/closed.scm",
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": "x"
+                }]
+            }),
+            PositionEncoding::Utf8,
+            "fake",
+        );
+        let echo = editor.chrome.echo.clone().expect("echo");
+        assert!(echo.contains("closed.scm"), "{echo}");
+        assert!(echo.contains("no buffer"), "{echo}");
+    }
+
+    #[test]
     fn diagnostics_from_two_sources_are_merged() {
         let mut editor = Editor::new((80, 24));
         let path = PathBuf::from("D:/tmp/merge.scm");
@@ -856,6 +947,45 @@ mod tests {
         assert_eq!(uri, "file:///D:/project%20dir/lisp/core/scm.scm");
         let back = uri_to_path(&uri).expect("path");
         assert_eq!(back, path);
+    }
+
+    #[test]
+    fn uri_round_trips_cjk_and_reserved_characters() {
+        let path = PathBuf::from("D:/项目/你 的 file#1.scm");
+        let uri = path_to_uri(&path);
+        assert_eq!(
+            uri,
+            "file:///D:/%E9%A1%B9%E7%9B%AE/%E4%BD%A0%20%E7%9A%84%20file%231.scm"
+        );
+        assert_eq!(uri_to_path(&uri).expect("path"), path);
+        assert_eq!(
+            uri_to_path("file:///D:/%E9%A1%B9%E7%9B%AE/%E4%BD%A0.scm").expect("path"),
+            PathBuf::from("D:/项目/你.scm")
+        );
+    }
+
+    #[test]
+    fn uri_decodes_percent_escapes_exactly_once() {
+        assert_eq!(
+            uri_to_path("file:///tmp/%2520").expect("path"),
+            PathBuf::from("/tmp/%20")
+        );
+        assert_eq!(
+            uri_to_path("file:///tmp/%e4%bd%a0").expect("path"),
+            PathBuf::from("/tmp/你")
+        );
+        assert_eq!(
+            uri_to_path("file://host/home/你/x").expect("path"),
+            PathBuf::from("/home/你/x")
+        );
+    }
+
+    #[test]
+    fn posix_paths_keep_the_root() {
+        let path = PathBuf::from("/home/你/x");
+        let uri = path_to_uri(&path);
+        assert_eq!(uri, "file:///home/%E4%BD%A0/x");
+        assert_eq!(uri_to_path(&uri).expect("path"), path);
     }
 
     #[test]
