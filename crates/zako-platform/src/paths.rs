@@ -13,10 +13,10 @@ fn home_dir() -> PathBuf {
 
 /// Per-user writable data directory.
 pub fn data_dir() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(local) = env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local).join("zako");
-        }
+    if cfg!(windows)
+        && let Some(local) = env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("zako");
     }
     if let Some(xdg) = env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(xdg).join("zako");
@@ -25,10 +25,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn config_dir() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(appdata) = env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join("zako");
-        }
+    if cfg!(windows)
+        && let Some(appdata) = env::var_os("APPDATA")
+    {
+        return PathBuf::from(appdata).join("zako");
     }
     if let Some(xdg) = env::var_os("XDG_CONFIG_HOME") {
         return PathBuf::from(xdg).join("zako");
