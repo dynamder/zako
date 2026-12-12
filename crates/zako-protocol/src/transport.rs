@@ -498,9 +498,11 @@ mod tests {
             ))
             .to_string_lossy()
             .into_owned();
-        let listener = Listener::bind(&endpoint).expect("bind");
-        // Leak the listener so the socket file outlives it, like a crashed daemon.
-        std::mem::forget(listener);
+        let listener = UnixListener::bind(&endpoint).expect("bind");
+        // Dropping the listener closes the socket but leaves the path behind,
+        // which is what a crashed daemon looks like. `mem::forget` would keep
+        // the fd open, and the bind's liveness probe would see it as live.
+        drop(listener);
         let _replacement = Listener::bind(&endpoint).expect("stale socket must be replaced");
     }
 
