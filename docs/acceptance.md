@@ -64,7 +64,8 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：`*scratch*` 里输入几个字，按 `C-x C-c`。
   - 期望：先提示 `Save modified buffers? (y/n)`；直接 Enter 或非 `y`/`n` 回答会提示
     `Quit canceled` 并留在编辑器；回答 `n` 后还要在
-    `Discard 1 unsaved buffer (*scratch*)? (yes/no)` 输入 `yes` 才退出。退出后
+    `Discard 1 unsaved buffer (*scratch*)? (y/n)` 输入 `y`（或 `yes`，大小写不敏感）
+    才退出；输入 `n` 则取消退出。退出后
     回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
   - 实测：
   - 结论：退出流程在 #12 修复后改写，需重测

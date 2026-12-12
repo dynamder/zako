@@ -649,12 +649,15 @@
             (result (loop (cdr buffers) (cdr paths)))
             (else 'failed)))))))
 
+(define (affirmative-answer? answer)
+  (string-prefix? "y" (string-downcase answer)))
+
 ;; Returns 'quit, 'canceled, (needs-path BUFFER), or (stale BUFFER) for the
 ;; caller to resolve. A stale file is never overwritten without confirmation.
 (define (save-buffers-and-quit answer paths)
   (if (null? (modified-buffers))
       (begin (zako-quit) 'quit)
-      (if (string-prefix? "y" answer)
+      (if (affirmative-answer? answer)
           (let* ((error-text (box #f))
                  (result
                   (with-handler
@@ -674,10 +677,11 @@
           (begin (zako-quit) 'quit))))
 
 (define (quit-answer-action answer)
-  (cond
-    ((string-prefix? "y" answer) 'save)
-    ((string-prefix? "n" answer) 'discard)
-    (else 'cancel)))
+  (let ((answer (string-downcase answer)))
+    (cond
+      ((string-prefix? "y" answer) 'save)
+      ((string-prefix? "n" answer) 'discard)
+      (else 'cancel))))
 
 (define (discard-buffers-prompt)
   (let* ((names (map buffer-name (modified-buffers)))
@@ -686,7 +690,7 @@
                    (number->string count)
                    (if (= count 1) " unsaved buffer (" " unsaved buffers (")
                    (string-join names ", ")
-                   ")? (yes/no) ")))
+                   ")? (y/n) ")))
 
 (define (save-buffers-and-quit-interactive)
   (if (null? (modified-buffers))
@@ -707,8 +711,7 @@
                                 "")))
                     (loop (append paths (list path)))))
                  ((stale-result? result)
-                  (if (string-prefix?
-                       "y"
+                  (if (affirmative-answer?
                        (read-from-minibuffer
                         "File changed on disk; save anyway? (y/n) " ""))
                       (begin
@@ -717,7 +720,8 @@
                       (begin (message "save cancelled") 'canceled)))
                  (else result)))))
           ((eq? action 'discard)
-           (if (string=? "yes" (read-from-minibuffer (discard-buffers-prompt) ""))
+           (if (affirmative-answer?
+                (read-from-minibuffer (discard-buffers-prompt) ""))
                (save-buffers-and-quit "n" '())
                (begin (message "Quit canceled") 'canceled)))
           (else

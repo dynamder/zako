@@ -607,8 +607,8 @@ fn tui_quit_confirms_before_discarding() {
     tui.send(b"\x18\x03");
     tui.wait_for("Save modified buffers? (y/n)");
     tui.send(b"n\r");
-    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (yes/no)");
-    tui.send(b"no\r");
+    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (y/n)");
+    tui.send(b"N\r");
     tui.wait_for_absent("Discard 1 unsaved buffer");
     tui.wait_for("Quit canceled");
     assert!(
@@ -619,9 +619,9 @@ fn tui_quit_confirms_before_discarding() {
     tui.send(b"\x18\x03");
     tui.wait_for("Save modified buffers? (y/n)");
     tui.send(b"n\r");
-    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (yes/no)");
-    tui.send(b"yes");
-    tui.wait_for("(yes/no) yes");
+    tui.wait_for("Discard 1 unsaved buffer (*scratch*)? (y/n)");
+    tui.send(b"Y");
+    tui.wait_for("(y/n) Y");
     tui.send(b"\r");
     tui.wait_for_exit();
 }
