@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --package xtask --"
+
+# Ship a self-contained Windows binary: without this the release exe imports
+# VCRUNTIME140.dll and fails on machines without the VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
