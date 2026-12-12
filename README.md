@@ -34,6 +34,24 @@ daemon with remote TUI/CLI clients is experimental but already usable.
 Not implemented: imenu, completion, registers, rectangle operations, multiple
 frames, and soft wrap. Real LSP features require `steel-language-server`.
 
+## Install (prebuilt)
+
+Download the archive for your platform from the releases page, unpack it, and run
+the binary from the unpacked directory:
+
+```powershell
+Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath zako
+.\zako\zako.exe
+```
+
+The archive holds the binary, `lisp/`, `docs/`, both READMEs and the license; it
+does not need Rust or the source tree. Keep `zako` next to `lisp/`, because the
+core is found relative to the executable. If the core lives elsewhere, set
+`ZAKO_CORE_DIR` to the directory containing `init.scm`. The Windows binary uses
+the static C runtime, so the VC++ redistributable is not required.
+
+The quickstart below builds from source.
+
 ## Quickstart
 
 You need Rust 1.90+ and a modern terminal (Windows Terminal, WezTerm, or Alacritty).
@@ -180,8 +198,8 @@ Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.s
 
 ## Development
 
-`xtask` is the build and CI driver. Its entry point is
-[`xtask/src/main.rs`](xtask/src/main.rs); run `cargo xtask --help` for all commands.
+`xtask` is the build and CI driver (`xtask/` in a source checkout); run
+`cargo xtask --help` for all commands.
 
 | Command | Purpose |
 |---|---|
@@ -202,7 +220,8 @@ CI runs `cargo xtask ci --locked` on Windows and Linux for every push to `main`
 and every pull request. Pushing a `v<version>` tag reruns the same checks, then
 builds `cargo xtask dist` on Windows and Linux and publishes the archives plus
 `SHA256SUMS` to GitHub Releases. The tag must match the workspace version. Each
-archive holds the binary, `lisp/`, the README, and the license.
+archive holds the binary, `lisp/` (without `lisp/tests`), `docs/`, both READMEs and
+the license, and is unpacked and smoke-tested before it is uploaded.
 
 `cargo xtask test` covers Rust unit tests, Scheme assertions run through `--batch`, and
 the editor regressions in `lisp/tests/<feature>/**/*.scm`, which call commands directly and

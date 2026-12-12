@@ -32,6 +32,22 @@ zako 还是早期原型。编辑、文件与编码、窗口与 mode-line、字�
 尚未实现：imenu、补全、register、矩形操作、多 frame、soft wrap。真正使用 LSP
 需要安装 `steel-language-server`。
 
+## 安装（预编译）
+
+从 releases 页面下载对应平台的压缩包，解压后直接运行：
+
+```powershell
+Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath zako
+.\zako\zako.exe
+```
+
+压缩包里是二进制、`lisp/`、`docs/`、两份 README 和许可证，不需要 Rust 或源码。
+`zako` 要和 `lisp/` 放在同一目录，core 是按可执行文件位置查找的。core 在别处时，
+把 `ZAKO_CORE_DIR` 指向含 `init.scm` 的目录。Windows 二进制使用静态 C 运行时，
+不需要 VC++ redistributable。
+
+下面的快速开始是从源码构建。
+
 ## 快速开始
 
 需要 Rust 1.90+ 和现代终端（Windows Terminal、WezTerm 或 Alacritty）。

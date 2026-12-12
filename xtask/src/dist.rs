@@ -23,8 +23,13 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
         &workspace.zako_binary(true),
         &stage.join(format!("zako{}", std::env::consts::EXE_SUFFIX)),
     )?;
-    copy_tree(&workspace.root.join("lisp"), &stage.join("lisp"))?;
-    for file in ["README.md", "LICENSE"] {
+    copy_tree(
+        &workspace.root.join("lisp"),
+        &stage.join("lisp"),
+        &["tests"],
+    )?;
+    copy_tree(&workspace.root.join("docs"), &stage.join("docs"), &[])?;
+    for file in ["README.md", "README.zh-CN.md", "LICENSE"] {
         copy_file(&workspace.root.join(file), &stage.join(file))?;
     }
 
@@ -34,6 +39,7 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
             .map_err(|error| format!("无法删除旧归档 {}: {error}", archive.display()))?;
     }
     create_archive(&stage, &archive)?;
+    smoke_test(&stage, &archive, &name)?;
 
     println!("==> 发行包: {}", archive.display());
     Ok(())
@@ -59,17 +65,21 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|error| format!("无法复制 {} 到 {}: {error}", from.display(), to.display()))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|error| format!("无法创建 {}: {error}", to.display()))?;
     let entries =
         fs::read_dir(from).map_err(|error| format!("无法读取目录 {}: {error}", from.display()))?;
     for entry in entries {
         let entry =
             entry.map_err(|error| format!("无法读取 {} 的条目: {error}", from.display()))?;
+        let name = entry.file_name();
+        if skip.iter().any(|skipped| name == *skipped) {
+            continue;
+        }
         let source = entry.path();
-        let destination = to.join(entry.file_name());
+        let destination = to.join(&name);
         if source.is_dir() {
-            copy_tree(&source, &destination)?;
+            copy_tree(&source, &destination, &[])?;
         } else {
             copy_file(&source, &destination)?;
         }
@@ -133,6 +143,60 @@ fn create_archive(stage: &Path, archive: &Path) -> Result<(), String> {
     run_archiver(&mut command, "tar")
 }
 
+/// Unpack the archive somewhere else and run the binary from there, so a
+/// missing `lisp/`/docs entry or a broken relative path fails the release job.
+fn smoke_test(stage: &Path, archive: &Path, name: &str) -> Result<(), String> {
+    let smoke = stage
+        .parent()
+        .ok_or_else(|| format!("{} 没有父目录", stage.display()))?
+        .join("smoke");
+    if smoke.exists() {
+        fs::remove_dir_all(&smoke)
+            .map_err(|error| format!("无法清理 {}: {error}", smoke.display()))?;
+    }
+    fs::create_dir_all(&smoke).map_err(|error| format!("无法创建 {}: {error}", smoke.display()))?;
+    extract_archive(archive, &smoke)?;
+
+    let binary = smoke
+        .join(name)
+        .join(format!("zako{}", std::env::consts::EXE_SUFFIX));
+    let output = Command::new(&binary)
+        .args(["--eval", "(+ 1 2)"])
+        .current_dir(&smoke)
+        .env("STEEL_HOME", smoke.join("steel-home"))
+        .output()
+        .map_err(|error| format!("无法运行 {}: {error}", binary.display()))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() || stdout.trim() != "3" {
+        return Err(format!(
+            "发行包冒烟测试失败（{}）：stdout={:?} stderr={:?}",
+            output.status, stdout, stderr
+        ));
+    }
+    fs::remove_dir_all(&smoke).map_err(|error| format!("无法清理 {}: {error}", smoke.display()))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn extract_archive(archive: &Path, to: &Path) -> Result<(), String> {
+    let script = format!(
+        "Expand-Archive -Force -LiteralPath '{}' -DestinationPath '{}'",
+        escape_powershell(archive),
+        escape_powershell(to)
+    );
+    let mut command = Command::new("powershell.exe");
+    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    run_archiver(&mut command, "Expand-Archive")
+}
+
+#[cfg(not(windows))]
+fn extract_archive(archive: &Path, to: &Path) -> Result<(), String> {
+    let mut command = Command::new("tar");
+    command.arg("-xzf").arg(archive).arg("-C").arg(to);
+    run_archiver(&mut command, "tar")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,5 +205,27 @@ mod tests {
     fn host_target_looks_like_a_rust_triple() {
         let target = host_target().expect("rustc -vV host");
         assert!(target.split('-').count() >= 3);
+    }
+
+    #[test]
+    fn copy_tree_skips_named_children() {
+        let root = Workspace::discover(false, false)
+            .expect("workspace")
+            .root
+            .join("target")
+            .join("dist-copy-tree-test");
+        let from = root.join("from");
+        let to = root.join("to");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(from.join("keep")).unwrap();
+        fs::create_dir_all(from.join("tests")).unwrap();
+        fs::write(from.join("keep").join("a.txt"), "a").unwrap();
+        fs::write(from.join("tests").join("b.txt"), "b").unwrap();
+
+        copy_tree(&from, &to, &["tests"]).unwrap();
+
+        assert!(to.join("keep").join("a.txt").is_file());
+        assert!(!to.join("tests").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 }
