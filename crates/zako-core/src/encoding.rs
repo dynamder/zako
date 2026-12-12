@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -266,7 +266,9 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// references and corrupt the file on the next save.
 ///
 /// The write goes through a temporary file in the same directory followed by a
-/// rename, so a failure never leaves a truncated target behind.
+/// rename, so a failure never leaves a truncated target behind. Symlinks are
+/// resolved first and the link is left in place, and the original permissions
+/// are applied to the replacement before it takes over.
 pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> Result<usize> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
@@ -305,16 +307,22 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let name = path.file_name().ok_or_else(|| {
+    let target = resolve_write_target(path)?;
+    let name = target.file_name().ok_or_else(|| {
         CoreError::Io(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("cannot write to {}: not a file path", path.display()),
+            format!("cannot write to {}: not a file path", target.display()),
         ))
     })?;
-    let parent = path
+    let parent = target
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    let permissions = match fs::metadata(&target) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(CoreError::Io(error)),
+    };
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
@@ -325,12 +333,73 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         name.to_string_lossy(),
         std::process::id()
     ));
-    let result = write_temp(&temp, bytes).and_then(|()| fs::rename(&temp, path));
+    let result = write_temp(&temp, bytes)
+        .and_then(|()| match permissions {
+            Some(permissions) => fs::set_permissions(&temp, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| replace_temp(&temp, &target));
     if let Err(error) = result {
         let _ = fs::remove_file(&temp);
         return Err(CoreError::Io(error));
     }
     Ok(())
+}
+
+/// Write through a symlink instead of replacing the link itself.
+fn resolve_write_target(path: &Path) -> Result<PathBuf> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(path.to_path_buf());
+        }
+        Err(error) => return Err(CoreError::Io(error)),
+    };
+    if !metadata.file_type().is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    fs::canonicalize(path).map_err(CoreError::Io)
+}
+
+#[cfg(windows)]
+fn replace_temp(temp: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
+
+    let wide = |path: &Path| -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+    let target_wide = wide(target);
+    let temp_wide = wide(temp);
+    // ReplaceFile keeps the replaced file's ACLs and attributes. It needs an
+    // existing target, so a brand-new file falls back to a plain rename.
+    let replaced = unsafe {
+        ReplaceFileW(
+            target_wide.as_ptr(),
+            temp_wide.as_ptr(),
+            std::ptr::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if replaced != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if target.exists() {
+        Err(error)
+    } else {
+        fs::rename(temp, target)
+    }
+}
+
+#[cfg(not(windows))]
+fn replace_temp(temp: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(temp, target)
 }
 
 fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -479,6 +548,59 @@ mod tests {
             .filter_map(|entry| entry.ok())
             .any(|entry| entry.file_name().to_string_lossy().contains(".zako-"));
         assert!(!leftovers, "temporary file left after a successful write");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_through_a_symlink_keeps_the_link_and_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = crate::test_support::dir("encoding-symlink");
+        let real = dir.join("real.scm");
+        fs::write(&real, "old\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.join("link.scm");
+        symlink("real.scm", &link).unwrap();
+
+        write_file(&link, "new\n", Eol::Lf, TextEncoding::utf8()).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link must survive the save"
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_through_a_symlink_keeps_the_link() {
+        use std::os::windows::fs::symlink_file;
+
+        let dir = crate::test_support::dir("encoding-symlink");
+        let real = dir.join("real.scm");
+        fs::write(&real, "old\n").unwrap();
+        let link = dir.join("link.scm");
+        if symlink_file(&real, &link).is_err() {
+            return;
+        }
+
+        write_file(&link, "new\n", Eol::Lf, TextEncoding::utf8()).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link must survive the save"
+        );
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
     }
 
     #[test]

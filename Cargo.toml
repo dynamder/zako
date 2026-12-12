@@ -53,6 +53,7 @@ tree-sitter-language = "=0.1.7"
 libloading = "=0.8.9"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.157"
+windows-sys = { version = "=0.61.2" }
 
 # Debug builds of Steel spend most of their startup compiling the prelude in
 # unoptimized form. Optimize the dependency even in dev so `cargo run` stays
