@@ -7,7 +7,7 @@
 //! negotiates position encoding and document sync from the server's
 //! `InitializeResult` instead of assuming UTF-8 full sync.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -110,6 +110,7 @@ pub struct Session {
     queued: Mutex<HashMap<String, (u64, String)>>,
     open_uris: Mutex<HashSet<String>>,
     saved: Mutex<HashMap<String, u64>>,
+    logs: Mutex<VecDeque<String>>,
 }
 
 impl Session {
@@ -182,6 +183,7 @@ impl Session {
             queued: Mutex::new(HashMap::new()),
             open_uris: Mutex::new(HashSet::new()),
             saved: Mutex::new(HashMap::new()),
+            logs: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -275,12 +277,29 @@ impl Session {
         let mut exited = None;
         for event in self.client.drain_events() {
             match event {
-                Event::Log(line) => logs.push(line),
+                Event::Log(line) => {
+                    self.push_log(line.clone());
+                    logs.push(line);
+                }
                 Event::Exited(reason) => exited = Some(reason),
                 other => events.push(other),
             }
         }
         (events, logs, exited)
+    }
+
+    fn push_log(&self, line: String) {
+        const KEEP: usize = 20;
+        let mut logs = self.logs.lock();
+        if logs.len() == KEEP {
+            logs.pop_front();
+        }
+        logs.push_back(line);
+    }
+
+    /// Recent stderr lines, oldest first.
+    pub fn recent_logs(&self) -> Vec<String> {
+        self.logs.lock().iter().cloned().collect()
     }
 
     pub fn position_of(&self, buffer: &Buffer, position: SourcePos) -> Value {

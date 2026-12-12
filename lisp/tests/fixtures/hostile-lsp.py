@@ -217,6 +217,11 @@ def main():
                 continue
             reply(message["id"], {"capabilities": CAPABILITIES})
         elif method == "initialized":
+            if MODE == "exit-after-init":
+                sys.stderr.write("dying on purpose\n")
+                sys.stderr.flush()
+                log("EXITING")
+                sys.exit(3)
             continue
         elif method == "textDocument/didOpen":
             document = message["params"]["textDocument"]

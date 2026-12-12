@@ -31,6 +31,9 @@ pub(crate) struct LspState {
     sessions: Mutex<HashMap<SessionKey, Arc<Session>>>,
     bindings: Mutex<HashMap<BufferId, Vec<Binding>>>,
     status: Mutex<String>,
+    /// Why the most recent session ended, kept until the next start/stop so
+    /// `lsp-status` does not silently fall back to `off`.
+    exit: Mutex<Option<String>>,
 }
 
 impl LspState {
@@ -39,6 +42,7 @@ impl LspState {
             sessions: Mutex::new(HashMap::new()),
             bindings: Mutex::new(HashMap::new()),
             status: Mutex::new("off".to_string()),
+            exit: Mutex::new(None),
         }
     }
 
@@ -63,6 +67,7 @@ impl LspState {
         lsp_language_id: String,
         session: Arc<Session>,
     ) {
+        *self.exit.lock() = None;
         let key = (session.name.clone(), session.root.clone());
         self.sessions.lock().insert(key.clone(), session);
         let mut bindings = self.bindings.lock();
@@ -95,8 +100,29 @@ impl LspState {
         *self.status.lock() = status.into();
     }
 
+    pub(crate) fn set_exit(&self, message: impl Into<String>) {
+        let message = message.into();
+        *self.status.lock() = message.clone();
+        *self.exit.lock() = Some(message);
+    }
+
     pub(crate) fn status_text(&self) -> String {
-        self.status.lock().clone()
+        let live = self.sessions();
+        let mut text = if live.is_empty() {
+            self.exit
+                .lock()
+                .clone()
+                .unwrap_or_else(|| self.status.lock().clone())
+        } else {
+            self.status.lock().clone()
+        };
+        for session in &live {
+            for line in session.recent_logs() {
+                text.push_str("\n  ");
+                text.push_str(&line);
+            }
+        }
+        text
     }
 
     pub(crate) fn stop_all(&self) {
@@ -105,6 +131,7 @@ impl LspState {
         }
         self.sessions.lock().clear();
         self.bindings.lock().clear();
+        *self.exit.lock() = None;
         self.set_status("off");
     }
 }
@@ -203,8 +230,12 @@ impl Extension for LspExtension {
             if let Some(reason) = exited {
                 let key = (session.name.clone(), session.root.clone());
                 self.state.remove_session(&key);
-                self.state
-                    .set_status(format!("exited: {} ({reason})", session.name));
+                let mut message = format!("LSP: {} exited ({reason})", session.name);
+                if let Some(line) = session.recent_logs().last() {
+                    message.push_str(&format!("; last: {line}"));
+                }
+                editor.chrome.echo = Some(message.clone());
+                self.state.set_exit(message);
                 for (_, buffer) in editor.buffers_mut() {
                     buffer
                         .diagnostics
@@ -218,14 +249,13 @@ impl Extension for LspExtension {
         self.adopt_buffers(editor, runtime.as_deref());
         self.sync_buffers(editor, &sessions);
 
-        if let Some(status) = sessions.first().map(|session| {
-            format!(
+        let live = self.state.sessions();
+        if let Some(session) = live.first() {
+            self.state.set_status(format!(
                 "{} ({})",
                 session.name,
                 session.capabilities.encoding.as_str()
-            )
-        }) {
-            self.state.set_status(status);
+            ));
         }
     }
 
