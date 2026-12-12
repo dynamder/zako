@@ -34,7 +34,7 @@ zako 还是早期原型。编辑、文件与编码、窗口与 mode-line、字�
 
 ## 快速开始
 
-需要 Rust 1.85+ 和现代终端（Windows Terminal、WezTerm 或 Alacritty）。
+需要 Rust 1.90+ 和现代终端（Windows Terminal、WezTerm 或 Alacritty）。
 
 ```powershell
 # 构建。Windows 首次构建可能用 clang-cl 编译 tree-sitter，xtask 会自动找到它。

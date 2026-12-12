@@ -36,7 +36,7 @@ frames, and soft wrap. Real LSP features require `steel-language-server`.
 
 ## Quickstart
 
-You need Rust 1.85+ and a modern terminal (Windows Terminal, WezTerm, or Alacritty).
+You need Rust 1.90+ and a modern terminal (Windows Terminal, WezTerm, or Alacritty).
 
 ```powershell
 # Build. On Windows the first build may compile tree-sitter with clang-cl;
