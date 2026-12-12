@@ -126,6 +126,9 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 - Windows：`%APPDATA%\zako\init.scm`
 - 其他平台：`$XDG_CONFIG_HOME/zako/init.scm` 或 `~/.config/zako/init.scm`
 
+打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
+可以改上限，设为 `0` 表示不限制。
+
 ## 默认键位
 
 常用键位节选，完整绑定见 `lisp/core/init.scm` 与 `lisp/core/scm.scm`。

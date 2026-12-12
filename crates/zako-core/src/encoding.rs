@@ -110,6 +110,18 @@ pub struct FileData {
 }
 
 pub fn read_file(path: &Path) -> Result<FileData> {
+    read_file_with_limit(path, max_file_bytes())
+}
+
+fn read_file_with_limit(path: &Path, limit: u64) -> Result<FileData> {
+    let metadata = fs::metadata(path)?;
+    if metadata.len() > limit {
+        return Err(CoreError::FileTooLarge {
+            path: path.to_path_buf(),
+            size: file_size(metadata.len()),
+            limit: file_size(limit),
+        });
+    }
     let bytes = fs::read(path)?;
     match decode(&bytes) {
         Ok(data) => Ok(data),
@@ -118,6 +130,31 @@ pub fn read_file(path: &Path) -> Result<FileData> {
             path.display()
         ))),
         Err(other) => Err(other),
+    }
+}
+
+fn max_file_bytes() -> u64 {
+    const DEFAULT_MB: u64 = 128;
+    match std::env::var("ZAKO_MAX_FILE_MB") {
+        Ok(value) => match value.trim().parse::<u64>() {
+            Ok(0) => u64::MAX,
+            Ok(mb) => mb.saturating_mul(1024 * 1024),
+            Err(_) => DEFAULT_MB * 1024 * 1024,
+        },
+        Err(_) => DEFAULT_MB * 1024 * 1024,
+    }
+}
+
+fn file_size(bytes: u64) -> String {
+    const MB: u64 = 1024 * 1024;
+    if bytes >= MB && bytes % MB == 0 {
+        format!("{} MB", bytes / MB)
+    } else if bytes >= MB {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        format!("{bytes} bytes")
     }
 }
 
@@ -156,8 +193,9 @@ pub fn decode(bytes: &[u8]) -> Result<FileData> {
     } else if std::str::from_utf8(bytes).is_ok() {
         (TextEncoding::utf8(), 0)
     } else {
+        const SAMPLE: usize = 64 * 1024;
         let mut detector = chardetng::EncodingDetector::new();
-        detector.feed(bytes, true);
+        detector.feed(&bytes[..bytes.len().min(SAMPLE)], true);
         let encoding = detector.guess(None, true);
         (
             TextEncoding {
@@ -451,5 +489,20 @@ mod tests {
             TextEncoding::from_label("gb18030").unwrap().encoding.name(),
             "gb18030"
         );
+    }
+
+    #[test]
+    fn refuses_files_over_the_limit() {
+        let dir = crate::test_support::dir("encoding-limit");
+        let path = dir.join("big.txt");
+        fs::write(&path, b"hello").unwrap();
+
+        let message = read_file_with_limit(&path, 4).unwrap_err().to_string();
+        assert!(message.contains("refusing to open"), "{message}");
+        assert!(message.contains("5 bytes"), "{message}");
+        assert!(message.contains("4 bytes"), "{message}");
+        assert!(message.contains("ZAKO_MAX_FILE_MB"), "{message}");
+
+        assert!(read_file_with_limit(&path, 5).is_ok());
     }
 }

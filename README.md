@@ -139,6 +139,9 @@ User configuration lives in the platform config directory:
 - Windows: `%APPDATA%\zako\init.scm`
 - elsewhere: `$XDG_CONFIG_HOME/zako/init.scm` or `~/.config/zako/init.scm`
 
+Files above 128 MB are refused when opening, with the size and the limit in the
+error. `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.
+
 ## Keybindings
 
 Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.scm`.

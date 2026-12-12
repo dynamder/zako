@@ -42,6 +42,14 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
     #[error("encoding: {0}")]
     Encoding(String),
+    #[error(
+        "refusing to open {path}: {size} (limit {limit}; set ZAKO_MAX_FILE_MB to override, 0 disables)"
+    )]
+    FileTooLarge {
+        path: PathBuf,
+        size: String,
+        limit: String,
+    },
     #[error("file changed on disk: {0}")]
     StaleFile(PathBuf),
 }
