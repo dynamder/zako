@@ -90,10 +90,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v version="$version" '
+            $0 ~ "^## \\[" version "\\]" { capture = 1; next }
+            capture && /^## \[/ { exit }
+            capture { print }
+          ' CHANGELOG.md > dist/release-notes.md
+          test -s dist/release-notes.md
 
       - name: Generate SHA256SUMS
         working-directory: dist
@@ -112,7 +125,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           files=(*.zip *.tar.gz SHA256SUMS)
-          flags=(--generate-notes --title "$GITHUB_REF_NAME")
+          flags=(--notes-file release-notes.md --title "$GITHUB_REF_NAME")
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
             flags+=(--prerelease)
           fi

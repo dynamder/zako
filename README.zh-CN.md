@@ -147,7 +147,9 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 
 ## 默认键位
 
-常用键位节选，完整绑定见 `lisp/core/init.scm` 与 `lisp/core/scm.scm`。
+常用键位节选。全局键位在 `lisp/core/init.scm`；isearch、query-replace、minibuffer、
+doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
+`minibuffer.scm`、`doc.scm`、`scm.scm`），改哪个功能的键就去对应文件。
 
 | 键 | 命令 |
 |---|---|
@@ -204,7 +206,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 CI 在 Windows 和 Linux 上跑 `cargo xtask ci --locked`（push `main` 和 PR 都跑）。
 推送 `v<版本>` tag 会重跑同一套检查，然后在 Windows 和 Linux 上执行
 `cargo xtask dist`，把压缩包和 `SHA256SUMS` 发到 GitHub Releases；tag 必须和
-工作区版本一致。压缩包包含二进制、`lisp/`、README 和许可证。
+工作区版本一致。压缩包包含二进制、`lisp/`（不含 `lisp/tests`）、`docs/`、
+两份 README 和许可证，上传前会解压并冒烟测试。
 
 `cargo xtask test` 覆盖 Rust 单元测试、通过 `--batch` 跑的 Scheme 断言，以及
 `lisp/tests/<feature>/**/*.scm` 里的编辑器回归：脚本直接调用命令，断言 buffer/point/
@@ -237,13 +240,23 @@ lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LS
 在 zako 里按 `C-c h i` 打开手册。手册源是 `docs/manual.md` 和各章文件，
 `cargo xtask docs` 把它们编译到 `lisp/doc`。
 
+- [搜索](docs/isearch.md)
+- [替换](docs/query-replace.md)
+- [kill ring](docs/kill-ring.md)
+- [虚拟内容](docs/virtual-content.md)
+- [scm-mode](docs/scheme-mode.md)
 - [设计](docs/design.md)
 - [架构与边界](docs/architecture.md)
-- [协作模型与 daemon](docs/collaboration.md)
-- [scm-mode](docs/scheme-mode.md)
 - [语言架构](docs/language-architecture.md)
-- [手工验收清单](docs/acceptance.md)
 - [测试](docs/testing.md)
+- [协作模型与 daemon](docs/collaboration.md)
+- 实现说明：[搜索](docs/isearch-internals.md)、
+  [替换](docs/query-replace-internals.md)、
+  [kill ring](docs/kill-ring-internals.md)、
+  [虚拟内容](docs/virtual-content-internals.md)、
+  [scm-mode](docs/scm-mode-internals.md)
+- [更新日志](CHANGELOG.md)
+- [手工验收清单](docs/acceptance.md)
 
 文档目前以中文撰写。
 

@@ -32,21 +32,25 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
 5. 同一项在不同终端上可以不同结论。建议至少跑 WT 和 WezTerm，Alacritty 可选；
    可以复制本文件为 `acceptance-wt.md` / `acceptance-wezterm.md` 分别填。
 
-截图保存在本地 `docs/assets/`（已加入 `.gitignore`，随清单一起看但不入库）。
-自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。已被
-`lisp/tests/**/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test` 即可。
+截图只留在本地 `docs/assets/`（已加入 `.gitignore`）；文档里不再嵌入图片，避免
+GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`testing.md`](testing.md)。
+已被 `lisp/tests/**/*.scm` 覆盖的项不需要在这里重复验，改完跑 `cargo xtask test`
+即可；已经自动化覆盖的组在标题里标了「自动化覆盖」。
 
 ## 0. 环境
 
 | 项                            | 值                           |
 | ---------------------------- | --------------------------- |
-| 日期                           | 2026.12.8                   |
+| 日期                           | 2026.12.12（初版 2026.12.8）   |
 | OS / 版本                      | Windows 11 25H2, 26200.9711 |
 | 终端 / 版本                      | Wezterm nightly             |
 | 终端字体                         | JetBrainsMonoNL Nerd Font   |
 | `zako --version` 输出          | 0.1.0                       |
 | `lisp/core` 来源               | 仓库内 / 与 exe 同目录（L 组）        |
 | 是否装了 `steel-language-server` | 是（K 组）                      |
+
+2026-12-12 用 release 构建复核了 A5 与 L1–L3；E/F 的等价行为已由自动化覆盖，
+不再逐条手工验。A2/A3 的提示逻辑有自动化断言，终端恢复仍需真终端确认。
 
 ## A. 启动 / 退出 / 终端恢复
 
@@ -56,7 +60,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现空白 `*scratch*`；mode-line 为
     ` *scratch*  Scheme  L1:1  -`；底部提示行
     `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands`；无闪烁、无残影。
-  - 实测：![](assets/2026-12-08-18-59-57-image.png)
+  - 实测：
   - 结论：时间对人类不可感知，体感是瞬间
 
 - [ ] **A2 正常退出 `C-x C-c`**
@@ -68,7 +72,8 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
     才退出；输入 `n` 则取消退出。退出后
     回到 shell，cursor 在提示符处且可见，无 app 画面残留，能正常输入 `echo ok`。
   - 实测：
-  - 结论：退出流程在 #12 修复后改写，需重测
+  - 结论：提示与回答逻辑由 `lisp/tests/session/quit-*.scm` 覆盖；退出后的终端恢复
+    仍需真终端确认（2026-12-12 未复测）
 
 - [ ] **A3 兜底退出**
   
@@ -78,24 +83,25 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
     1.5 s 内再按一次才直接退出并恢复终端，不保存（UI 层兜底，owner 卡住时
     2 s 内也拆终端）。
   - 实测：
-  - 结论：兜底退出改为双击强退，需重测
+  - 结论：双击强退的状态机由 `zako-tui` 单测覆盖；终端恢复仍需真终端确认
+    （2026-12-12 未复测）
 
 - [x] **A4 panic 恢复（`--panic`）**
   
   - 操作：`target\release\zako.exe --panic`。
   - 期望：进入 alternate screen、画完首帧后 panic；回到 shell 时 app 画面已清除、
     cursor 可见、panic 文本是正常亮度（不是暗灰）、shell 可继续输入。
-  - 实测：![](assets/2026-12-08-19-03-02-image.png)
+  - 实测：
   - 结论：通过，但是否进入alternate screen无法由人类观测到，panic发生很快
 
-- [ ] **A5 `--panic` 的边界**
+- [x] **A5 `--panic` 的边界**
   
   - 操作：`target\release\zako.exe --panic > out.txt`；再试
     `target\release\zako.exe --panic --batch lisp\tests\core-test.scm`。
   - 期望：前者报 `not a terminal; use --cli or --batch`；
     后者报 `--panic only applies to the TUI`。都不进入 raw mode。
-  - 实测：![](assets/2026-12-08-19-04-16-image.png)
-  - 结论：存疑，前者期望行为不一致
+  - 实测：2026-12-12 release 构建，两条命令分别输出上述文案，退出码都是 1。
+  - 结论：通过；旧记录的「存疑」已消除
 
 - [ ] **A6 直接关闭终端窗口**
   
@@ -108,7 +114,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   
   - 操作：`--panic` 之后立刻再启动一次。
   - 期望：正常启动，无残留状态 / 锁文件 / 编码错误。
-  - 实测：![](assets/2026-12-08-19-05-56-image.png)![](assets/2026-12-08-19-06-08-image.png)
+  - 实测：
   - 结论：通过
 
 ## B. 中文、宽字符与 grapheme
@@ -117,7 +123,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   
   - 操作：scratch 里用输入法输入 `你好世界`。
   - 期望：逐字出现，cursor 紧跟最后一字右侧（不落在字中间），无半字残影。
-  - 实测：![](assets/2026-12-08-19-06-52-image.png)
+  - 实测：
   - 结论：通过
 
 - [ ] **B2 emoji 与 ZWJ**
@@ -132,21 +138,21 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   
   - 操作：输入 `e` + `U+0301`（即 `e◌́`，可用输入法或粘贴）。
   - 期望：显示为单字符 `é`；cursor 移动/删除都当一个 grapheme。
-  - 实测：![](assets/2026-12-08-19-09-17-image.png)
+  - 实测：
   - 结论：分别复制了上述的组合字符和单字符，组合字符会当成两个grapheme。但组合字符末尾键入backspace就能变成期望的单字符。但在这种情况下，后续backspace会有残留字符
 
 - [x] **B4 删除不拆 cluster**
   
   - 操作：光标放在 `👨‍👩‍👧‍👦` 或 `é` 后面，连按 Backspace。
   - 期望：一次删一整个 grapheme；不会删出「半个」emoji 或孤立组合符。
-  - 实测：![](assets/2026-12-08-19-10-09-image.png)
+  - 实测：
   - 结论：通过，特殊情况见上
 
 - [x] **B5 移动单位**
   
   - 操作：CJK 行上按 `C-f`/`C-b`，再按 `M-f`/`M-b`。
   - 期望：`C-f/b` 一 grapheme 一步；`M-f/b` 一个词一步；cursor 不落在 cluster 中间。
-  - 实测：![](assets/2026-12-08-19-12-46-image.png)
+  - 实测：
   - 结论：符合预期
 
 - [ ] **B6 长行横向滚动**
@@ -154,14 +160,14 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：输入 200+ 显示列的一行中文，把光标移到行尾。
   - 期望：不做 soft wrap，视图横向滚动（hscroll），
     行首缩进/对齐不错位。
-  - 实测：![](assets/2026-12-08-19-15-09-image.png)![](assets/2026-12-08-19-15-41-image.png)
+  - 实测：
   - 结论：从超长行M-f到下一行时，左侧显示不全
 
 - [x] **B7 ambiguous width**
   
   - 操作：输入 `·`（U+00B7）。
   - 期望：按 1 列渲染；若终端按 2 列显示，后续对齐会偏移——记录偏差（已知限制）。
-  - 实测：![](assets/2026-12-08-19-17-39-image.png)
+  - 实测：
   - 结论：
 
 ## C. IME / paste / 鼠标 / focus / resize
@@ -171,14 +177,14 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：在代码行里用输入法打 `nihao`，先不确认。
   - 期望：候选框贴着 cursor（preedit 是终端职责）；WT 最稳，WezTerm 的 preedit
     由终端自绘、不内联但位置跟随 cursor。
-  - 实测：![](assets/2026-12-08-19-18-14-image.png)
+  - 实测：
   - 结论：通过
 
 - [ ] **C2 IME commit**
   
   - 操作：选中 `你好` 上屏。
   - 期望：字符进入 buffer，mode-line 的 `L:C` 列号按显示列前进。
-  - 实测：![](assets/2026-12-08-19-18-35-image.png)
+  - 实测：
   - 结论：通过
 
 - [ ] **C3 粘贴多行中文**
@@ -187,7 +193,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
     **注意 `C-v` 是翻页**，不是粘贴）。
   - 期望：整段一次性插入；不触发按键命令（不是逐字符回放）；不卡死、不花屏。
     记录：粘贴后按 `C-x u` 能撤销多少（整段还是分段）。
-  - 实测：![](assets/2026-12-08-19-19-12-image.png)![](assets/2026-12-08-19-19-23-image.png)
+  - 实测：
   - 结论：整段撤销，但复制文本含有换行，粘贴丢失
 
 - [x] **C4 鼠标**
@@ -195,28 +201,28 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：左键点击文本、拖动、滚轮。
   - 期望：**当前不开启鼠标捕获**（保留终端原生选择）；所以点击不会移动
     point、拖动是终端选区、滚轮滚终端历史。确认没有半开状态（不乱码、不跳行）。
-  - 实测：![](assets/2026-12-08-19-20-30-image.png)![](assets/2026-12-08-19-20-45-image.png)
+  - 实测：
   - 结论：滚乱的上下会报Undefined，点击确实不会移动
 
 - [x] **C5 focus 切换**
   
   - 操作：切到别的窗口再切回来，输入几个键。
   - 期望：不丢键、不重复键，画面不重绘错乱。
-  - 实测：![](assets/2026-12-08-19-21-51-image.png)
+  - 实测：
   - 结论：符合预期
 
 - [x] **C6 resize**
   
   - 操作：拖动改变窗口大小（宽、高各试），再 `C-x 2` 分屏后继续 resize。
   - 期望：立即重排；mode-line 贴底、echo 行在底部、cursor 位置正确、无残影。
-  - 实测：![](assets/2026-12-08-19-22-09-image.png)![](assets/2026-12-08-19-22-36-image.png)![](assets/2026-12-08-19-23-04-image.png)
+  - 实测：
   - 结论：通过
 
 - [ ] **C7 `C-g` 取消**
   
   - 操作：`M-x` 后按 `C-g`；再在 `C-x C-f` 提示里输一半按 `C-g`。
   - 期望：回到原 buffer，echo 显示 `Quit`，无残留前缀状态。
-  - 实测：![](assets/2026-12-08-19-23-31-image.png)
+  - 实测：
   - 结论：有额外的显示信息，存疑
 
 - [ ] **C8 `C-g` 中断长命令**
@@ -224,7 +230,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：`M-x lsp-start`（未启动 server 时）或 `C-c C-h` hover 期间按 `C-g`。
   - 期望：尽量中断；已知 LSP 请求是同步等待（最长 3 s），期间 `C-g` 不生效
     ——记录实际等待时长与手感。
-  - 实测：![](assets/2026-12-08-19-24-46-image.png)
+  - 实测：
   - 结论：无法测试
 
 ## D. 基础编辑
@@ -234,7 +240,7 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   - 操作：输入字母、数字、标点；Enter；Tab。
   - 期望：正确插入；Enter 在 scm-mode 代码上下文按 electric-indent 缩进，
     字符串/注释里不缩进；Tab 触发 `indent-for-tab-command`。Enter 细节见 I3。
-  - 实测：scm下tab不会键入任何内容，除非自动换行缩进后按了backspace，之后可以tab，但是并不能调整的对齐的位置。fundamental tab会缩进![](assets/2026-12-08-19-26-30-image.png)![](assets/2026-12-08-19-50-50-image.png)
+  - 实测：scm下tab不会键入任何内容，除非自动换行缩进后按了backspace，之后可以tab，但是并不能调整的对齐的位置。fundamental tab会缩进
   - 结论：
 
 - [x] **D2 undo / redo**
@@ -281,130 +287,35 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
   
   - 操作：`M-x recenter`。
   - 期望：point 回到屏幕中部（顶部/底部边界时行为合理）。
-  - 实测：顶部recenter无变化，中间recenter会把当前光标行放在可视区域中间，末尾recenter会把最后一行放中间，下部空白。![](assets/2026-12-08-20-00-38-image.png)
+  - 实测：顶部recenter无变化，中间recenter会把当前光标行放在可视区域中间，末尾recenter会把最后一行放中间，下部空白。
   - 结论：通过
 
 - [x] **D7 大文件输入手感**
   
   - 操作：用 J4 的命令生成 ~1 MB `.scm`，打开并连续输入。
   - 期望：超过 500k 字符自动关高亮；输入跟手，无每键几十毫秒迟滞；滚动正常。
-  - 实测：均符合预期，没有观测到性能问题，额外采用了一份3M的中文文档，通用正常![](assets/2026-12-08-20-05-12-image.png)
+  - 实测：均符合预期，没有观测到性能问题，额外采用了一份3M的中文文档，通用正常
   - 结论：通过
 
-## E. 文件与编码
+## E. 文件与编码（自动化覆盖）
 
-- [ ] **E1 打开 UTF-8**
-  
-  - 操作：`C-x C-f` 输入一个 UTF-8 `.scm` 路径回车。
-  - 期望：内容正确；mode-line 变成该文件名、mode 显示 `Scheme`；未修改标志为 `-`。
-  - 实测：
-  - 结论：
+打开、保存、编码往返、stale 检测、write-as、未命名 buffer 和写失败都有行为测试，
+不再逐条手工验：
 
-- [ ] **E2 修改标志与保存**
-  
-  - 操作：改一个字，看 mode-line；`C-x C-s`。
-  - 期望：改动后标志变 `*`；保存后回到 `-`；echo 有保存提示（记录文案）。
-  - 实测：
-  - 结论：
+- `lisp/tests/files/encoding-roundtrip.scm`：UTF-8/CRLF、GBK、UTF-16LE+BOM 往返
+- `lisp/tests/files/open-file.scm` / `open-missing.scm`：打开文件与不存在的路径
+- `lisp/tests/files/save.scm` / `write-as.scm` / `untitled-save.scm` / `write-error.scm`
+- `lisp/tests/files/stale-save.scm`：外部修改、force 和退出前的 stale 报告
+- `zako-core` 的编码、原子写入和符号链接/权限测试
 
-- [ ] **E3 CRLF 往返**
-  
-  - 操作：准备全 CRLF 的文件并提交 git；打开、改一行、保存。
-  - 期望：`git diff` 只显示改动那一行（不是整文件重写）；
-    `[IO.File]::ReadAllBytes("f.txt")` 里仍是 `0D 0A`。
-  - 实测：
-  - 结论：
+真终端里只需确认保存后的 echo 文案在窄终端里可读。
 
-- [ ] **E4 GBK 往返**
-  
-  - 操作：准备 GBK 编码的中文文件（VS Code 另存为 GBK），打开、改一行、保存。
-  - 期望：中文正确显示；保存后仍是 GBK（VS Code 重开确认编码；git diff 只有一行）。
-  - 实测：
-  - 结论：
+## F. 窗口与 mode-line（自动化覆盖）
 
-- [ ] **E5 UTF-16LE + BOM 往返**
-  
-  - 操作：准备 UTF-16LE+BOM 文件，打开、改、保存。
-  - 期望：解码正确；保存后仍 UTF-16LE + BOM（不是 UTF-8）。
-  - 实测：
-  - 结论：
-
-- [ ] **E6 未命名 buffer 保存**
-  
-  - 操作：`*scratch*` 输入内容后 `C-x C-s`。
-  - 期望：提示路径（走 `write-file`），输入后创建文件并关联到 buffer。
-  - 实测：
-  - 结论：
-
-- [ ] **E7 `C-x C-w` 另存**
-  
-  - 操作：打开文件后 `C-x C-w` 输入新路径。
-  - 期望：写新文件，mode-line 名字更新，之后 `C-x C-s` 写新文件。
-  - 实测：
-  - 结论：
-
-- [ ] **E8 打开不存在的路径**
-  
-  - 操作：`C-x C-f` 一个不存在的路径。
-  - 期望：要么创建空 buffer 等你保存，要么明确报错——记录实际行为；
-    错误必须可见，不能静默。
-  - 实测：
-  - 结论：
-
-- [ ] **E9 `C-x b` / `C-x k`**
-  
-  - 操作：开两个文件，`C-x b` 切换，`C-x k` 杀掉一个。
-  - 期望：`C-x b` 能按名字切换；杀掉后窗口落到另一个 buffer。
-    对**已修改** buffer 是否提示保存：记录实际行为（若不提示，记 ⚠️）。
-  - 实测：
-  - 结论：
-
-- [ ] **E10 写权限错误**
-  
-  - 操作：打开一个没有写权限的文件，改后保存。
-  - 期望：echo 显示明确错误，不崩溃、不丢 buffer、不留下半个文件。
-  - 实测：
-  - 结论：
-
-## F. 窗口与 mode-line
-
-- [ ] **F1 分屏**
-  
-  - 操作：`C-x 2`，再 `C-x 3`。
-  - 期望：上下/左右分屏；每个窗口有自己的 mode-line；活动窗口与不活动窗口的
-    mode-line 颜色不同。
-  - 实测：
-  - 结论：
-
-- [ ] **F2 切窗口**
-  
-  - 操作：`C-x o` 若干次。
-  - 期望：焦点按顺序轮转，活动高亮跟随。point 是 **per-buffer**：两个窗口看同一
-    buffer 时共享 point——确认行为一致。
-  - 实测：
-  - 结论：
-
-- [ ] **F3 关窗口**
-  
-  - 操作：`C-x 0` 关当前；`C-x 1` 只留当前。
-  - 期望：剩余窗口占满屏幕，mode-line 与 echo 行位置正确。
-  - 实测：
-  - 结论：
-
-- [ ] **F4 窄终端**
-  
-  - 操作：把终端拉到约 40 列再分屏。
-  - 期望：不 panic，布局退化合理（mode-line 截断而不是换行错位）。
-  - 实测：
-  - 结论：
-
-- [ ] **F5 mode-line 内容**
-  
-  - 操作：看几个不同 buffer 的 mode-line。
-  - 期望：格式为 ` 名字  mode  L行:列  标志`（`*` 已修改 / `-` 未修改，只读另有 `%%`）；
-    CJK 文件名不破坏对齐。
-  - 实测：
-  - 结论：
+分屏、关闭、切换、窄窗口和 mode-line 内容由 `lisp/tests/windows/*.scm` 断言，
+包括 CJK 对齐以及活动/非活动窗口的 face。窄终端退化用
+`zako --size 40x10 --query frame` 覆盖，不需要人工。真终端只需确认配色在当前
+主题下可读（见 J2）。
 
 ## G. minibuffer / `M-x`
 
@@ -620,7 +531,6 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
     记录实际手感与文件大小。
   
   - 实测：
-  
   - 结论：
 
 - [ ] **J5 语法边界**
@@ -684,27 +594,30 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
 
 ## L. 发布布局
 
-- [ ] **L1 exe + `lisp/` 一起分发**
+- [x] **L1 exe + `lisp/` 一起分发**
   
-  - 操作：把 `target\release\zako.exe` 和整个 `lisp\` 拷到 `C:\tmp\zako-dist\`，
-    在**别的 cwd**（如 `C:\Windows\Temp`）运行 `C:\tmp\zako-dist\zako.exe`。
+  - 操作：解压发行归档到 `target/l-check`，在另一个 cwd（`target/l-work`）运行
+    `...\zako.exe --eval "(+ 1 2)"`。
   - 期望：正常启动（按可执行文件祖先找到 `lisp/core`）。
-  - 实测：
-  - 结论：
+  - 实测：2026-12-12 release 归档，输出 `3`，退出码 0。
+  - 结论：通过
 
-- [ ] **L2 缺 core**
+- [x] **L2 缺 core**
   
-  - 操作：只拷 exe、不拷 `lisp\`，在空目录运行。
+  - 操作：只拷 exe 到系统临时目录，在空目录运行。
   - 期望：明确报错说找不到 core（提示 `ZAKO_CORE_DIR`），不是黑屏/panic。
-  - 实测：
-  - 结论：
+  - 实测：2026-12-12，stderr 为
+    `zako: cannot find lisp/core; set ZAKO_CORE_DIR to the directory holding init.scm`，
+    退出码 1。
+  - 结论：通过
 
-- [ ] **L3 `ZAKO_CORE_DIR` 覆盖**
+- [x] **L3 `ZAKO_CORE_DIR` 覆盖**
   
-  - 操作：`$env:ZAKO_CORE_DIR = "C:\tmp\core-copy"`，改副本里 `faces.scm` 的颜色后启动。
-  - 期望：使用副本的 core，颜色变化可见。
-  - 实测：
-  - 结论：
+  - 操作：把 `lisp/core` 复制到 `target/l-core`，在副本 `init.scm` 末尾加
+    `(define l3-marker 42)`，设 `ZAKO_CORE_DIR` 后运行 `--eval "l3-marker"`。
+  - 期望：使用副本的 core。
+  - 实测：2026-12-12，输出 `42`，退出码 0。
+  - 结论：通过；颜色变化同理由副本 core 决定
 
 ## M. 汇总
 
@@ -714,8 +627,8 @@ width、alternate screen 恢复契约）按实际终端判断。实现细节见
 | B 中文与宽字符                    |     |     |     |     |
 | C IME / paste / 鼠标 / resize |     |     |     |     |
 | D 基础编辑                      |     |     |     |     |
-| E 文件与编码                     |     |     |     |     |
-| F 窗口与 mode-line             |     |     |     |     |
+| E 文件与编码                     |     |     |     | 自动化覆盖，见 E 组 |
+| F 窗口与 mode-line             |     |     |     | 自动化覆盖，见 F 组 |
 | G minibuffer / M-x          |     |     |     |     |
 | H Scheme 用户态                |     |     |     |     |
 | I scm-mode                  |     |     |     |     |

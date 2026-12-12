@@ -162,7 +162,9 @@ error. `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.
 
 ## Keybindings
 
-Common bindings; the full set lives in `lisp/core/init.scm` and `lisp/core/scm.scm`.
+Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps its own
+map (`isearch.scm`, `query-replace.scm`, `minibuffer.scm`, `doc.scm`, and scm-mode in
+`scm.scm`), so edit the file that owns the binding.
 
 | Key | Command |
 |---|---|
@@ -274,6 +276,7 @@ architecture, language internals, testing, and collaboration. The source is
   [kill ring](docs/kill-ring-internals.md),
   [virtual content](docs/virtual-content-internals.md),
   [scm-mode](docs/scm-mode-internals.md)
+- [Changelog](CHANGELOG.md)
 - [Manual acceptance checklist](docs/acceptance.md)
 
 The design, architecture, and testing docs are currently written in Chinese.
