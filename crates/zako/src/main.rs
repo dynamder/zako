@@ -251,6 +251,9 @@ fn one_shot_result(
             },
         ),
         OneShotAction::Load(paths) => {
+            for path in paths {
+                zako_lisp::engine::ensure_readable_file(path)?;
+            }
             let loads = paths
                 .iter()
                 .map(|path| {

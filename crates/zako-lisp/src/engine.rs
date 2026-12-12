@@ -64,15 +64,35 @@ fn load_module(engine: &mut Engine, dir: &Path, name: &str) -> Result<(), String
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// Reject paths that cannot be read as a Scheme file, with a message that
+/// always names the path. Callers use this before handing the path to Steel,
+/// whose own `load` reports only the bare OS error.
+pub fn ensure_readable_file(path: &Path) -> Result<(), String> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(metadata) if metadata.is_dir() => {
+            Err(format!("cannot read {}: is a directory", path.display()))
+        }
+        Ok(_) => Err(format!(
+            "cannot read {}: is not a regular file",
+            path.display()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("cannot read {}: not found", path.display()))
+        }
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
 pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
+    ensure_readable_file(path)?;
     let source = format!("(load \"{}\")", scheme_path(path));
     match engine.run(source) {
         Ok(_) => Ok(()),
         Err(error) => {
-            let detail = engine
-                .raise_error_to_string(error)
-                .unwrap_or_else(|| "no source information".to_string());
-            Err(detail)
+            let fallback = format!("{error}");
+            let detail = engine.raise_error_to_string(error).unwrap_or(fallback);
+            Err(format!("{}: {detail}", path.display()))
         }
     }
 }

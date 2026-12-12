@@ -1,6 +1,36 @@
 use crate::harness::zako;
 
 #[test]
+fn missing_script_names_the_path() {
+    for flag in ["--batch", "--load"] {
+        let output = zako()
+            .args([flag, "target/typo-does-not-exist.scm"])
+            .output()
+            .expect("run missing script");
+        assert!(!output.status.success(), "{flag} accepted a missing script");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cannot read target/typo-does-not-exist.scm: not found"),
+            "{flag} stderr: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn batch_rejects_a_directory() {
+    let output = zako()
+        .args(["--batch", "crates"])
+        .output()
+        .expect("run directory as a script");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot read crates: is a directory"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn one_shot_eval_reports_errors() {
     let output = zako()
         .args(["--eval", "(car 1)"])
