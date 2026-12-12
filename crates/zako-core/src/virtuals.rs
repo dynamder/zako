@@ -1023,7 +1023,7 @@ mod tests {
                     break;
                 }
                 let range = CharRange::new(CharPos::new(pos), CharPos::new(pos + span_len));
-                let spec = if next(&mut seed) % 2 == 0 {
+                let spec = if next(&mut seed).is_multiple_of(2) {
                     SpanSpec::insert(range, None, access())
                 } else {
                     let hidden_len = 1 + (next(&mut seed) % 3) as usize;

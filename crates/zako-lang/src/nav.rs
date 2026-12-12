@@ -86,11 +86,12 @@ pub fn backward(tree: &Tree, text: &str, char_pos: CharPos) -> Option<CharPos> {
     }
     let root = tree.root_node();
     // Sitting exactly on a node's end means "before that node".
-    if let Some(node) = deepest_named(root, byte) {
-        if node.id() != root.id() && node.end_byte() == byte.get() && node.start_byte() < byte.get()
-        {
-            return Some(char_of(text, BytePos::new(node.start_byte())));
-        }
+    if let Some(node) = deepest_named(root, byte)
+        && node.id() != root.id()
+        && node.end_byte() == byte.get()
+        && node.start_byte() < byte.get()
+    {
+        return Some(char_of(text, BytePos::new(node.start_byte())));
     }
     let mut best: Option<Node> = None;
     last_ending_before(root, byte, &mut best);

@@ -180,13 +180,12 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
         })
     };
 
-    if options.load_init {
-        if let Some(path) = options.init_file.clone().filter(|path| path.exists()) {
-            if let Err(error) = engine::load_file(&mut engine, &path) {
-                runtime.set_echo(Some(format!("init error: {error}")), true);
-                eprintln!("zako: init error in {}:\n{error}", path.display());
-            }
-        }
+    if options.load_init
+        && let Some(path) = options.init_file.clone().filter(|path| path.exists())
+        && let Err(error) = engine::load_file(&mut engine, &path)
+    {
+        runtime.set_echo(Some(format!("init error: {error}")), true);
+        eprintln!("zako: init error in {}:\n{error}", path.display());
     }
 
     runtime.redisplay();

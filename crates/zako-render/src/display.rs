@@ -143,15 +143,16 @@ impl FrameDisplay {
                 return self.faces.name(modeline.face);
             }
         }
-        if self.size.1 as usize > 0 && row == self.size.1 as usize - 1 {
-            if let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref()) {
-                for run in &line.runs {
-                    if run.cells.contains(CellPos::new(col)) {
-                        return self.faces.name(run.face);
-                    }
+        if self.size.1 as usize > 0
+            && row == self.size.1 as usize - 1
+            && let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref())
+        {
+            for run in &line.runs {
+                if run.cells.contains(CellPos::new(col)) {
+                    return self.faces.name(run.face);
                 }
-                return self.faces.name(line.face);
             }
+            return self.faces.name(line.face);
         }
         None
     }

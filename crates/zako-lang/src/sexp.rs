@@ -72,10 +72,10 @@ pub fn parse_state(tree: &Tree, text: &str, char_pos: CharPos) -> ParseState {
     } else {
         state.head = Some(text[first.byte_range()].to_string());
     }
-    if let Some(second) = children.get(1) {
-        if second.start_byte() < byte.get() {
-            state.first_arg = Some(char_of(text, BytePos::new(second.start_byte())));
-        }
+    if let Some(second) = children.get(1)
+        && second.start_byte() < byte.get()
+    {
+        state.first_arg = Some(char_of(text, BytePos::new(second.start_byte())));
     }
     state.arg_index = children
         .iter()

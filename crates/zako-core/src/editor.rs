@@ -290,10 +290,9 @@ impl Editor {
                 .strip_prefix(&prefix)
                 .and_then(|rest| rest.strip_suffix('>'))
                 .and_then(|number| number.parse::<usize>().ok())
+                && number >= 2
             {
-                if number >= 2 {
-                    used.insert(number);
-                }
+                used.insert(number);
             }
         }
         if !base_taken {
@@ -440,10 +439,10 @@ impl Editor {
         }
         self.windows.remove(window);
         let leaves = self.selected_frame().leaves();
-        if self.selected_frame().selected == window {
-            if let Some(first) = leaves.first().copied() {
-                self.select_window(first)?;
-            }
+        if self.selected_frame().selected == window
+            && let Some(first) = leaves.first().copied()
+        {
+            self.select_window(first)?;
         }
         self.relayout();
         Ok(())
@@ -616,10 +615,8 @@ impl Editor {
         let point_line = buffer.char_line(buffer.point());
         let point_moved_off = point_line < target || point_line >= target + rows as usize;
         let _ = self.place_window_start(window, new_start);
-        if point_moved_off {
-            if let Some(buffer) = self.buffers.get_mut(buffer_id) {
-                buffer.set_point(new_start);
-            }
+        if point_moved_off && let Some(buffer) = self.buffers.get_mut(buffer_id) {
+            buffer.set_point(new_start);
         }
         true
     }

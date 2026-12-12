@@ -96,11 +96,12 @@ fn normalise(mut runs: Vec<HighlightRun>) -> Vec<HighlightRun> {
 
     let mut merged: Vec<HighlightRun> = Vec::with_capacity(runs.len());
     for run in runs {
-        if let Some(last) = merged.last_mut() {
-            if last.face == run.face && run.start <= last.end {
-                last.end = last.end.max(run.end);
-                continue;
-            }
+        if let Some(last) = merged.last_mut()
+            && last.face == run.face
+            && run.start <= last.end
+        {
+            last.end = last.end.max(run.end);
+            continue;
         }
         merged.push(run);
     }

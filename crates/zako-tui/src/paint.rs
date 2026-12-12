@@ -90,10 +90,11 @@ pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Opti
         }
     }
 
-    if let Some((x, y)) = display.cursor {
-        if x < area.width && y < area.height {
-            frame.set_cursor_position(Position::new(x, y));
-        }
+    if let Some((x, y)) = display.cursor
+        && x < area.width
+        && y < area.height
+    {
+        frame.set_cursor_position(Position::new(x, y));
     }
 }
 

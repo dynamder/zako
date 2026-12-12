@@ -594,11 +594,11 @@ fn parse_table(events: &[Ev<'_>], index: &mut usize) -> Block {
                 *index += 1;
             }
             Event::End(TagEnd::TableHead) => {
-                if let Some(row) = row.take() {
-                    if !row.is_empty() {
-                        rows.push(row);
-                        header_rows += 1;
-                    }
+                if let Some(row) = row.take()
+                    && !row.is_empty()
+                {
+                    rows.push(row);
+                    header_rows += 1;
                 }
                 in_head = false;
                 *index += 1;

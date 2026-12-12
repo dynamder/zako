@@ -435,13 +435,13 @@ impl Buffer {
 
     pub fn set_mark(&mut self, pos: CharPos) -> CharPos {
         let pos = self.clamp_pos(pos);
-        if let Some(id) = self.mark_id {
-            if self.markers.get(id).is_some() {
-                let end = self.end();
-                self.markers.set(id, pos, end);
-                self.mark_region = self.point_region;
-                return pos;
-            }
+        if let Some(id) = self.mark_id
+            && self.markers.get(id).is_some()
+        {
+            let end = self.end();
+            self.markers.set(id, pos, end);
+            self.mark_region = self.point_region;
+            return pos;
         }
         self.mark_id = Some(self.markers.add(pos, InsertionType::Before));
         self.mark_region = self.point_region;

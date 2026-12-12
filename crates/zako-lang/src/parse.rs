@@ -67,17 +67,17 @@ impl Document {
             language_id: _,
         } = self;
 
-        if let Some(old) = tree.as_mut() {
-            if let Some((start, old_end, new_end)) = diff_edit(previous, text) {
-                old.edit(&InputEdit {
-                    start_byte: start,
-                    old_end_byte: old_end,
-                    new_end_byte: new_end,
-                    start_position: point_at(previous, start),
-                    old_end_position: point_at(previous, old_end),
-                    new_end_position: point_at(text, new_end),
-                });
-            }
+        if let Some(old) = tree.as_mut()
+            && let Some((start, old_end, new_end)) = diff_edit(previous, text)
+        {
+            old.edit(&InputEdit {
+                start_byte: start,
+                old_end_byte: old_end,
+                new_end_byte: new_end,
+                start_position: point_at(previous, start),
+                old_end_position: point_at(previous, old_end),
+                new_end_position: point_at(text, new_end),
+            });
         }
 
         let parsed = parser.parse(text, tree.as_ref());

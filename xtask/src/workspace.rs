@@ -122,10 +122,10 @@ fn discover_root() -> Result<PathBuf, String> {
     if let Ok(cwd) = env::current_dir() {
         starts.push(cwd);
     }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            starts.push(dir.to_path_buf());
-        }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        starts.push(dir.to_path_buf());
     }
     starts
         .iter()
