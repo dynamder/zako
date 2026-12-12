@@ -169,3 +169,8 @@ Virtual 里只插入换行，不调用 source-based indent。
   source，这是“接受虚拟内容”的显式操作。
 - 这些命令只做视图/作者操作，不改变“provider 刷新不进 undo”的约定；`realize`
   产生的真实文本编辑正常进 undo。
+
+作者命令创建的 span 用 `virtual` face 绘制，默认带背景色（前景 `light-cyan`、
+斜体）；折叠占位符用 `fold` face，同样带背景色。因此虚拟内容和真实文本一眼
+可分，不依赖终端是否支持斜体。face 由 `lisp/core/faces.scm` 定义，改主题时
+只需改那里。

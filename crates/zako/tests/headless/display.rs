@@ -47,3 +47,39 @@ fn ansi_dump_emits_sgr() {
     assert!(text.contains("\u{1b}["), "no SGR in output: {text:?}");
     let _ = std::fs::remove_file(&script);
 }
+
+#[test]
+fn virtual_text_is_painted_with_a_background() {
+    let script = root().join("target/virtual-background.scm");
+    std::fs::write(
+        &script,
+        "(set-buffer (get-buffer-create \"*virtual-bg*\"))\n\
+         (insert \"abcdef\")\n\
+         (%session-focus-buffer! (current-buffer))\n\
+         (%set-buffer-point! (current-buffer) 2)\n\
+         (insert-virtual-text \"XY\")\n\
+         (%redisplay)\n",
+    )
+    .expect("write virtual background script");
+    let output = zako()
+        .arg("--batch")
+        .arg(&script)
+        .arg("--dump-frame=ansi")
+        .output()
+        .expect("run virtual background dump");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    let row = text
+        .lines()
+        .find(|line| line.contains("cdef"))
+        .expect("virtual text row");
+    assert!(
+        row.contains("48;"),
+        "virtual text has no background: {row:?}"
+    );
+    let _ = std::fs::remove_file(&script);
+}

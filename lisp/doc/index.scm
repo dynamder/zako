@@ -135,9 +135,9 @@
     (node "virtual-content-internals/5-source-投影与坐标映射" "5. source 投影与坐标映射" 156)
     (node "virtual-content-internals/6-undo" "6. undo" 231)
     (node "virtual-content-internals/7-渲染" "7. 渲染" 269)
-    (node "virtual-content-internals/8-语言层" "8. 语言层" 282)
-    (node "virtual-content-internals/9-原语命令与键位" "9. 原语、命令与键位" 315)
-    (node "virtual-content-internals/10-非法状态与错误" "10. 非法状态与错误" 444)
+    (node "virtual-content-internals/8-语言层" "8. 语言层" 285)
+    (node "virtual-content-internals/9-原语命令与键位" "9. 原语、命令与键位" 318)
+    (node "virtual-content-internals/10-非法状态与错误" "10. 非法状态与错误" 447)
   )
   (chapter "scm-mode-internals" "scm-mode 实现" "scm-mode-internals.md" 1
     (node "scm-mode-internals" "scm-mode 实现" 1)

@@ -32,6 +32,7 @@
     (check "virtualized is not modified" #f (%buffer-modified? buffer))
     (check "one virtual span" 1 (%virtual-count buffer))
     (check "point is virtual" #t (not (eq? span #f)))
+    (check-face "virtualized text face" 1 2 "virtual")
 
     (%insert-region! buffer 2 "X" span)
     (check "virtual edit display" "alXpha\nbeta\n" (%buffer-text buffer))
@@ -75,6 +76,7 @@
   (check "insert virtual source" "abcd" (%source-text buffer))
   (check "insert virtual is not modified" #f (%buffer-modified? buffer))
   (check "insert virtual span count" 1 (%virtual-count buffer))
+  (check-face "inserted virtual text face" 1 2 "virtual")
   (realize-virtual-region)
   (check "realize insert display" "aZZbcd" (%buffer-text buffer))
   (check "realize insert source" "aZZbcd" (%source-text buffer))

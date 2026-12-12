@@ -12,8 +12,8 @@
 (%define-face "operator" "light-yellow" "" #f #f #f #f)
 (%define-face "delimiter" "dark-gray" "" #f #f #f #f)
 (%define-face "type" "light-cyan" "" #f #f #f #f)
-(%define-face "fold" "gray" "" #f #t #f #f)
-(%define-face "virtual" "light-cyan" "" #f #t #f #f)
+(%define-face "fold" "gray" "#3b4252" #f #t #f #f)
+(%define-face "virtual" "light-cyan" "#3b4252" #f #t #f #f)
 
 ;; Manual/help buffers use these; generated text only names them.
 (%define-face "doc-header" "gray" "" #f #f #f #f)

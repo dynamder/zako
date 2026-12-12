@@ -275,6 +275,9 @@ struct RoutedEdit {
 - span 的 face 作为 `render_line` 的一个额外层。绘制顺序：
   base → span face → highlight → diagnostics → overlays（后画覆盖先画）。
   虚拟文本通常没有语法高亮，所以实际效果就是 span face；诊断和 isearch 仍能覆盖它。
+- 默认主题的 `virtual` / `fold` face 带背景色，用背景（而不只是前景或斜体）把
+  虚拟内容和真实文本区分开；face 本身仍由 Scheme 在 `lisp/core/faces.scm` 定义，
+  渲染器不特判 span。
 - 不可进入 span 正常绘制，只是它不能成为 region。
 - mode-line 的 `[R]` / `[V<id>]` 由 Scheme 拼；渲染器不感知 region。
 - `FrameDisplay`、协议、TUI paint 都不改。
