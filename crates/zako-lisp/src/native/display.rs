@@ -168,11 +168,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-mode-name!", |rt| {
         move |id: usize, name: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
-            rt.editor
-                .lock()
-                .buffer_mut(id)
-                .map_err(core_err)?
-                .mode_name = name;
+            rt.editor.lock().buffer_mut(id).map_err(core_err)?.mode_name = name;
             Ok(())
         }
     });
@@ -199,9 +195,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
-            let buffer = editor
-                .buffer(id)
-                .map_err(|_| err("no such buffer"))?;
+            let buffer = editor.buffer(id).map_err(|_| err("no such buffer"))?;
             Ok(buffer.diagnostics.len())
         }
     });

@@ -850,7 +850,10 @@ mod tests {
 
         editor.kill_buffer_for(shared, Some(ClientId(2))).unwrap();
 
-        assert_eq!(editor.selected_window().buffer(), editor.current_buffer_id());
+        assert_eq!(
+            editor.selected_window().buffer(),
+            editor.current_buffer_id()
+        );
         assert_eq!(editor.current_buffer().name, "*scratch*");
         assert!(editor.has_buffer(first));
         assert!(editor.has_buffer(second));
@@ -892,7 +895,10 @@ mod tests {
 
         assert!(!editor.has_buffer(shared));
         assert_eq!(editor.buffer_count(), 1);
-        assert_eq!(editor.selected_window().buffer(), editor.current_buffer_id());
+        assert_eq!(
+            editor.selected_window().buffer(),
+            editor.current_buffer_id()
+        );
         assert_eq!(editor.current_buffer().name, "*scratch*");
     }
 
