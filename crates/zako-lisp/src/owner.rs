@@ -42,6 +42,7 @@ pub struct HeadlessOptions {
     pub init: Option<PathBuf>,
     pub script: PathBuf,
     pub open_file: Option<PathBuf>,
+    pub size: (u16, u16),
     pub extensions: Extensions,
 }
 
@@ -259,18 +260,19 @@ fn run_headless_inner(options: HeadlessOptions) -> Result<HeadlessOutcome, Strin
         init,
         script,
         open_file,
+        size,
         extensions,
     } = options;
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
-    let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+    let editor = Arc::new(Mutex::new(Editor::new(size)));
     if let Some(path) = open_file.as_ref() {
         editor
             .lock()
             .open_file(path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
     } else {
-        editor.lock().resize(80, 24);
+        editor.lock().resize(size.0, size.1);
     }
     let render = RenderSlot::new();
     let (mailbox_tx, mailbox) = crossbeam_channel::unbounded();
