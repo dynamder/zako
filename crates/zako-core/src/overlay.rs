@@ -65,32 +65,35 @@ impl OverlayIndex {
         let upper = self
             .order
             .partition_point(|&index| items[index as usize].start < end);
-        let mut found = Vec::new();
-        self.collect(1, 0, self.leaf_count, upper, start.get(), items, &mut found);
-        found
+        let mut scan = OverlayScan {
+            items,
+            upper,
+            start: start.get(),
+            found: Vec::new(),
+        };
+        self.collect(1, 0, self.leaf_count, &mut scan);
+        scan.found
     }
 
-    fn collect(
-        &self,
-        node: usize,
-        low: usize,
-        high: usize,
-        upper: usize,
-        start: usize,
-        items: &[Overlay],
-        found: &mut Vec<Overlay>,
-    ) {
-        if low >= upper || self.max_end[node] <= start {
+    fn collect(&self, node: usize, low: usize, high: usize, scan: &mut OverlayScan<'_>) {
+        if low >= scan.upper || self.max_end[node] <= scan.start {
             return;
         }
         if high - low == 1 {
-            found.push(items[self.order[low] as usize]);
+            scan.found.push(scan.items[self.order[low] as usize]);
             return;
         }
         let middle = low + (high - low) / 2;
-        self.collect(node * 2, low, middle, upper, start, items, found);
-        self.collect(node * 2 + 1, middle, high, upper, start, items, found);
+        self.collect(node * 2, low, middle, scan);
+        self.collect(node * 2 + 1, middle, high, scan);
     }
+}
+
+struct OverlayScan<'a> {
+    items: &'a [Overlay],
+    upper: usize,
+    start: usize,
+    found: Vec<Overlay>,
 }
 
 impl OverlaySet {

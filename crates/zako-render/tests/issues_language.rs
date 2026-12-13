@@ -17,7 +17,8 @@ fn issue_53_many_overlays_meet_the_frame_budget() {
     editor
         .buffer_mut(id)
         .unwrap()
-        .set_text(&line.repeat(line_count));
+        .set_text(&line.repeat(line_count))
+        .unwrap();
     editor.focus_buffer(id).unwrap();
 
     let overlays = 100_000;
