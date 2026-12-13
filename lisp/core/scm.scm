@@ -187,10 +187,13 @@
         (end (%scan-sexps (current-buffer) (point) 1)))
     (if (< end 0)
         (message "No sexp")
-        (begin
-          (kill-text (buffer-substring start end) 'forward)
-          (delete-region start end)
-          (message "Killed sexp")))))
+        (let ((text (source-substring start end)))
+          (if text
+              (begin
+                (kill-text text 'forward)
+                (delete-region start end)
+                (message "Killed sexp"))
+              (message "Cannot kill virtual text"))))))
 
 (define (defun-bounds-at-point)
   (let ((bounds (%defun-bounds (current-buffer) (point))))
@@ -317,6 +320,16 @@
 
 ;; --- evaluation ----------------------------------------------------------
 
+(define (source-slice source start end)
+  (let ((source-start (source-pos (current-buffer) start))
+        (source-end (source-pos (current-buffer) end)))
+    (if (and (number? source-start) (number? source-end))
+        (substring source source-start source-end)
+        #f)))
+
+(define (source-substring start end)
+  (source-slice (source-text (current-buffer)) start end))
+
 (define (scm-eval-text text position)
   (with-handler
     (lambda (error)
@@ -324,45 +337,66 @@
        (string-append "Eval error at line "
                       (number->string (line-number-at-pos position))
                       ": "
-                      (value->string error))))
-    (let ((value (eval (read (open-input-string text)))))
+                      (value->string error)))
+      #f)
+    (let ((value (eval-string text)))
       (message (string-append "=> " (value->string value)))
-      value)))
+      (list value))))
+
+(define (scm-eval-source source start end)
+  (let ((text (source-slice source start end)))
+    (if text
+        (scm-eval-text text start)
+        (begin
+          (error-message "Cannot evaluate virtual text")
+          #f))))
+
+(define (incomplete-form-at-end?)
+  (let ((state (syntax-state-at (point-max))))
+    (or (> (vector-ref state 0) 0)
+        (vector-ref state 2))))
 
 (define (eval-defun)
   (let ((bounds (defun-bounds-at-point)))
     (if bounds
-        (let ((start (vector-ref bounds 0))
-              (end (vector-ref bounds 1)))
-          (scm-eval-text (buffer-substring start end) start))
+        (scm-eval-source
+         (source-text (current-buffer))
+         (vector-ref bounds 0)
+         (vector-ref bounds 1))
         (message "No defun at point"))))
 
 (define (eval-region)
   (let ((bounds (region)))
     (if (not bounds)
         (message "No region")
-        (let ((start (car bounds))
-              (end (car (cdr bounds))))
+        (let* ((start (car bounds))
+               (end (car (cdr bounds)))
+               (source (source-text (current-buffer))))
           (let loop ((position start) (count 0))
             (let ((next (%scan-sexps (current-buffer) position 1)))
               (if (or (< next 0) (> next end))
                   (message (string-append "Evaluated "
                                           (number->string count)
                                           " form(s)"))
-                  (begin
-                    (scm-eval-text (buffer-substring position next) position)
-                    (loop next (+ count 1))))))))))
+                  (if (scm-eval-source source position next)
+                      (loop next (+ count 1))
+                      #f))))))))
 
 (define (eval-buffer)
-  (let loop ((position 0) (count 0))
-    (let ((next (%scan-sexps (current-buffer) position 1)))
-      (if (< next 0)
-          (message (string-append "Evaluated "
-                                  (number->string count)
-                                  " form(s)"))
-          (begin
-            (scm-eval-text (buffer-substring position next) position)
-            (loop next (+ count 1)))))))
+  (let ((source (source-text (current-buffer))))
+    (let loop ((position 0) (count 0))
+      (let ((next (%scan-sexps (current-buffer) position 1)))
+        (cond
+          ((>= next 0)
+           (if (scm-eval-source source position next)
+               (loop next (+ count 1))
+               #f))
+          ((incomplete-form-at-end?)
+           (scm-eval-source source position (point-max)))
+          (else
+           (message (string-append "Evaluated "
+                                   (number->string count)
+                                   " form(s)"))))))))
 
 (define (load-current-file)
   (let ((file (buffer-file-name (current-buffer))))
