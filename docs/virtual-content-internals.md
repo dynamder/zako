@@ -469,6 +469,7 @@ undo 栈并报错，不做半执行。
 
 - span 不参与 `buffer-exists?` 之外的生命周期：buffer 被 kill 时自然消失。
 - `set_text`、重载文件、`revert-buffer` 清空全部 span，光标 region 回 `Real`
-  并 clamp。
+  并 clamp。`set_text` 仍受编辑模式约束（read-only/locked 报错），成功后清空
+  undo 和 `modified`。
 - 私有 buffer 的可见性规则不变；span 随 buffer 共享给可见的 client。
 - 虚拟文本没有长度上限，但 provider 应保持小规模；不引入新的内存配额。
