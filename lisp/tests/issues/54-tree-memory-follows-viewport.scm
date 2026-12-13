@@ -10,10 +10,13 @@
             (string-append half half)
             (string-append text half half)))))
 
+;; The memory test scales the buffer through the env var; the generic behavior
+;; suite runs the script as-is, so fall back to the small baseline.
+(define forms (or (string->number (%getenv "ZAKO_ISSUE54_FORMS")) 1000))
+
 (define buffer (get-buffer-create "issue-54-large.scm"))
 (set-buffer buffer)
-(insert (repeat-text "(define (f x) (+ x 1))\n"
-                     (string->number (%getenv "ZAKO_ISSUE54_FORMS"))))
+(insert (repeat-text "(define (f x) (+ x 1))\n" forms))
 (insert "abc")
 (scm-mode)
 (%tree-node-kind buffer 0)
