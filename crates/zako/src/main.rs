@@ -255,13 +255,11 @@ fn one_shot_result(
             let paths = paths
                 .iter()
                 .map(|path| {
+                    zako_lisp::engine::ensure_file_depth(path)?;
                     std::path::absolute(path)
                         .map_err(|error| format!("{}: {error}", path.display()))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            for path in &paths {
-                zako_lisp::engine::ensure_file_depth(path)?;
-            }
             let loads = paths
                 .iter()
                 .map(|path| {
