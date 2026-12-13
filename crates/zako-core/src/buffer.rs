@@ -2873,7 +2873,11 @@ mod tests {
 
         buffer.remove_span(span).unwrap();
         assert_eq!(buffer.text(), "abc");
-        buffer.set_text("rendered").unwrap();
+        assert!(matches!(
+            buffer.set_text("rendered"),
+            Err(CoreError::ReadOnly)
+        ));
+        assert_eq!(buffer.text(), "abc");
         assert!(buffer.is_read_only());
     }
 
