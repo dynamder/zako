@@ -2,7 +2,9 @@
 //!
 //! Scheme owns the policy (which files, which queries, which faces, which
 //! servers); these natives validate and store it, then expose query matches and
-//! syntax errors as plain vectors.
+//! syntax errors as plain vectors. Ranges cross the Steel boundary in display
+//! space while the language layer works in source coordinates, so they are
+//! converted here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

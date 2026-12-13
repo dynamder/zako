@@ -2,7 +2,9 @@
 //!
 //! The caller owns locking: a `Document` never touches the editor, it only
 //! receives text snapshots. A document remembers the language it was created
-//! for so a buffer that switches languages gets a fresh parser and tree.
+//! for so a buffer that switches languages gets a fresh parser and tree, and the
+//! source range its text covers so a windowed tree reports positions relative
+//! to that window.
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};
 use zako_core::pos::{BytePos, CharPos, CharRange};

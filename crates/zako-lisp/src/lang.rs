@@ -4,6 +4,10 @@
 //! through `Arc<Runtime>`). Parsing happens under the editor lock for now; the
 //! buffer text is small and `zako-lang` only reads a snapshot.
 //!
+//! Point queries on a large buffer parse a bounded window around the position
+//! instead of retaining a tree for the whole file; whole-buffer queries parse a
+//! transient tree so cost and memory do not grow with the buffer.
+//!
 //! Language policy lives in `LanguageProfile` values. This module only keeps
 //! runtime state: registered profiles, one parser per buffer, compiled queries
 //! and the highlight consumer. A language switch rebuilds the parser rather
@@ -42,6 +46,12 @@ struct ChildDocument {
     range: CharRange,
     text: String,
     document: Document,
+}
+
+/// Source text handed to the parser, plus the slice of the buffer it covers.
+struct ParsedText {
+    text: String,
+    window: CharRange,
 }
 
 pub struct LangState {
@@ -470,42 +480,55 @@ impl LangState {
         }
 
         let windowed = source_len > FULL_TREE_CHARS;
-        let (window, text) = match editor.buffer(id) {
+        let source = match editor.buffer(id) {
             Ok(buffer) if windowed => {
                 let mut window = source_window(buffer, char_range.start, source_len);
                 window.end = window.end.max(char_range.end).min(CharPos::new(source_len));
-                (window, buffer.source_range_text(window))
+                ParsedText {
+                    text: buffer.source_range_text(window),
+                    window,
+                }
             }
-            Ok(buffer) => {
-                let full = CharRange::new(CharPos::ZERO, CharPos::new(source_len));
-                (full, buffer.source_text())
-            }
+            Ok(buffer) => ParsedText {
+                text: buffer.source_text(),
+                window: CharRange::new(CharPos::ZERO, CharPos::new(source_len)),
+            },
             Err(_) => {
                 self.children.remove(&id);
                 return;
             }
         };
         let local = CharRange::new(
-            CharPos::new(char_range.start.get().saturating_sub(window.start.get())),
-            CharPos::new(char_range.end.get().saturating_sub(window.start.get())),
+            CharPos::new(
+                char_range
+                    .start
+                    .get()
+                    .saturating_sub(source.window.start.get()),
+            ),
+            CharPos::new(
+                char_range
+                    .end
+                    .get()
+                    .saturating_sub(source.window.start.get()),
+            ),
         );
-        let mut runs = match self.highlight_primary(
-            id,
-            &profile,
-            &text,
-            window,
-            version,
-            local,
-            &editor.faces,
-        ) {
-            Ok(runs) if windowed => rebase_runs(runs, window.start),
-            Ok(runs) => runs,
-            Err(_) => Vec::new(),
-        };
+        let mut runs =
+            match self.highlight_primary(id, &profile, &source, version, local, &editor.faces) {
+                Ok(runs) if windowed => rebase_runs(runs, source.window.start),
+                Ok(runs) => runs,
+                Err(_) => Vec::new(),
+            };
         if windowed {
             self.children.remove(&id);
         } else {
-            match self.highlight_injections(id, &profile, &text, version, local, &editor.faces) {
+            match self.highlight_injections(
+                id,
+                &profile,
+                &source.text,
+                version,
+                local,
+                &editor.faces,
+            ) {
                 Ok(injected) => runs.extend(injected),
                 Err(error) => {
                     self.errors
@@ -527,8 +550,7 @@ impl LangState {
         &mut self,
         id: BufferId,
         profile: &LanguageProfile,
-        text: &str,
-        window: CharRange,
+        source: &ParsedText,
         version: u64,
         range: CharRange,
         faces: &zako_core::face::FaceTable,
@@ -554,13 +576,14 @@ impl LangState {
                 }
             },
         };
-        let document = match document_for(documents, id, profile, text, window, version) {
-            Ok(document) => document,
-            Err(error) => {
-                errors.insert(format!("{}:parse", profile.id), error.to_string());
-                return Err(error);
-            }
-        };
+        let document =
+            match document_for(documents, id, profile, &source.text, source.window, version) {
+                Ok(document) => document,
+                Err(error) => {
+                    errors.insert(format!("{}:parse", profile.id), error.to_string());
+                    return Err(error);
+                }
+            };
         let tree = match tree_of(document) {
             Ok(tree) => tree,
             Err(error) => {
@@ -568,7 +591,7 @@ impl LangState {
                 return Err(error);
             }
         };
-        match highlighter.runs(query, profile, tree, text, faces, Some(range)) {
+        match highlighter.runs(query, profile, tree, &source.text, faces, Some(range)) {
             Ok(runs) => {
                 errors.remove(&format!("{}:highlights", profile.id));
                 Ok(runs)
@@ -957,6 +980,33 @@ mod tests {
         let mut buffer = Buffer::from_text("test.scm", text);
         buffer.language = Some("scheme".to_string());
         buffer
+    }
+
+    #[test]
+    fn small_buffers_keep_the_whole_tree() {
+        let buffer = buffer("(define x 1)\n");
+        let (window, text) = source_text_for(&buffer, Some(CharPos::new(5)));
+        assert_eq!(window.start, CharPos::ZERO);
+        assert_eq!(window.end, CharPos::new(buffer.source_len()));
+        assert_eq!(text, buffer.source_text());
+    }
+
+    #[test]
+    fn large_buffers_parse_a_bounded_window_around_the_focus() {
+        let unit = "(define (f x) (+ x 1))\n";
+        let buffer = buffer(&unit.repeat(20_000));
+        let focus = CharPos::new(buffer.source_len() / 2);
+        let (window, text) = source_text_for(&buffer, Some(focus));
+        assert!(window.start < focus);
+        assert!(window.end > focus);
+        assert!(window.len() < 2 * TREE_WINDOW_CHARS);
+        assert_eq!(text.chars().count(), window.len());
+        assert!(
+            text.starts_with('(') || text.starts_with('['),
+            "window starts mid-form: {:?}",
+            text.chars().take(20).collect::<String>()
+        );
+        assert_eq!(buffer.source_range_text(window), text);
     }
 
     #[test]
