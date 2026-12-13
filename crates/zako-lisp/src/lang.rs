@@ -32,10 +32,10 @@ const MAX_HIGHLIGHT_CHARS: usize = 500_000;
 /// retaining a tree for the whole file.
 const FULL_TREE_CHARS: usize = 1 << 18;
 /// Source chars a point query parses around its position.
-const TREE_WINDOW_CHARS: usize = 1 << 15;
+const TREE_WINDOW_CHARS: usize = 1 << 14;
 /// How far behind a query a window start may move back to find a top-level
 /// form boundary.
-const TREE_ANCHOR_LOOKBACK: usize = 1 << 14;
+const TREE_ANCHOR_LOOKBACK: usize = 1 << 13;
 /// Bound on injection ranges per buffer. A broken grammar can otherwise ask
 /// for an unbounded number of child parsers.
 const MAX_INJECTIONS: usize = 64;
