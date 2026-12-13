@@ -10,7 +10,15 @@ use std::io::{self, Read, Write};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+/// Largest frame either direction may declare. Large legitimate replies (a
+/// whole-buffer snapshot) need the room, but a reader must not trust the header
+/// enough to reserve the body before it arrives.
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+
+/// Body bytes copied per `read`. The buffer grows with the bytes that actually
+/// arrive, so a peer that sends only a length header costs one chunk.
+const READ_CHUNK: usize = 8 * 1024;
+
 const FRAME_TOO_LARGE: &str = "frame too large";
 
 fn frame_too_large() -> io::Error {
@@ -35,15 +43,25 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Res
     writer.flush()
 }
 
+/// Read one frame, growing the body buffer only as bytes arrive.
+///
+/// The declared length is untrusted: reserving it up front would let a peer
+/// allocate `MAX_FRAME` per connection with a four-byte header and no body.
+/// A body that ends early is reported as `UnexpectedEof`.
 pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T> {
-    let mut length = [0u8; 4];
-    reader.read_exact(&mut length)?;
-    let length = u32::from_le_bytes(length) as usize;
+    let mut header = [0u8; 4];
+    reader.read_exact(&mut header)?;
+    let length = u32::from_le_bytes(header) as usize;
     if length > MAX_FRAME {
         return Err(frame_too_large());
     }
-    let mut bytes = vec![0u8; length];
-    reader.read_exact(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(length.min(READ_CHUNK));
+    let mut chunk = [0u8; READ_CHUNK];
+    while bytes.len() < length {
+        let wanted = (length - bytes.len()).min(READ_CHUNK);
+        reader.read_exact(&mut chunk[..wanted])?;
+        bytes.extend_from_slice(&chunk[..wanted]);
+    }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
