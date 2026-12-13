@@ -3,7 +3,8 @@
 //! Internally every buffer is UTF-8. CRLF line endings become `\n`; bare CR
 //! line endings are kept verbatim so classic-Mac files round-trip unchanged.
 //! Reading detects UTF-8 (with or without BOM), UTF-16LE/BE (BOM) and falls
-//! back to chardetng, which usually finds GBK for Chinese legacy files. Saving
+//! back to chardetng, which usually finds GBK for Chinese legacy files; a file
+//! whose decoded text GBK cannot re-encode is promoted to GB18030. Saving
 //! converts back to the original encoding, EOL style and BOM.
 
 use std::borrow::Cow;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use encoding_rs::{Encoding, GBK, UTF_8, UTF_16BE, UTF_16LE};
+use encoding_rs::{Encoding, GB18030, GBK, UTF_8, UTF_16BE, UTF_16LE};
 
 use crate::error::{CoreError, Result};
 
@@ -107,6 +108,9 @@ pub struct FileData {
     pub text: String,
     pub eol: Eol,
     pub encoding: TextEncoding,
+    /// The decoded text contains a NUL, so the file is not safely editable as
+    /// text and its bytes must not be rewritten on a no-op save.
+    pub binary: bool,
 }
 
 pub fn read_file(path: &Path) -> Result<FileData> {
@@ -214,13 +218,29 @@ pub fn decode(bytes: &[u8]) -> Result<FileData> {
             encoding.encoding.name()
         )));
     }
+    let encoding = lossless_encoding(encoding, &decoded);
     let eol = detect_eol(&decoded);
+    let binary = decoded.contains('\0');
     let text = normalise_newlines(&decoded);
     Ok(FileData {
         text,
         eol,
         encoding,
+        binary,
     })
+}
+
+/// chardetng only reports GBK, but the GBK decoder accepts GB18030 four-byte
+/// sequences that the GBK encoder cannot produce. A file whose text GBK cannot
+/// re-encode must therefore be GB18030, and must be saved with its encoder.
+fn lossless_encoding(encoding: TextEncoding, text: &str) -> TextEncoding {
+    if encoding.encoding != GBK || !encoding.encoding.encode(text).2 {
+        return encoding;
+    }
+    TextEncoding {
+        encoding: GB18030,
+        bom: encoding.bom,
+    }
 }
 
 fn encode_utf16(text: &str, little_endian: bool) -> Vec<u8> {
@@ -266,16 +286,18 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// references and corrupt the file on the next save.
 ///
 /// The write goes through a temporary file in the same directory followed by a
-/// rename, so a failure never leaves a truncated target behind. Symlinks are
-/// resolved first and the link is left in place, and the original permissions
-/// are applied to the replacement before it takes over.
+/// rename, so a failure never leaves a truncated target behind. A file with
+/// more than one hard link is rewritten in place instead, keeping every link on
+/// the same inode. Symlinks are resolved first and the link is left in place,
+/// and the original permissions are applied to the replacement before it takes
+/// over.
 pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> Result<usize> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
         Eol::CrLf => Cow::Owned(text.replace('\n', "\r\n")),
-        // The buffer text already holds the bare CRs; rewriting them would
-        // corrupt the file.
-        Eol::Cr => Cow::Borrowed(text),
+        // Editing inserts `\n`, so a CR-only file needs them converted back to
+        // bare CRs; the original CRs are already in the text.
+        Eol::Cr => Cow::Owned(text.replace("\r\n", "\n").replace('\n', "\r")),
     };
     let mut bytes = Vec::with_capacity(body.len() * 2 + 3);
     if encoding.bom {
@@ -308,31 +330,23 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let target = resolve_write_target(path)?;
-    let name = target.file_name().ok_or_else(|| {
-        CoreError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("cannot write to {}: not a file path", target.display()),
-        ))
-    })?;
     let parent = target
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let permissions = match fs::metadata(&target) {
-        Ok(metadata) => Some(metadata.permissions()),
+    let existing = match fs::metadata(&target) {
+        Ok(metadata) => Some(metadata),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(CoreError::Io(error)),
     };
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(
-        ".{}.zako-{}-{stamp}-{counter}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
+    if existing
+        .as_ref()
+        .is_some_and(|metadata| metadata.is_file() && has_multiple_links(&target, metadata))
+    {
+        return write_in_place(&target, bytes).map_err(|error| io_context(&target, error));
+    }
+    let permissions = existing.map(|metadata| metadata.permissions());
+    let temp = temp_path(parent);
     let result = write_temp(&temp, bytes)
         .and_then(|()| match permissions {
             Some(permissions) => fs::set_permissions(&temp, permissions),
@@ -341,9 +355,84 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .and_then(|()| replace_temp(&temp, &target));
     if let Err(error) = result {
         let _ = fs::remove_file(&temp);
-        return Err(CoreError::Io(error));
+        return Err(io_context(&target, error));
     }
     Ok(())
+}
+
+fn temp_path(parent: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(
+        ".zako-{}-{stamp}-{counter}.tmp",
+        std::process::id()
+    ))
+}
+
+fn io_context(path: &Path, error: std::io::Error) -> CoreError {
+    CoreError::Io(std::io::Error::new(
+        error.kind(),
+        format!("{}: {error}", path.display()),
+    ))
+}
+
+#[cfg(unix)]
+fn has_multiple_links(_: &Path, metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    metadata.nlink() > 1
+}
+
+#[cfg(windows)]
+fn has_multiple_links(path: &Path, _: &fs::Metadata) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let mut info = unsafe { std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>() };
+    let succeeded = unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) };
+    succeeded != 0 && info.nNumberOfLinks > 1
+}
+
+#[cfg(not(any(unix, windows)))]
+fn has_multiple_links(_: &Path, _: &fs::Metadata) -> bool {
+    false
+}
+
+/// Rewrite a multi-link file through its existing inode so every hard link
+/// sees the new content. A same-directory backup restores the file if the
+/// in-place write fails; if even the restore fails, the backup is kept.
+fn write_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let backup = temp_path(parent);
+    fs::copy(path, &backup)?;
+    match rewrite_in_place(path, bytes) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup);
+            Ok(())
+        }
+        Err(error) => {
+            if fs::copy(&backup, path).is_ok() {
+                let _ = fs::remove_file(&backup);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn rewrite_in_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().write(true).truncate(true).open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Write through a symlink instead of replacing the link itself.
@@ -363,17 +452,10 @@ fn resolve_write_target(path: &Path) -> Result<PathBuf> {
 
 #[cfg(windows)]
 fn replace_temp(temp: &Path, target: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
 
-    let wide = |path: &Path| -> Vec<u16> {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
-    };
-    let target_wide = wide(target);
-    let temp_wide = wide(temp);
+    let target_wide = wide_path(target);
+    let temp_wide = wide_path(temp);
     // ReplaceFile keeps the replaced file's ACLs and attributes. It needs an
     // existing target, so a brand-new file falls back to a plain rename.
     let replaced = unsafe {
@@ -395,6 +477,29 @@ fn replace_temp(temp: &Path, target: &Path) -> std::io::Result<()> {
     } else {
         fs::rename(temp, target)
     }
+}
+
+/// `ReplaceFileW` does not add the extended-length prefix that the standard
+/// library adds to its own file calls, so a long target would fail with a
+/// misleading "path not found".
+#[cfg(windows)]
+fn wide_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    let mut out = Vec::with_capacity(wide.len() + 8);
+    if wide.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]) {
+        out.extend_from_slice(&wide);
+    } else if wide.starts_with(&[b'\\' as u16, b'\\' as u16]) {
+        out.extend("\\\\?\\UNC\\".encode_utf16());
+        out.extend_from_slice(&wide[2..]);
+    } else {
+        out.extend("\\\\?\\".encode_utf16());
+        out.extend_from_slice(&wide);
+    }
+    out.push(0);
+    out
 }
 
 #[cfg(not(windows))]
@@ -467,6 +572,65 @@ mod tests {
         assert_eq!(data.encoding.encoding.name(), "GBK");
         write_file(&path, &data.text, Eol::Lf, data.encoding).unwrap();
         assert_eq!(read_file(&path).unwrap().text, "中文测试\n");
+    }
+
+    #[test]
+    fn gb18030_four_byte_files_roundtrip() {
+        let dir = crate::test_support::dir("encoding-gb18030");
+        let path = dir.join("emoji.txt");
+        let bytes = [0x94, 0x39, 0xfc, 0x36, 0xd6, 0xd0, 0xce, 0xc4, 0x0a];
+        fs::write(&path, bytes).unwrap();
+
+        let data = read_file(&path).unwrap();
+        assert_eq!(data.text, "😀中文\n");
+        assert_eq!(data.encoding.encoding.name(), "gb18030");
+
+        write_file(&path, &data.text, data.eol, data.encoding).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn cr_only_files_write_inserted_newlines_as_cr() {
+        let dir = crate::test_support::dir("encoding-cr-edit");
+        let path = dir.join("mac.txt");
+        fs::write(&path, b"a\rb").unwrap();
+
+        let data = read_file(&path).unwrap();
+        assert_eq!(data.eol, Eol::Cr);
+        let edited = format!("{}\n", data.text);
+        write_file(&path, &edited, data.eol, data.encoding).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\rb\r");
+    }
+
+    #[test]
+    fn nul_bytes_mark_a_file_binary() {
+        assert!(decode(b"text\0more").unwrap().binary);
+        assert!(!decode(b"plain text").unwrap().binary);
+
+        let mut utf16 = BOM_UTF16LE.to_vec();
+        utf16.extend_from_slice(&encode_utf16("hi", true));
+        let data = decode(&utf16).unwrap();
+        assert_eq!(data.text, "hi");
+        assert!(!data.binary);
+    }
+
+    #[test]
+    fn hard_links_keep_seeing_the_new_content() {
+        let dir = crate::test_support::dir("encoding-hardlink");
+        let first = dir.join("a.txt");
+        let link = dir.join("b.txt");
+        fs::write(&first, "before\n").unwrap();
+        fs::hard_link(&first, &link).unwrap();
+
+        write_file(&first, "before\n!\n", Eol::Lf, TextEncoding::utf8()).unwrap();
+
+        assert_eq!(fs::read_to_string(&first).unwrap(), "before\n!\n");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "before\n!\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&first).unwrap().nlink(), 2);
+        }
     }
 
     #[test]
