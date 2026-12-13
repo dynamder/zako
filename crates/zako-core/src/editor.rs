@@ -760,7 +760,7 @@ mod tests {
         editor
             .buffer_mut(editor.current_buffer_id())
             .unwrap()
-            .set_text("one\ntwo\n");
+            .set_text("one\ntwo\n").unwrap();
         let end = editor.current_buffer().end();
         editor.set_window_start(window, CharPos::new(999)).unwrap();
         assert_eq!(editor.window(window).unwrap().start(), end);
@@ -772,7 +772,7 @@ mod tests {
         let buffer = editor.current_buffer_id();
         let window = editor.selected_window_id();
         let text: String = (0..40).map(|line| format!("line{line}\n")).collect();
-        editor.buffers[buffer].set_text(&text);
+        editor.buffers[buffer].set_text(&text).unwrap();
         let start = editor.buffers[buffer].line_bounds(29).0;
         editor.set_window_start(window, start).unwrap();
         editor.buffers[buffer]
@@ -906,7 +906,7 @@ mod tests {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let len = editor.buffers[id].len();
         editor.buffers[id].set_point(CharPos::new(len));
         let window = editor.selected_window_id();
@@ -926,7 +926,7 @@ mod tests {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let len = editor.buffers[id].len();
         editor.buffers[id].set_point(CharPos::new(len));
         let window = editor.selected_window_id();
@@ -948,7 +948,7 @@ mod tests {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let window = editor.selected_window_id();
         let start = editor.buffer(id).unwrap().line_bounds(10).0;
         editor.set_window_start(window, start).unwrap();

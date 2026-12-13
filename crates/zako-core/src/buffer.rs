@@ -322,7 +322,11 @@ impl Buffer {
         self.point_region
     }
 
-    pub fn set_text(&mut self, text: &str) {
+    /// Replace the whole display text and reset point, markers, spans and undo
+    /// history. This is a wholesale reload, not an edit: it keeps `modified`
+    /// false and refuses read-only/locked buffers.
+    pub fn set_text(&mut self, text: &str) -> Result<()> {
+        self.ensure_source_writable()?;
         self.rope = Rope::from_str(text);
         self.point = CharPos::ZERO;
         self.point_region = Region::Real;
@@ -335,6 +339,7 @@ impl Buffer {
         self.modified = false;
         self.version += 1;
         self.source_version += 1;
+        Ok(())
     }
 
     pub fn clamp_pos(&self, pos: CharPos) -> CharPos {
@@ -2376,7 +2381,7 @@ mod tests {
         buffer.set_point_region(p(3), Region::Virtual(span));
         assert_eq!(buffer.point_region(), Region::Virtual(span));
 
-        buffer.set_text("new");
+        buffer.set_text("new").unwrap();
         assert!(buffer.spans.is_empty());
         assert_eq!(buffer.point_region(), Region::Real);
         assert_eq!(buffer.source_text(), "new");
@@ -2861,7 +2866,7 @@ mod tests {
 
         buffer.remove_span(span).unwrap();
         assert_eq!(buffer.text(), "abc");
-        buffer.set_text("rendered");
+        buffer.set_text("rendered").unwrap();
         assert!(buffer.is_read_only());
     }
 

@@ -559,7 +559,7 @@ mod tests {
     fn editor_with(text: &str, size: (u16, u16)) -> Editor {
         let mut editor = Editor::new(size);
         let id = editor.create_buffer("test");
-        editor.buffer_mut(id).unwrap().set_text(text);
+        editor.buffer_mut(id).unwrap().set_text(text).unwrap();
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
         editor
