@@ -109,10 +109,16 @@
                  #t
                  (message (string-append key-string " is undefined"))))))))))
 
+(define (key-triggers-command? event)
+  (not (string=? (vector-ref event 2) "release")))
+
 (define (handle-event event)
   (let ((kind (vector-ref event 0)))
     (cond
-      ((string=? kind "key") (handle-key (vector-ref event 1)))
+      ((string=? kind "key")
+       (if (key-triggers-command? event)
+           (handle-key (vector-ref event 1))
+           #f))
       ((string=? kind "resize")
        (%resize-frame! (vector-ref event 1) (vector-ref event 2)))
       ((string=? kind "paste")
@@ -240,6 +246,11 @@
 
 ;; --- editing --------------------------------------------------------------
 
+(define (ensure-writable buffer)
+  (if (buffer-read-only? buffer)
+      (error (string-downcase (buffer-protection-message buffer)))
+      #t))
+
 (define (delete-char)
   (if (%buffer-delete-forward! (current-buffer))
       #t
@@ -321,6 +332,7 @@
 ;; exposes it as `kill-region` to the next command, so any two kill commands
 ;; in a row append regardless of which commands they were.
 (define (kill-text text direction)
+  (ensure-writable (current-buffer))
   (kill-store text direction)
   (set-box! *this-command* 'kill-region))
 
@@ -329,6 +341,7 @@
   (message "If the next command is a kill, it will append"))
 
 (define (kill-region)
+  (ensure-writable (current-buffer))
   (let ((bounds (region)))
     (if bounds
         (let* ((start (car bounds))
@@ -374,6 +387,7 @@
   (cond
     ((null? (kill-ring)) (error "Kill ring is empty"))
     (else
+     (ensure-writable (current-buffer))
      (let* ((buffer (current-buffer))
             (start (point))
             (region (point-region buffer))
@@ -406,6 +420,7 @@
       ((<= (length ring) 1)
        (message "Kill ring has only one entry"))
       (else
+       (ensure-writable (current-buffer))
        (let* ((buffer (current-buffer))
               (start (vector-ref session 1))
               (end (vector-ref session 2))
@@ -455,6 +470,7 @@
        (delete-region-in buffer start end region)))))
 
 (define (kill-word)
+  (ensure-writable (current-buffer))
   (let* ((buffer (current-buffer))
          (region (point-region buffer))
          (start (point)))
@@ -466,6 +482,7 @@
           (delete-region-in buffer start (point) region)))))
 
 (define (backward-kill-word)
+  (ensure-writable (current-buffer))
   (let* ((buffer (current-buffer))
          (region (point-region buffer))
          (start (point)))
