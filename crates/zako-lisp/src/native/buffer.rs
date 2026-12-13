@@ -146,8 +146,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-buffer-name!", |rt| {
         move |id: usize, name: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
-            rt.editor.lock().buffer_mut(id).map_err(core_err)?.name = name;
-            Ok(())
+            rt.editor.lock().rename_buffer(id, &name).map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-file-name", |rt| {

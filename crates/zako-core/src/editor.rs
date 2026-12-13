@@ -312,6 +312,15 @@ impl Editor {
             .map(|(id, _)| id)
     }
 
+    /// Rename a buffer, applying the same `<n>` suffix policy as
+    /// `create_buffer` when the requested name is already taken. A buffer may
+    /// always keep its own name.
+    pub fn rename_buffer(&mut self, id: BufferId, name: &str) -> Result<()> {
+        let unique = self.unique_buffer_name_except(name, Some(id));
+        self.buffer_mut(id)?.name = unique;
+        Ok(())
+    }
+
     pub fn find_buffer_by_file(&self, path: &Path) -> Option<BufferId> {
         self.buffers
             .iter()
