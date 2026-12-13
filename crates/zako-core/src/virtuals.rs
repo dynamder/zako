@@ -258,6 +258,21 @@ impl VirtualSet {
         self.iter().next().is_none()
     }
 
+    /// First display position where the visible spans are no longer sorted and
+    /// disjoint. The projections assume this invariant.
+    pub fn first_overlap(&self) -> Option<CharPos> {
+        let mut previous: Option<&VirtualSpan> = None;
+        for span in self.iter() {
+            if let Some(previous) = previous
+                && previous.range.end > span.range.start
+            {
+                return Some(span.range.start);
+            }
+            previous = Some(span);
+        }
+        None
+    }
+
     /// Half-open containment; a boundary belongs to the span starting there.
     pub fn span_at(&self, pos: CharPos) -> Option<&VirtualSpan> {
         self.iter()
@@ -347,14 +362,30 @@ impl VirtualSet {
         }
     }
 
-    /// Insertion into a span's own text; the span grows at its end.
+    /// Insertion into a span's own text; the span grows at its end. Rejected
+    /// when the grown range would cross the following span.
     pub fn after_insert_virtual(&mut self, id: SpanId, len: usize) -> Result<(), VirtualError> {
-        let span = self
-            .spans
+        let (start, end) = {
+            let span = self
+                .spans
+                .iter()
+                .find(|span| span.id == id)
+                .ok_or(VirtualError::UnknownSpan(id.get()))?;
+            (span.range.start, span.range.end + len)
+        };
+        let grown = CharRange::new(start, end);
+        if self
+            .iter()
+            .any(|span| span.id != id && ranges_conflict(span.range, grown))
+        {
+            return Err(VirtualError::Overlap { start: start.get() });
+        }
+        self.spans
             .iter_mut()
             .find(|span| span.id == id)
-            .ok_or(VirtualError::UnknownSpan(id.get()))?;
-        span.range.end += len;
+            .expect("checked above")
+            .range
+            .end = end;
         Ok(())
     }
 
@@ -413,6 +444,10 @@ pub struct TextProjection<'a> {
 
 impl<'a> TextProjection<'a> {
     pub fn new(display: &'a Rope, spans: &'a VirtualSet) -> Self {
+        debug_assert!(
+            spans.first_overlap().is_none(),
+            "virtual spans overlap at {spans:?}"
+        );
         Self { display, spans }
     }
 
@@ -885,6 +920,26 @@ mod tests {
                 6
             ),
             Err(VirtualError::EmptyInsert)
+        );
+    }
+
+    #[test]
+    fn rejects_growing_into_a_neighbouring_span() {
+        let mut spans = VirtualSet::default();
+        let first = insert(&mut spans, 1, 2, 5);
+        let second = insert(&mut spans, 2, 3, 5);
+
+        assert_eq!(
+            spans.after_insert_virtual(first, 1),
+            Err(VirtualError::Overlap { start: 1 })
+        );
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(2))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(2), CharPos::new(3))
         );
     }
 

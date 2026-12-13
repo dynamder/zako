@@ -276,7 +276,16 @@ impl Buffer {
 
     /// Text that is saved and sent to language tools: display text minus
     /// `Insert` spans, with each `Replace` stand-in swapped for its hidden text.
+    ///
+    /// The projection assumes spans are sorted and disjoint; an overlapping set
+    /// is an internal bug, caught by a debug assertion here and refused by
+    /// [`Buffer::save`].
     pub fn source_text(&self) -> String {
+        debug_assert!(
+            self.spans.first_overlap().is_none(),
+            "virtual spans overlap at {:?}",
+            self.spans.first_overlap()
+        );
         self.projection().source_text()
     }
 
@@ -1825,6 +1834,7 @@ impl Buffer {
                 "buffer is not visiting a file",
             ))
         })?;
+        self.ensure_projection_disjoint()?;
         if !force {
             self.ensure_disk_unchanged(&path)?;
         }
@@ -1833,6 +1843,13 @@ impl Buffer {
         self.modified = false;
         self.version = self.version.wrapping_add(1);
         Ok(written)
+    }
+
+    fn ensure_projection_disjoint(&self) -> Result<()> {
+        match self.spans.first_overlap() {
+            Some(start) => Err(VirtualError::Overlap { start: start.get() }.into()),
+            None => Ok(()),
+        }
     }
 
     fn ensure_disk_unchanged(&self, path: &Path) -> Result<()> {
@@ -1865,6 +1882,7 @@ impl Buffer {
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<usize> {
+        self.ensure_projection_disjoint()?;
         let written = encoding::write_file(path, &self.source_text(), self.eol, self.encoding)?;
         self.file = Some(path.to_path_buf());
         self.name = path
