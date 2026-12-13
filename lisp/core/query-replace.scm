@@ -34,8 +34,20 @@
   (= (query-replace-match-start match) (query-replace-match-end match)))
 
 (define (query-replace-letter? character)
-  (or (not (char=? character (char-upcase character)))
-      (not (char=? character (char-downcase character)))))
+  (let ((text (string character)))
+    (or (not (string=? text (string-upcase text)))
+        (not (string=? text (string-downcase text))))))
+
+(define (query-replace-uppercase-letter? character)
+  (let ((text (string character)))
+    (and (not (string=? text (string-downcase text)))
+         (string=? text (string-upcase text)))))
+
+(define (query-replace-capitalize-character character)
+  (let ((upper (string-upcase (string character))))
+    (if (= (string-length upper) 1)
+        (string-ref upper 0)
+        character)))
 
 ;; Emacs `upcase-initials': upcase each word's first letter, leave the rest.
 (define (query-replace-upcase-initials text)
@@ -47,11 +59,16 @@
         (let* ((character (car characters))
                (letter? (query-replace-letter? character))
                (next (if (and letter? word-start?)
-                         (char-upcase character)
+                         (query-replace-capitalize-character character)
                          character)))
           (loop (cdr characters)
                 (not letter?)
                 (cons next result))))))
+
+(define (query-replace-capitalized? text)
+  (and (> (string-length text) 0)
+       (query-replace-uppercase-letter? (string-ref text 0))
+       (string=? text (query-replace-upcase-initials text))))
 
 (define (query-replace-case-action from matched)
   (if (isearch-case-sensitive? from)
@@ -61,7 +78,7 @@
         (cond
           ((not (or has-upper? has-lower?)) #f)
           ((and has-upper? (not has-lower?)) 'upcase)
-          ((string=? matched (query-replace-upcase-initials matched)) 'capitalize)
+          ((query-replace-capitalized? matched) 'capitalize)
           (else #f)))))
 
 (define (query-replace-adjust-case action text)
@@ -72,9 +89,11 @@
 
 (define (query-replace-group-text groups matched index)
   (cond
-    ((< index (vector-length groups)) (vector-ref groups index))
     ((= index 0) matched)
-    (else "")))
+    ((< index (vector-length groups)) (vector-ref groups index))
+    (else
+     (error (string-append "Invalid replacement: no capture group "
+                           (number->string index))))))
 
 ;; Emacs `replace-match' replacement syntax: \&, \1..\9, \\, \?.
 (define (query-replace-expand-regexp to groups matched)

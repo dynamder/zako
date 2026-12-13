@@ -20,8 +20,10 @@
        "<a1>"
        (query-replace-expand-regexp "<\\&>" (vector "a1" "a" "1") "a1"))
 (check "expand missing group"
-       ""
-       (query-replace-expand-regexp "\\9" (vector "a1" "a" "1") "a1"))
+       'caught
+       (with-handler
+         (lambda (error) 'caught)
+         (query-replace-expand-regexp "\\9" (vector "a1" "a" "1") "a1")))
 (check "expand backslash"
        "\\"
        (query-replace-expand-regexp "\\\\" (vector) ""))
