@@ -352,8 +352,13 @@ impl Editor {
         Ok(id)
     }
 
+    /// Show `id` in the selected window. Only shared buffers qualify: the frame
+    /// is shared by every client, so a private eval context must never reach it.
     pub fn focus_buffer(&mut self, id: BufferId) -> Result<()> {
-        if !self.buffers.contains_key(id) {
+        if !matches!(
+            self.buffers.get(id).map(|buffer| buffer.visibility),
+            Some(BufferVisibility::Shared)
+        ) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
         }
         let selected = self.selected_window_id();
@@ -369,25 +374,44 @@ impl Editor {
         self.kill_buffer_for(id, None)
     }
 
-    /// Kill `id` on behalf of `viewer`. Windows showing the killed buffer fall
-    /// back to a buffer that `viewer` may see, so a client cannot make the frame
-    /// reveal another client's private context. `None` is the daemon view and
-    /// sees every buffer.
+    /// Kill `id` on behalf of `viewer`. Each window showing `id` falls back to a
+    /// buffer its own viewer may see: a shared window never inherits the
+    /// killer's private context. When the kill would leave no shared buffer, a
+    /// fresh `*scratch*` is created so the shared frame always has a buffer.
+    /// `None` is the daemon view and sees every buffer.
     pub fn kill_buffer_for(&mut self, id: BufferId, viewer: Option<ClientId>) -> Result<()> {
         if !self.buffer_visible_to(id, viewer) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
         }
-        let fallback = self
-            .buffers
-            .keys()
-            .filter(|key| *key != id)
-            .find(|key| self.buffer_visible_to(*key, viewer));
-        let Some(fallback) = fallback else {
-            return Err(CoreError::LastBuffer);
-        };
+        let visibility = self.buffers[id].visibility;
+        let affected: Vec<(WindowId, Option<ClientId>)> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| window.buffer() == id)
+            .map(|(window, _)| {
+                let viewer = match visibility {
+                    BufferVisibility::Private(owner) => Some(owner),
+                    BufferVisibility::Shared => None,
+                };
+                (window, viewer)
+            })
+            .collect();
         self.buffers.remove(id);
-        for window in self.windows.values_mut() {
-            if window.buffer() == id {
+        if !affected.is_empty()
+            && !self
+                .buffers
+                .values()
+                .any(|buffer| buffer.visibility == BufferVisibility::Shared)
+        {
+            self.create_buffer("*scratch*");
+        }
+        for (window, viewer) in affected {
+            let fallback = self
+                .buffers
+                .keys()
+                .find(|key| self.buffer_visible_to(*key, viewer))
+                .ok_or(CoreError::LastBuffer)?;
+            if let Some(window) = self.windows.get_mut(window) {
                 window.set_buffer(fallback);
                 window.reset_view();
             }
@@ -818,7 +842,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_buffer_falls_back_to_a_buffer_visible_to_the_viewer() {
+    fn kill_buffer_falls_back_per_window_without_private_contexts() {
         let mut editor = Editor::new((80, 24));
         let shared = editor.current_buffer_id();
         let first = editor.create_client_buffer(ClientId(1), " *client-1*");
@@ -826,9 +850,24 @@ mod tests {
 
         editor.kill_buffer_for(shared, Some(ClientId(2))).unwrap();
 
-        assert_eq!(editor.selected_window().buffer(), second);
+        assert_eq!(editor.selected_window().buffer(), editor.current_buffer_id());
+        assert_eq!(editor.current_buffer().name, "*scratch*");
         assert!(editor.has_buffer(first));
-        assert_eq!(editor.buffer_count(), 2);
+        assert!(editor.has_buffer(second));
+        assert_eq!(editor.buffer_count(), 3);
+    }
+
+    #[test]
+    fn kill_buffer_falls_back_from_a_private_window_to_a_shared_buffer() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+        let window = editor.selected_window_id();
+        editor.set_window_buffer(window, private).unwrap();
+
+        editor.kill_buffer_for(private, Some(ClientId(1))).unwrap();
+
+        assert_eq!(editor.selected_window().buffer(), shared);
     }
 
     #[test]
@@ -845,16 +884,16 @@ mod tests {
     }
 
     #[test]
-    fn kill_buffer_for_requires_a_visible_fallback() {
+    fn kill_buffer_keeps_a_shared_buffer_for_the_window() {
         let mut editor = Editor::new((80, 24));
         let shared = editor.current_buffer_id();
 
-        let error = editor
-            .kill_buffer_for(shared, Some(ClientId(1)))
-            .unwrap_err();
+        editor.kill_buffer_for(shared, Some(ClientId(1))).unwrap();
 
-        assert!(matches!(error, CoreError::LastBuffer));
-        assert!(editor.has_buffer(shared));
+        assert!(!editor.has_buffer(shared));
+        assert_eq!(editor.buffer_count(), 1);
+        assert_eq!(editor.selected_window().buffer(), editor.current_buffer_id());
+        assert_eq!(editor.current_buffer().name, "*scratch*");
     }
 
     #[test]
