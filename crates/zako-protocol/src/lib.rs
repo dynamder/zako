@@ -43,9 +43,21 @@ pub struct ReplyRoutes {
     clients: Arc<Mutex<HashMap<ClientId, Route>>>,
 }
 
+/// Inter-thread payload of a client route.
+///
+/// `Close` is transport control rather than a wire message: the connection
+/// writer shuts the socket down instead of serializing it, which is how a
+/// rejected client is prevented from becoming a connection that silently
+/// swallows later requests.
+#[derive(Clone, Debug)]
+pub enum RouteMessage {
+    Message(ServerEnvelope),
+    Close,
+}
+
 #[derive(Clone)]
 struct Route {
-    sender: Sender<ServerEnvelope>,
+    sender: Sender<RouteMessage>,
     role: Option<ClientRole>,
 }
 
@@ -54,7 +66,7 @@ impl ReplyRoutes {
         Self::default()
     }
 
-    pub fn register(&self, client: ClientId, sender: Sender<ServerEnvelope>) {
+    pub fn register(&self, client: ClientId, sender: Sender<RouteMessage>) {
         self.clients
             .lock()
             .insert(client, Route { sender, role: None });
@@ -64,6 +76,32 @@ impl ReplyRoutes {
         if let Some(route) = self.clients.lock().get_mut(&client) {
             route.role = Some(role);
         }
+    }
+
+    /// The attached role of `client`, or `None` before `Attach` and after
+    /// `Detach`.
+    pub fn role_of(&self, client: ClientId) -> Option<ClientRole> {
+        self.clients
+            .lock()
+            .get(&client)
+            .and_then(|route| route.role)
+    }
+
+    pub fn clear_role(&self, client: ClientId) {
+        if let Some(route) = self.clients.lock().get_mut(&client) {
+            route.role = None;
+        }
+    }
+
+    /// Ask the connection writer to close `client`. Returns `false` when the
+    /// connection has no route (in-process clients).
+    pub fn close(&self, client: ClientId) -> bool {
+        let sender = self
+            .clients
+            .lock()
+            .get(&client)
+            .map(|route| route.sender.clone());
+        sender.is_some_and(|sender| sender.send(RouteMessage::Close).is_ok())
     }
 
     pub fn remove(&self, client: ClientId) {
@@ -78,7 +116,7 @@ impl ReplyRoutes {
             .lock()
             .get(&client)
             .map(|route| route.sender.clone());
-        sender.is_some_and(|sender| sender.send(message).is_ok())
+        sender.is_some_and(|sender| sender.send(RouteMessage::Message(message)).is_ok())
     }
 
     pub fn send_to_tui(&self, message: ServerEnvelope) -> bool {
@@ -88,7 +126,7 @@ impl ReplyRoutes {
             .values()
             .find(|route| route.role == Some(ClientRole::Tui))
             .map(|route| route.sender.clone());
-        sender.is_some_and(|sender| sender.send(message).is_ok())
+        sender.is_some_and(|sender| sender.send(RouteMessage::Message(message)).is_ok())
     }
 }
 
@@ -294,5 +332,41 @@ mod tests {
 
         routes.remove(ClientId(2));
         assert!(!routes.send_to_tui(status()));
+    }
+
+    #[test]
+    fn routing_tracks_roles_and_closes_the_connection() {
+        let routes = ReplyRoutes::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), tx);
+        assert_eq!(routes.role_of(ClientId(1)), None);
+
+        routes.set_role(ClientId(1), ClientRole::Tui);
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+        routes.clear_role(ClientId(1));
+        assert_eq!(routes.role_of(ClientId(1)), None);
+
+        assert!(routes.close(ClientId(1)));
+        assert!(matches!(rx.try_recv(), Ok(RouteMessage::Close)));
+        assert!(!routes.close(ClientId(2)));
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(2), tx);
+        assert!(routes.send(ClientId(2), status_message()));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Status(_),
+                ..
+            }))
+        ));
+        assert!(!routes.send(ClientId(3), status_message()));
+    }
+
+    fn status_message() -> ServerEnvelope {
+        ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Status("hello".to_string()),
+        }
     }
 }

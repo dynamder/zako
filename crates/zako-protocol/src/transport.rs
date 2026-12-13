@@ -11,11 +11,24 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+const FRAME_TOO_LARGE: &str = "frame too large";
+
+fn frame_too_large() -> io::Error {
+    io::Error::other(FRAME_TOO_LARGE)
+}
+
+/// True when `write_frame` refused a value before touching the stream.
+///
+/// The caller can still write a smaller replacement frame: no bytes of the
+/// rejected frame reached the connection.
+pub fn is_frame_too_large(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::Other && error.to_string() == FRAME_TOO_LARGE
+}
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
     if bytes.len() > MAX_FRAME {
-        return Err(io::Error::other("frame too large"));
+        return Err(frame_too_large());
     }
     writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
     writer.write_all(&bytes)?;
@@ -27,7 +40,7 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T>
     reader.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
     if length > MAX_FRAME {
-        return Err(io::Error::other("frame too large"));
+        return Err(frame_too_large());
     }
     let mut bytes = vec![0u8; length];
     reader.read_exact(&mut bytes)?;
@@ -182,6 +195,21 @@ impl Connection {
             Self::Pipe(pipe) => Ok(Self::Pipe(pipe.try_clone()?)),
         }
     }
+
+    /// Wake the peer and any thread blocked reading this connection.
+    pub fn shutdown(&self) {
+        match self {
+            Self::Tcp(stream) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            #[cfg(unix)]
+            Self::Unix(stream) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            #[cfg(windows)]
+            Self::Pipe(pipe) => pipe.disconnect(),
+        }
+    }
 }
 
 impl Read for Connection {
@@ -245,8 +273,8 @@ mod windows_pipe {
         PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -357,6 +385,13 @@ mod windows_pipe {
                 return Err(last_error());
             }
             Ok(Self(duplicate))
+        }
+
+        /// Disconnect the client end of this pipe instance. A server-side
+        /// `CloseHandle` alone leaves the other end connected, so shutdown
+        /// must go through `DisconnectNamedPipe`.
+        pub(super) fn disconnect(&self) {
+            unsafe { DisconnectNamedPipe(self.0) };
         }
 
         pub(super) fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {

@@ -11,10 +11,10 @@ use parking_lot::Mutex;
 use zako_core::ClientId;
 use zako_core::Editor;
 use zako_lisp::{OwnerOptions, OwnerSession};
-use zako_protocol::transport::{Connection, Listener, read_frame, write_frame};
+use zako_protocol::transport::{Connection, Listener, is_frame_too_large, read_frame, write_frame};
 use zako_protocol::{
-    ClientEnvelope, ClientMessage, ReplyRoutes, ServerEnvelope, ServerMessage, SessionId,
-    probe_daemon,
+    ClientEnvelope, ClientMessage, ClientRole, QueryResult, ReplyRoutes, RouteMessage,
+    ServerEnvelope, ServerMessage, SessionId, probe_daemon,
 };
 use zako_render::RenderSlot;
 
@@ -45,7 +45,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         reply_routes: routes,
         render,
         waiting,
-        quit: _,
+        quit,
         interrupt,
         handle,
     } = owner;
@@ -64,6 +64,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         requests,
         routes,
         waiting,
+        quit,
         interrupt,
     };
     let next_client = AtomicU64::new(1);
@@ -97,6 +98,7 @@ struct Clients {
     requests: Sender<ClientEnvelope>,
     routes: ReplyRoutes,
     waiting: Arc<AtomicBool>,
+    quit: Arc<AtomicBool>,
     interrupt: zako_lisp::InterruptFn,
 }
 
@@ -112,21 +114,36 @@ impl Clients {
         let (outbound, inbound) = unbounded();
         self.routes.register(id, outbound.clone());
 
+        let writer_routes = self.routes.clone();
         std::thread::Builder::new()
             .name(format!("zako-writer-{}", id.0))
             .spawn(move || {
                 let mut writer = writer;
-                while let Ok(message) = inbound.recv() {
-                    if write_frame(&mut writer, &message).is_err() {
-                        break;
+                while let Ok(route_message) = inbound.recv() {
+                    match route_message {
+                        RouteMessage::Message(message) => {
+                            if let Err(error) = write_frame(&mut writer, &message) {
+                                if is_frame_too_large(&error)
+                                    && let Some(replacement) = rejected_reply(&message, &error)
+                                {
+                                    let _ = write_frame(&mut writer, &replacement);
+                                }
+                                eprintln!("zako daemon writer {}: {error}", id.0);
+                                break;
+                            }
+                        }
+                        RouteMessage::Close => break,
                     }
                 }
+                writer_routes.remove(id);
+                writer.shutdown();
             })
             .expect("spawn daemon writer");
 
         let requests = self.requests.clone();
         let routes = self.routes.clone();
         let waiting = self.waiting.clone();
+        let quit = self.quit.clone();
         let interrupt = self.interrupt.clone();
         std::thread::Builder::new()
             .name(format!("zako-reader-{}", id.0))
@@ -143,16 +160,24 @@ impl Clients {
                                     pid: std::process::id(),
                                 },
                             };
-                            let _ = outbound.send(pong);
+                            let _ = outbound.send(RouteMessage::Message(pong));
                             continue;
                         }
                         // Mirror the in-process client: only interrupt while
                         // the owner is busy. An idle owner handles C-g as a key.
                         ClientMessage::Interrupt => {
-                            if !waiting.load(Ordering::SeqCst) {
+                            if routes.role_of(id).is_some() && !waiting.load(Ordering::SeqCst) {
                                 interrupt();
                             }
                             continue;
+                        }
+                        // A TUI quit must unblock a spinning eval: the owner
+                        // cannot read its mailbox while Scheme is running.
+                        ClientMessage::Quit if routes.role_of(id) == Some(ClientRole::Tui) => {
+                            quit.store(true, Ordering::SeqCst);
+                            if !waiting.load(Ordering::SeqCst) {
+                                interrupt();
+                            }
                         }
                         _ => {}
                     }
@@ -174,6 +199,23 @@ impl Clients {
             })
             .expect("spawn daemon reader");
     }
+}
+
+/// Replace an oversized reply with a protocol error the client can display.
+///
+/// `write_frame` rejects by length before writing, so the connection is still
+/// clean and the replacement reaches the client instead of an unexplained EOF.
+fn rejected_reply(message: &ServerEnvelope, error: &io::Error) -> Option<ServerEnvelope> {
+    let ServerMessage::Reply { id, .. } = &message.body else {
+        return None;
+    };
+    Some(ServerEnvelope {
+        session: message.session,
+        body: ServerMessage::Reply {
+            id: *id,
+            result: QueryResult::Error(format!("reply is too large for the transport: {error}")),
+        },
+    })
 }
 
 fn spawn_owner_watch(handle: std::thread::JoinHandle<Result<(), String>>) {
