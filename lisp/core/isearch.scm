@@ -83,6 +83,14 @@
 (define (isearch-match-empty? match)
   (= (isearch-match-start match) (isearch-match-end match)))
 
+;; A zero-width match repeated without advancing would keep the search stuck.
+(define (isearch-same-empty-match? previous match)
+  (and previous
+       match
+       (isearch-match-empty? previous)
+       (isearch-match-empty? match)
+       (= (isearch-match-start previous) (isearch-match-start match))))
+
 ;; A concurrent edit can leave the cached match beyond the end of the buffer.
 (define (isearch-match-in-bounds? buffer match)
   (and match
@@ -125,7 +133,10 @@
         (cond
           ((eq? (car direct) 'invalid) direct)
           ((not (isearch-no-match? (car (cdr direct))))
-           (list 'ok (car (cdr direct)) #f))
+           (let ((match (car (cdr direct))))
+             (if (and advance? (isearch-same-empty-match? previous-match match))
+                 (list 'ok #f #f)
+                 (list 'ok match #f))))
           (else
            (let* ((wrap-start (if (eq? direction 'forward)
                                   0
@@ -135,6 +146,8 @@
              (cond
                ((eq? (car wrapped) 'invalid) wrapped)
                ((isearch-no-match? (car (cdr wrapped))) (list 'ok #f #f))
+               ((isearch-same-empty-match? previous-match (car (cdr wrapped)))
+                (list 'ok #f #f))
                (else (list 'ok (car (cdr wrapped)) #t)))))))))
 
 (define (isearch-result-state mode direction query origin result previous-match)
