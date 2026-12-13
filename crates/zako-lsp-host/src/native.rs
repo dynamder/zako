@@ -19,7 +19,9 @@ use zako_lisp::native::{core_err, err, i, n, prim, s, vector};
 use zako_lisp::task::{DefinitionTarget, TaskResult};
 
 use crate::extension::{LspState, SessionKey};
-use crate::session::{Session, path_to_uri, uri_to_path};
+use crate::session::{
+    Session, canonical_path, find_buffer_for_file, path_to_uri, resolve_in_workspace, uri_to_path,
+};
 
 fn id_of(value: usize) -> BufferId {
     buffer_from_u64(value as u64)
@@ -351,14 +353,20 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let Some(location) = first_location(&result) else {
                 return Ok(vector(vec![]));
             };
-
-            let path = uri_to_path(&location.0)
-                .ok_or_else(|| err(format!("unsupported URI: {}", location.0)))?;
+            let Some(path) = workspace_target(&session, &location.0) else {
+                return Ok(vector(vec![]));
+            };
             let (start_line, start_column) = location.1;
             let (end_line, end_column) = location.2;
 
             let mut editor = rt.editor.lock();
-            let buffer_id = editor.open_file(&path).map_err(core_err)?;
+            let buffer_id = match find_buffer_for_file(&editor, &path) {
+                Some(id) => {
+                    editor.focus_buffer(id).map_err(core_err)?;
+                    id
+                }
+                None => editor.open_file(&path).map_err(core_err)?,
+            };
             let buffer = editor.buffer(buffer_id).map_err(core_err)?;
             let start = session.char_at(buffer, start_line, start_column);
             let end = session.char_at(buffer, end_line, end_column);
@@ -573,7 +581,8 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
 }
 
 /// Turn an LSP location into a buffer path and char offsets. Open buffers win
-/// over the file on disk so unsaved edits are not mispositioned.
+/// over the file on disk so unsaved edits are not mispositioned. Targets
+/// outside the workspace are refused rather than opened and synced back.
 fn resolve_target(
     rt: &Runtime,
     session: &Session,
@@ -581,7 +590,7 @@ fn resolve_target(
     start: Position,
     end: Position,
 ) -> Option<DefinitionTarget> {
-    let path = uri_to_path(uri)?;
+    let path = workspace_target(session, uri)?;
     let (start, end) = match positions_in_editor(rt, session, &path, start, end) {
         Some(positions) => positions,
         None => {
@@ -596,6 +605,13 @@ fn resolve_target(
     Some(DefinitionTarget { path, start, end })
 }
 
+fn workspace_target(session: &Session, uri: &str) -> Option<PathBuf> {
+    let root = canonical_path(&session.root).ok()?;
+    let path = uri_to_path(uri)?;
+    let path = resolve_in_workspace(&root, &path).ok()?;
+    path.is_file().then_some(path)
+}
+
 fn positions_in_editor(
     rt: &Runtime,
     session: &Session,
@@ -604,9 +620,8 @@ fn positions_in_editor(
     end: Position,
 ) -> Option<(usize, usize)> {
     let editor = rt.editor.lock();
-    let (_, buffer) = editor
-        .buffers()
-        .find(|(_, buffer)| buffer.file.as_deref() == Some(path))?;
+    let id = find_buffer_for_file(&editor, path)?;
+    let buffer = editor.buffer(id).ok()?;
     let start = session.char_at(buffer, start.0, start.1);
     let end = session.char_at(buffer, end.0, end.1);
     Some((
