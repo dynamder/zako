@@ -66,15 +66,7 @@ impl OverlayIndex {
             .order
             .partition_point(|&index| items[index as usize].start < end);
         let mut found = Vec::new();
-        self.collect(
-            1,
-            0,
-            self.leaf_count,
-            upper,
-            start.get(),
-            items,
-            &mut found,
-        );
+        self.collect(1, 0, self.leaf_count, upper, start.get(), items, &mut found);
         found
     }
 
@@ -146,10 +138,11 @@ impl OverlaySet {
         }
         self.ensure_index();
         let index = self.index.borrow();
-        let mut found = index
-            .as_ref()
-            .expect("index built above")
-            .overlapping(&self.items, start, end);
+        let mut found =
+            index
+                .as_ref()
+                .expect("index built above")
+                .overlapping(&self.items, start, end);
         found.sort_unstable_by_key(|overlay| overlay.id);
         found
     }

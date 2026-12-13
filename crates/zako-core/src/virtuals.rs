@@ -183,8 +183,7 @@ impl VirtualSet {
     }
 
     fn first_starting_at_or_after(&self, pos: CharPos) -> usize {
-        self.spans
-            .partition_point(|span| span.range.start < pos)
+        self.spans.partition_point(|span| span.range.start < pos)
     }
 
     fn last_visible_starting_before(&self, pos: CharPos) -> Option<&VirtualSpan> {
@@ -207,8 +206,7 @@ impl VirtualSet {
                 .find(|span| !is_tombstone(span))?;
             (next.range.is_empty() && next.range.start == range.start).then_some(next)
         } else {
-            let candidate = self.spans
-                [..self.first_starting_at_or_after(range.end)]
+            let candidate = self.spans[..self.first_starting_at_or_after(range.end)]
                 .iter()
                 .rev()
                 .find(|span| !is_tombstone(span))?;
@@ -1028,7 +1026,9 @@ mod tests {
 
         assert!(spans.get(tombstone).unwrap().range.is_empty());
         assert_eq!(
-            spans.strictly_containing(CharPos::new(1)).map(span_identity),
+            spans
+                .strictly_containing(CharPos::new(1))
+                .map(span_identity),
             Some((covering, CharRange::new(CharPos::new(0), CharPos::new(4))))
         );
     }
