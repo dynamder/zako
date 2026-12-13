@@ -8,7 +8,7 @@ use zako_core::ids::{key_to_u64, window_from_u64};
 use zako_core::pos::CharPos;
 
 use super::register::prim;
-use super::{core_err, n, vector};
+use super::{core_err, missing_id, n, vector};
 use crate::runtime::Runtime;
 
 /// Rows kept in common between two screenfuls, like Emacs'
@@ -17,6 +17,15 @@ const SCROLL_CONTEXT_LINES: usize = 2;
 
 fn win_of(value: usize) -> zako_core::WindowId {
     window_from_u64(value as u64)
+}
+
+fn window_or_error(
+    editor: &zako_core::Editor,
+    value: usize,
+) -> Result<zako_core::WindowId, SteelErr> {
+    let id = win_of(value);
+    editor.window(id).map_err(|_| missing_id("window", value))?;
+    Ok(id)
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
@@ -57,7 +66,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let mut editor = rt.editor.lock();
             let target = editor
                 .window_mut(win_of(window))
-                .map_err(|_| super::err(format!("unknown window: {window}")))?;
+                .map_err(|_| missing_id("window", window))?;
             target.set_modeline_text(text);
             Ok(())
         }
@@ -165,15 +174,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%window-recenter!", |rt| {
         move |window: usize| -> Result<(), SteelErr> {
-            rt.editor.lock().recenter(win_of(window));
+            let mut editor = rt.editor.lock();
+            let window = window_or_error(&editor, window)?;
+            editor.recenter(window);
             Ok(())
         }
     });
     prim(engine, &rt, "%scroll-window!", |rt| {
-        move |window: usize, direction: i64| -> bool {
-            rt.editor
-                .lock()
-                .scroll_window(win_of(window), direction, SCROLL_CONTEXT_LINES)
+        move |window: usize, direction: i64| -> Result<bool, SteelErr> {
+            let mut editor = rt.editor.lock();
+            let window = window_or_error(&editor, window)?;
+            Ok(editor.scroll_window(window, direction, SCROLL_CONTEXT_LINES))
         }
     });
 }

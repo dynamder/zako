@@ -11,7 +11,7 @@ use zako_core::{CharPos, FaceId, SourcePos};
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
-use super::{core_err, err, n, vector};
+use super::{core_err, err, missing_id, n, vector};
 use crate::runtime::Runtime;
 
 fn span_id(value: usize) -> Result<SpanId, SteelErr> {
@@ -160,7 +160,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .buffer(buffer)
                 .map_err(core_err)?
                 .span_text(id)
-                .ok_or_else(|| err("no such virtual span"))
+                .ok_or_else(|| missing_id("virtual span", id.get()))
         }
     });
     prim(engine, &rt, "%virtual-range", |rt| {

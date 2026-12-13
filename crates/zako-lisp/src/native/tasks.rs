@@ -8,9 +8,17 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::key_to_u64;
 
 use super::register::prim;
-use super::{core_err, err, n, s, vector};
+use super::{core_err, err, missing_id, n, s, vector};
 use crate::runtime::Runtime;
 use crate::task::{TaskResult, WaitOutcome};
+
+fn task_key(id: i64) -> Result<u64, SteelErr> {
+    u64::try_from(id).map_err(|_| missing_id("task", id))
+}
+
+fn task_exists(rt: &Runtime, id: u64) -> bool {
+    rt.task_list().iter().any(|(task_id, ..)| *task_id == id)
+}
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%task-spawn-sleep", |rt| {
@@ -25,25 +33,35 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%task-await", |rt| {
-        move |id: usize| -> Result<SteelVal, SteelErr> {
-            match rt.await_task(id as u64) {
+        move |id: i64| -> Result<SteelVal, SteelErr> {
+            let key = task_key(id)?;
+            match rt.await_task(key) {
                 Some((_, WaitOutcome::Interrupted)) => Err(err("Interrupted by user")),
                 Some((kind, WaitOutcome::Done(result))) => task_value(&rt, &kind, result),
-                None => Err(err(format!("no such task: {id}"))),
+                None => Err(missing_id("task", id)),
             }
         }
     });
     prim(engine, &rt, "%task-take-result", |rt| {
-        move |id: usize| -> Result<SteelVal, SteelErr> {
-            match rt.take_task(id as u64) {
-                Some((kind, result)) => task_value(&rt, &kind, result),
-                None => Ok(vector(vec![])),
+        move |id: i64| -> Result<SteelVal, SteelErr> {
+            let key = task_key(id)?;
+            if let Some((kind, result)) = rt.take_task(key) {
+                return task_value(&rt, &kind, result);
             }
+            if task_exists(&rt, key) {
+                return Ok(vector(Vec::new()));
+            }
+            Err(missing_id("task", id))
         }
     });
     prim(engine, &rt, "%task-cancel", |rt| {
-        move |id: usize| {
-            rt.cancel_task(id as u64);
+        move |id: i64| -> Result<(), SteelErr> {
+            let key = task_key(id)?;
+            if !task_exists(&rt, key) {
+                return Err(missing_id("task", id));
+            }
+            rt.cancel_task(key);
+            Ok(())
         }
     });
     prim(engine, &rt, "%task-list", |rt| {
