@@ -8,10 +8,10 @@
 use std::collections::HashMap;
 
 use tree_sitter::{Query, QueryCursor, StreamingIterator};
-use zako_core::pos::{CharPos, CharRange};
+use zako_core::pos::CharRange;
 
 use crate::profile::{LanguageError, LanguageProfile};
-use crate::tree::byte_of;
+use crate::tree::{CharIndex, byte_of};
 
 /// One capture inside a match. `name` is the query capture name, not an enum:
 /// adding a language must not require a Rust change.
@@ -121,7 +121,7 @@ impl QueryEngine {
             .cache
             .get(&key)
             .ok_or_else(|| LanguageError::new(format!("query cache miss for `{name}`")))?;
-        let positions = TextPositions::new(text);
+        let positions = CharIndex::new(text);
 
         let mut cursor = QueryCursor::new();
         if let Some(range) = range {
@@ -194,47 +194,11 @@ fn query_key(profile: &LanguageProfile, name: &str, source: &str) -> QueryKey {
     (profile.id.clone(), name.to_string(), hasher.finish())
 }
 
-/// Byte offset → char index without rebuilding the whole char table for every
-/// capture. Line starts are indexed once; the column scan is bounded by one
-/// line, which is what matters for viewport queries.
-struct TextPositions<'a> {
-    text: &'a str,
-    line_starts: Vec<usize>,
-    line_char_starts: Vec<usize>,
-}
-
-impl<'a> TextPositions<'a> {
-    fn new(text: &'a str) -> Self {
-        let mut line_starts = vec![0];
-        let mut line_char_starts = vec![0];
-        let mut chars = 0;
-        for (index, character) in text.char_indices() {
-            chars += 1;
-            if character == '\n' {
-                line_starts.push(index + 1);
-                line_char_starts.push(chars);
-            }
-        }
-        Self {
-            text,
-            line_starts,
-            line_char_starts,
-        }
-    }
-
-    fn char_of(&self, byte: usize) -> CharPos {
-        let byte = byte.min(self.text.len());
-        let line = self.line_starts.partition_point(|start| *start <= byte) - 1;
-        let line_start = self.line_starts[line];
-        let chars = self.text[line_start..byte].chars().count();
-        CharPos::new(self.line_char_starts[line] + chars)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::parse::Document;
+    use zako_core::pos::CharPos;
 
     #[test]
     fn directives_are_read_from_the_leading_comment_block() {

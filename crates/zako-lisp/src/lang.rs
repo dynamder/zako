@@ -16,11 +16,11 @@ use zako_core::highlight::{HighlightLayer, HighlightRun};
 use zako_core::ids::BufferId;
 use zako_core::pos::{CharPos, CharRange, SourcePos, SourceRange};
 use zako_core::{Buffer, Editor};
+use zako_lang::Tree;
 use zako_lang::highlight::Highlighter;
 use zako_lang::parse::Document;
 use zako_lang::profile::{LanguageError, LanguageProfile, LanguageRegistry};
 use zako_lang::query::{QueryEngine, QueryMatch};
-use zako_lang::{Node, Tree};
 
 /// Above this size highlighting is skipped: the parse budget is per keystroke.
 const MAX_HIGHLIGHT_CHARS: usize = 500_000;
@@ -345,9 +345,7 @@ impl LangState {
         let text = buffer.source_text();
         let document = self.document(id, &profile, &text, buffer.source_version)?;
         let tree = tree_of(document)?;
-        let mut diagnostics = Vec::new();
-        collect_errors(tree.root_node(), &text, &mut diagnostics);
-        Ok(diagnostics)
+        Ok(zako_lang::sexp::syntax_errors(tree, &text))
     }
 
     fn document<'a>(
@@ -749,36 +747,6 @@ fn document_for<'a>(
         .ok_or_else(|| LanguageError::new("document was not cached"))?;
     document.reparse(text, version)?;
     Ok(document)
-}
-
-/// Collect `ERROR` and `MISSING` nodes as diagnostics. Anonymous missing nodes
-/// are only reachable through `is_missing`, so both kinds are checked.
-fn collect_errors(node: Node<'_>, text: &str, diagnostics: &mut Vec<zako_core::Diagnostic>) {
-    if node.is_error() || node.is_missing() {
-        let start = char_of_byte(text, node.start_byte());
-        let end = char_of_byte(text, node.end_byte()).max(SourcePos::new(start.get() + 1));
-        diagnostics.push(zako_core::Diagnostic {
-            start,
-            end,
-            severity: 1,
-            message: if node.is_missing() {
-                format!("missing `{}`", node.kind())
-            } else {
-                "syntax error".to_string()
-            },
-            source: Some("tree-sitter".to_string()),
-            code: None,
-        });
-        return;
-    }
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_errors(child, text, diagnostics);
-    }
-}
-
-fn char_of_byte(text: &str, byte: usize) -> SourcePos {
-    SourcePos::new(text[..byte.min(text.len())].chars().count())
 }
 
 /// Char range of the lines the window shows, plus one line of margin so
