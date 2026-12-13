@@ -176,13 +176,44 @@ impl VirtualSet {
         {
             return Err(VirtualError::EmptyReplace);
         }
-        if self
-            .iter()
-            .any(|span| ranges_conflict(span.range, spec.range))
-        {
+        if self.conflicting_span(spec.range).is_some() {
             return Err(VirtualError::Overlap { start });
         }
         Ok(())
+    }
+
+    fn first_starting_at_or_after(&self, pos: CharPos) -> usize {
+        self.spans
+            .partition_point(|span| span.range.start < pos)
+    }
+
+    fn last_visible_starting_before(&self, pos: CharPos) -> Option<&VirtualSpan> {
+        self.spans[..self.first_starting_at_or_after(pos)]
+            .iter()
+            .rev()
+            .find(|span| !is_tombstone(span))
+    }
+
+    /// The single visible span that would conflict with `range`, found by
+    /// binary search. Visible spans are sorted and disjoint, so at most the
+    /// neighbour around `range` can conflict.
+    fn conflicting_span(&self, range: CharRange) -> Option<&VirtualSpan> {
+        if range.is_empty() {
+            if let Some(span) = self.strictly_containing(range.start) {
+                return Some(span);
+            }
+            let next = self.spans[self.first_starting_at_or_after(range.start)..]
+                .iter()
+                .find(|span| !is_tombstone(span))?;
+            (next.range.is_empty() && next.range.start == range.start).then_some(next)
+        } else {
+            let candidate = self.spans
+                [..self.first_starting_at_or_after(range.end)]
+                .iter()
+                .rev()
+                .find(|span| !is_tombstone(span))?;
+            ranges_conflict(candidate.range, range).then_some(candidate)
+        }
     }
 
     pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
@@ -292,8 +323,8 @@ impl VirtualSet {
 
     /// The span whose text strictly contains `pos`; boundaries are not inside.
     pub fn strictly_containing(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        self.iter()
-            .find(|span| span.range.start < pos && pos < span.range.end)
+        let span = self.last_visible_starting_before(pos)?;
+        (span.range.start < pos && pos < span.range.end).then_some(span)
     }
 
     /// Force a cursor position back into the invariant described by `Region`.
@@ -347,18 +378,20 @@ impl VirtualSet {
         if len == 0 {
             return;
         }
-        for span in &mut self.spans {
-            if span.range.is_empty() {
-                if span.range.start > pos || (span.range.start == pos && bias == Bias::Before) {
-                    span.range.start += len;
-                    span.range.end += len;
-                }
-            } else if pos <= span.range.start {
-                span.range.start += len;
-                span.range.end += len;
-            } else if pos < span.range.end {
-                span.range.end += len;
+        let boundary = self.first_starting_at_or_after(pos);
+        if let Some(index) = self.spans[..boundary]
+            .iter()
+            .rposition(|span| !is_tombstone(span))
+            && pos < self.spans[index].range.end
+        {
+            self.spans[index].range.end += len;
+        }
+        for span in &mut self.spans[boundary..] {
+            if span.range.is_empty() && span.range.start == pos && bias == Bias::After {
+                continue;
             }
+            span.range.start += len;
+            span.range.end += len;
         }
     }
 
@@ -987,6 +1020,89 @@ mod tests {
     }
 
     #[test]
+    fn tombstones_do_not_hide_a_covering_span() {
+        let mut spans = VirtualSet::default();
+        let tombstone = insert(&mut spans, 1, 2, 10);
+        spans.after_delete(CharPos::new(1), CharPos::new(2));
+        let covering = insert(&mut spans, 0, 4, 10);
+
+        assert!(spans.get(tombstone).unwrap().range.is_empty());
+        assert_eq!(
+            spans.strictly_containing(CharPos::new(1)).map(span_identity),
+            Some((covering, CharRange::new(CharPos::new(0), CharPos::new(4))))
+        );
+    }
+
+    #[test]
+    fn insert_gap_moves_the_suffix_and_skips_emptied_spans() {
+        let mut spans = VirtualSet::default();
+        let emptied = insert(&mut spans, 3, 4, 10);
+        spans.after_delete(CharPos::new(3), CharPos::new(4));
+        let later = insert(&mut spans, 5, 7, 10);
+
+        spans.after_insert_gap(CharPos::new(3), 1, Bias::After);
+        assert_eq!(
+            spans.get(emptied).unwrap().range,
+            CharRange::new(CharPos::new(3), CharPos::new(3))
+        );
+        assert_eq!(
+            spans.get(later).unwrap().range,
+            CharRange::new(CharPos::new(6), CharPos::new(8))
+        );
+
+        spans.after_insert_gap(CharPos::new(3), 1, Bias::Before);
+        assert_eq!(
+            spans.get(emptied).unwrap().range,
+            CharRange::new(CharPos::new(4), CharPos::new(4))
+        );
+        assert_eq!(
+            spans.get(later).unwrap().range,
+            CharRange::new(CharPos::new(7), CharPos::new(9))
+        );
+    }
+
+    #[test]
+    fn empty_replace_conflicts_only_inside_a_non_empty_span() {
+        let mut set = VirtualSet::default();
+        insert(&mut set, 2, 5, 10);
+        assert_eq!(
+            set.validate_add(
+                &SpanSpec::replace(
+                    CharRange::new(CharPos::new(3), CharPos::new(3)),
+                    "XY",
+                    None,
+                    access()
+                ),
+                10
+            ),
+            Err(VirtualError::Overlap { start: 3 })
+        );
+        assert!(
+            set.validate_add(
+                &SpanSpec::replace(
+                    CharRange::new(CharPos::new(5), CharPos::new(5)),
+                    "XY",
+                    None,
+                    access()
+                ),
+                10
+            )
+            .is_ok()
+        );
+        assert!(
+            set.validate_add(
+                &SpanSpec::insert(
+                    CharRange::new(CharPos::new(5), CharPos::new(6)),
+                    None,
+                    access()
+                ),
+                10
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn normalizes_regions_at_boundaries_and_fallbacks() {
         let mut spans = VirtualSet::default();
         let enterable = spans
@@ -1034,6 +1150,10 @@ mod tests {
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         *seed >> 33
+    }
+
+    fn span_identity(span: &VirtualSpan) -> (SpanId, CharRange) {
+        (span.id, span.range)
     }
 
     fn reference_texts(display: &Rope, spans: &VirtualSet) -> (String, String) {
@@ -1106,6 +1226,16 @@ mod tests {
 
             for gap in 0..=len {
                 let display_pos = CharPos::new(gap);
+                assert_eq!(
+                    spans.strictly_containing(display_pos).map(span_identity),
+                    spans
+                        .spans
+                        .iter()
+                        .filter(|span| !is_tombstone(span))
+                        .find(|span| span.range.start < display_pos && display_pos < span.range.end)
+                        .map(span_identity),
+                    "case {case}: strictly_containing at display {gap}"
+                );
                 if let Some(source_pos) = projection.source_of_display(display_pos) {
                     let back = projection.display_of_source(source_pos).unwrap_or_else(|| {
                         panic!("case {case}: source {source_pos} has no display")
