@@ -911,6 +911,24 @@ mod tests {
     }
 
     #[test]
+    fn renaming_keeps_buffer_names_unique() {
+        let mut editor = Editor::new((80, 24));
+        let first = editor.create_buffer("first");
+        let second = editor.create_buffer("second");
+
+        editor.rename_buffer(first, "same").unwrap();
+        editor.rename_buffer(second, "same").unwrap();
+
+        assert_eq!(editor.buffer(first).unwrap().name, "same");
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
+        assert_eq!(editor.find_buffer_by_name("same"), Some(first));
+        assert_eq!(editor.find_buffer_by_name("same<2>"), Some(second));
+
+        editor.rename_buffer(second, "same<2>").unwrap();
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
+    }
+
+    #[test]
     fn scrolling_keeps_point_visible() {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
