@@ -128,6 +128,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%buffer-kill", |rt| {
         move |id: usize| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
+            if rt.is_client_context_buffer(id) {
+                return Err(err("cannot kill a client's eval context buffer"));
+            }
             let viewer = rt.current_viewer();
             rt.editor
                 .lock()
