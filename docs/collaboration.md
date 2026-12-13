@@ -72,6 +72,14 @@ struct ClientState {
 - TUI 允许 `Input`（键、鼠标、paste、focus、resize）、`Query`、`Interrupt`、
   `Detach`、`Quit`；`Eval` 被拒绝。
 - 两种角色都可以 `Query`，但结果按可见性过滤。
+- 未 `Attach` 的连接发出的 `Eval`/`Input`/`Quit`/`Query` 一律被拒绝（错误或
+  `Status`），不进入命令循环，也不影响 session。
+- `Attach` 在一次附着中最多成功一次：已附着连接再次 `Attach` 返回 `Status` 并
+  保持原角色与原 context buffer，不会创建新 buffer。
+- TUI 冲突导致 `Attach` 被拒绝时先回 `Status`，随后关闭该连接；in-process 没有
+  socket 可关时把 client 记为 rejected，之后的消息被忽略。
+- `Detach` 只解绑，不关闭连接；同一连接可以再次 `Attach` 并拿到新的 context
+  buffer。
 
 ## 4. 私有 context buffer
 
@@ -118,7 +126,10 @@ enum BufferVisibility {
 ### 4.3 生命周期
 
 - `Attach` 时创建。
+- `Attach` 不会重复创建；重复 `Attach` 被拒绝。
 - client 断开时删除；如果实现上需要保留历史，可改为 hidden，但 v1 删除。
+- context buffer 不允许通过 `%buffer-kill` 删除；它承载 client 的 eval 上下文，
+  删掉会让后续 eval 指向一个已死的 buffer。
 - 名字冲突不会发生；用 `ClientId` 唯一化。
 
 ## 5. 执行上下文
@@ -185,6 +196,8 @@ enum ServerMessage {
 - `SessionId` 保留，v1 恒为 `SessionId(0)`。
 - `Frame` 推送给 TUI；CLI 用 `Query::Frame` 拉取。
 - 错误用 `Reply { result: QueryResult::Error }`；协议错误可关闭连接。
+- `Quit` 只接受已附着的 TUI；它中断正在运行的 eval 并结束 session。CLI 或未附着
+  连接的 `Quit` 被拒绝。
 - `Query::State` 删除；状态用 `--eval "(zako-state)"` 观测，不把序列化搬进 Scheme。
 - `Query::BufferText` 保留，用于大文本；按可见性检查。
 
@@ -205,10 +218,15 @@ per-client writer thread
 - listener 只负责 accept 和握手，也直接回答 `Probe`（`Pong { pid }`），所以
   owner 忙时仍能证明 daemon 活着。
 - owner 线程仍是唯一执行 Scheme 的地方。
-- 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<ServerMessage>`。
+- 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<RouteMessage>`
+  （`Message` 走 socket，`Close` 由 writer 关闭连接）。
 - 断开时从 registry 移除，并删除 context buffer（通过 owner 队列执行）。
-- session 退出（`ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）结束 daemon 进程：
-  连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
+- 写端失败（连接断开或 frame 超过传输上限）时关闭该连接并移除 route；超过上限的
+  `Reply` 会先换成一个小的协议错误发回，client 不会无声挂住。
+- session 退出（已附着 TUI 的 `ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）
+  结束 daemon 进程：连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
+- TUI 的 `Quit` 由 reader 线程直接置 quit 并中断 owner，因此正在自旋的 eval 不会
+  把整个 session 拖住。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。
