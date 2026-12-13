@@ -18,12 +18,20 @@ use zako_core::pos::{CharPos, CharRange, SourcePos, SourceRange};
 use zako_core::{Buffer, Editor};
 use zako_lang::Tree;
 use zako_lang::highlight::Highlighter;
-use zako_lang::parse::Document;
+use zako_lang::parse::{Document, TreeSource};
 use zako_lang::profile::{LanguageError, LanguageProfile, LanguageRegistry};
 use zako_lang::query::{QueryEngine, QueryMatch};
 
 /// Above this size highlighting is skipped: the parse budget is per keystroke.
 const MAX_HIGHLIGHT_CHARS: usize = 500_000;
+/// Buffers above this size parse a bounded window for point queries instead of
+/// retaining a tree for the whole file.
+const FULL_TREE_CHARS: usize = 1 << 18;
+/// Source chars a point query parses around its position.
+const TREE_WINDOW_CHARS: usize = 1 << 15;
+/// How far behind a query a window start may move back to find a top-level
+/// form boundary.
+const TREE_ANCHOR_LOOKBACK: usize = 1 << 14;
 /// Bound on injection ranges per buffer. A broken grammar can otherwise ask
 /// for an unbounded number of child parsers.
 const MAX_INJECTIONS: usize = 64;
@@ -169,19 +177,38 @@ impl LangState {
     ///
     /// Used by indentation and structural navigation: they must never see a
     /// stale tree after an edit. A buffer with no profile is not an error.
+    ///
+    /// `focus` is the source position a point query cares about. Buffers above
+    /// [`FULL_TREE_CHARS`] are parsed around it so cost does not grow with the
+    /// file; whole-buffer queries pass `None` and get the full text.
     pub fn with_tree<T>(
         &mut self,
         id: BufferId,
         buffer: &Buffer,
-        f: impl FnOnce(&Tree, &str) -> T,
+        focus: Option<CharPos>,
+        f: impl FnOnce(&Tree, TreeSource<'_>) -> T,
     ) -> Result<Option<T>, LanguageError> {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(None);
         };
-        let text = buffer.source_text();
-        let document = self.document(id, &profile, &text, buffer.source_version)?;
+        let (window, text) = source_text_for(buffer, focus);
+        if focus.is_none() && text.len() > FULL_TREE_CHARS {
+            self.documents.remove(&id);
+            let mut document = Document::new(profile.grammar.language(), profile.id.clone())?;
+            document.reparse_window(&text, window, buffer.source_version)?;
+            let tree = tree_of(&document)?;
+            return Ok(Some(f(tree, TreeSource::new(&text, window.start))));
+        }
+        let document = document_for(
+            &mut self.documents,
+            id,
+            &profile,
+            &text,
+            window,
+            buffer.source_version,
+        )?;
         let tree = tree_of(document)?;
-        Ok(Some(f(tree, &text)))
+        Ok(Some(f(tree, TreeSource::new(&text, window.start))))
     }
 
     /// Run a named query, or ad-hoc query text when `name` is not in the
@@ -225,9 +252,17 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        let result = query.run(&profile, name, &query_text, tree, &text, range);
+        let result = with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                query.run(&profile, name, &query_text, tree, &text, range)
+            },
+        )?;
         if let Err(error) = &result {
             errors.insert(format!("{}:{name}", profile.id), error.to_string());
         }
@@ -251,9 +286,17 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        let result = zako_lang::injection::injections(query, &profile, tree, &text);
+        let result = with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                zako_lang::injection::injections(query, &profile, tree, &text)
+            },
+        )?;
         if let Err(error) = &result {
             errors.insert(format!("{}:injections", profile.id), error.to_string());
         }
@@ -275,9 +318,17 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        let result = zako_lang::fold::folds(query, &profile, tree, &text);
+        let result = with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                zako_lang::fold::folds(query, &profile, tree, &text)
+            },
+        )?;
         if let Err(error) = &result {
             errors.insert(format!("{}:folds", profile.id), error.to_string());
         }
@@ -299,9 +350,17 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        let result = zako_lang::textobject::textobjects(query, &profile, tree, &text);
+        let result = with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                zako_lang::textobject::textobjects(query, &profile, tree, &text)
+            },
+        )?;
         if let Err(error) = &result {
             errors.insert(format!("{}:textobjects", profile.id), error.to_string());
         }
@@ -323,9 +382,17 @@ impl LangState {
             errors,
             ..
         } = self;
-        let document = document_for(documents, id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        let result = zako_lang::symbol::symbols(query, &profile, tree, &text);
+        let result = with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                zako_lang::symbol::symbols(query, &profile, tree, &text)
+            },
+        )?;
         if let Err(error) = &result {
             errors.insert(format!("{}:symbols", profile.id), error.to_string());
         }
@@ -343,23 +410,22 @@ impl LangState {
             return Ok(Vec::new());
         };
         let text = buffer.source_text();
-        let document = self.document(id, &profile, &text, buffer.source_version)?;
-        let tree = tree_of(document)?;
-        Ok(zako_lang::sexp::syntax_errors(tree, &text))
-    }
-
-    fn document<'a>(
-        &'a mut self,
-        id: BufferId,
-        profile: &LanguageProfile,
-        text: &str,
-        version: u64,
-    ) -> Result<&'a mut Document, LanguageError> {
-        document_for(&mut self.documents, id, profile, text, version)
+        let LangState { documents, .. } = self;
+        with_full_document(
+            documents,
+            id,
+            &profile,
+            &text,
+            buffer.source_version,
+            |document| {
+                let tree = tree_of(document)?;
+                Ok(zako_lang::sexp::syntax_errors(tree, &text))
+            },
+        )?
     }
 
     fn refresh_buffer(&mut self, id: BufferId, editor: &mut Editor, range: CharRange) {
-        let Some((profile, version, text, oversized, source_range, char_range, covered)) = ({
+        let Some((profile, version, source_len, source_range, char_range, covered)) = ({
             match editor.buffer(id) {
                 Ok(buffer) => self.profile_for_buffer(buffer).map(|profile| {
                     let projection = buffer.projection();
@@ -375,8 +441,7 @@ impl LangState {
                     (
                         profile,
                         buffer.source_version,
-                        buffer.source_text(),
-                        buffer.source_len() > MAX_HIGHLIGHT_CHARS,
+                        buffer.source_len(),
                         source_range,
                         char_range,
                         buffer.highlight.as_ref().is_some_and(|layer| {
@@ -393,7 +458,7 @@ impl LangState {
             }
             return;
         };
-        if oversized {
+        if source_len > MAX_HIGHLIGHT_CHARS {
             self.children.remove(&id);
             if let Ok(buffer) = editor.buffer_mut(id) {
                 buffer.highlight = None;
@@ -404,14 +469,48 @@ impl LangState {
             return;
         }
 
-        let mut runs = self
-            .highlight_primary(id, &profile, &text, version, char_range, &editor.faces)
-            .unwrap_or_default();
-        match self.highlight_injections(id, &profile, &text, version, char_range, &editor.faces) {
-            Ok(injected) => runs.extend(injected),
-            Err(error) => {
-                self.errors
-                    .insert(format!("{}:injections", profile.id), error.to_string());
+        let windowed = source_len > FULL_TREE_CHARS;
+        let (window, text) = match editor.buffer(id) {
+            Ok(buffer) if windowed => {
+                let mut window = source_window(buffer, char_range.start, source_len);
+                window.end = window.end.max(char_range.end).min(CharPos::new(source_len));
+                (window, buffer.source_range_text(window))
+            }
+            Ok(buffer) => {
+                let full = CharRange::new(CharPos::ZERO, CharPos::new(source_len));
+                (full, buffer.source_text())
+            }
+            Err(_) => {
+                self.children.remove(&id);
+                return;
+            }
+        };
+        let local = CharRange::new(
+            CharPos::new(char_range.start.get().saturating_sub(window.start.get())),
+            CharPos::new(char_range.end.get().saturating_sub(window.start.get())),
+        );
+        let mut runs = match self.highlight_primary(
+            id,
+            &profile,
+            &text,
+            window,
+            version,
+            local,
+            &editor.faces,
+        ) {
+            Ok(runs) if windowed => rebase_runs(runs, window.start),
+            Ok(runs) => runs,
+            Err(_) => Vec::new(),
+        };
+        if windowed {
+            self.children.remove(&id);
+        } else {
+            match self.highlight_injections(id, &profile, &text, version, local, &editor.faces) {
+                Ok(injected) => runs.extend(injected),
+                Err(error) => {
+                    self.errors
+                        .insert(format!("{}:injections", profile.id), error.to_string());
+                }
             }
         }
         let runs = zako_lang::highlight::merge_runs(runs);
@@ -429,6 +528,7 @@ impl LangState {
         id: BufferId,
         profile: &LanguageProfile,
         text: &str,
+        window: CharRange,
         version: u64,
         range: CharRange,
         faces: &zako_core::face::FaceTable,
@@ -454,7 +554,7 @@ impl LangState {
                 }
             },
         };
-        let document = match document_for(documents, id, profile, text, version) {
+        let document = match document_for(documents, id, profile, text, window, version) {
             Ok(document) => document,
             Err(error) => {
                 errors.insert(format!("{}:parse", profile.id), error.to_string());
@@ -496,7 +596,8 @@ impl LangState {
             let LangState {
                 documents, query, ..
             } = self;
-            let document = document_for(documents, id, profile, text, version)?;
+            let window = CharRange::new(CharPos::ZERO, CharPos::new(text.chars().count()));
+            let document = document_for(documents, id, profile, text, window, version)?;
             let tree = tree_of(document)?;
             zako_lang::injection::injections(query, profile, tree, text)?
         };
@@ -731,6 +832,7 @@ fn document_for<'a>(
     id: BufferId,
     profile: &LanguageProfile,
     text: &str,
+    window: CharRange,
     version: u64,
 ) -> Result<&'a mut Document, LanguageError> {
     let needs_new = documents
@@ -745,8 +847,93 @@ fn document_for<'a>(
     let document = documents
         .get_mut(&id)
         .ok_or_else(|| LanguageError::new("document was not cached"))?;
-    document.reparse(text, version)?;
+    document.reparse_window(text, window, version)?;
     Ok(document)
+}
+
+/// Run `f` on a document for the whole `text`.
+///
+/// A full tree above [`FULL_TREE_CHARS`] is parsed without being retained: it
+/// would grow with the file and the next point query would replace it anyway.
+fn with_full_document<T>(
+    documents: &mut HashMap<BufferId, Document>,
+    id: BufferId,
+    profile: &LanguageProfile,
+    text: &str,
+    version: u64,
+    f: impl FnOnce(&Document) -> T,
+) -> Result<T, LanguageError> {
+    let window = CharRange::new(CharPos::ZERO, CharPos::new(text.chars().count()));
+    if text.len() > FULL_TREE_CHARS {
+        documents.remove(&id);
+        let mut document = Document::new(profile.grammar.language(), profile.id.clone())?;
+        document.reparse_window(text, window, version)?;
+        return Ok(f(&document));
+    }
+    let document = document_for(documents, id, profile, text, window, version)?;
+    Ok(f(document))
+}
+
+/// Text a point query parses: the full buffer when it is small, otherwise a
+/// window around `focus`.
+fn source_text_for(buffer: &Buffer, focus: Option<CharPos>) -> (CharRange, String) {
+    let len = buffer.source_len();
+    let full = CharRange::new(CharPos::ZERO, CharPos::new(len));
+    match focus {
+        Some(focus) if len > FULL_TREE_CHARS => {
+            let window = source_window(buffer, focus, len);
+            (window, buffer.source_range_text(window))
+        }
+        _ => (full, buffer.source_text()),
+    }
+}
+
+/// Window around `focus`, widened backwards to a top-level form boundary so
+/// the parsed tree keeps the nesting depth the point actually has.
+fn source_window(buffer: &Buffer, focus: CharPos, len: usize) -> CharRange {
+    let focus = focus.min(CharPos::new(len));
+    let target = focus.get().saturating_sub(TREE_WINDOW_CHARS / 2);
+    let start = anchor_start(buffer, target);
+    let end = (start + TREE_WINDOW_CHARS).max(focus.get() + 1).min(len);
+    CharRange::new(CharPos::new(start), CharPos::new(end))
+}
+
+/// Best line start at or before `target`: a column-zero opening delimiter when
+/// one is close enough, otherwise the line containing `target`.
+fn anchor_start(buffer: &Buffer, target: usize) -> usize {
+    if target == 0 {
+        return 0;
+    }
+    let probe_start = target.saturating_sub(TREE_ANCHOR_LOOKBACK);
+    let probe = buffer.source_range_text(CharRange::new(
+        CharPos::new(probe_start),
+        CharPos::new(target),
+    ));
+    let mut anchor = None;
+    let mut fallback = 0;
+    let mut line_start = 0;
+    for line in probe.split_inclusive('\n') {
+        if line.starts_with('(') || line.starts_with('[') {
+            anchor = Some(line_start);
+        }
+        fallback = if line.ends_with('\n') {
+            line_start + line.chars().count()
+        } else {
+            line_start
+        };
+        line_start += line.chars().count();
+    }
+    probe_start + anchor.unwrap_or(fallback)
+}
+
+fn rebase_runs(runs: Vec<HighlightRun>, base: CharPos) -> Vec<HighlightRun> {
+    runs.into_iter()
+        .map(|run| HighlightRun {
+            start: SourcePos::new(run.start.get() + base.get()),
+            end: SourcePos::new(run.end.get() + base.get()),
+            face: run.face,
+        })
+        .collect()
 }
 
 /// Char range of the lines the window shows, plus one line of margin so
@@ -778,9 +965,12 @@ mod tests {
         let mut buffer = buffer("(a)");
         buffer.source_version = 1;
         let first = state
-            .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, |tree, _| {
-                tree.root_node().kind().to_string()
-            })
+            .with_tree(
+                zako_core::ids::buffer_from_u64(1),
+                &buffer,
+                None,
+                |tree, _| tree.root_node().kind().to_string(),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(first, "program");
@@ -788,7 +978,7 @@ mod tests {
         buffer.language = Some("missing".to_string());
         assert!(
             state
-                .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, |_, _| ())
+                .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, None, |_, _| ())
                 .unwrap()
                 .is_none()
         );

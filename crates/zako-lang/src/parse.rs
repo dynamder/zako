@@ -5,6 +5,7 @@
 //! for so a buffer that switches languages gets a fresh parser and tree.
 
 use tree_sitter::{InputEdit, Parser, Point, Tree};
+use zako_core::pos::{BytePos, CharPos, CharRange};
 
 use crate::profile::LanguageError;
 
@@ -14,6 +15,9 @@ pub struct Document {
     tree: Option<Tree>,
     /// Buffer version the cached tree corresponds to.
     version: u64,
+    /// Source range the cached tree was parsed from; positions inside the tree
+    /// are relative to `window.start`.
+    window: CharRange,
     /// Text the cached tree was parsed from, needed to describe the next edit.
     text: String,
 }
@@ -32,6 +36,7 @@ impl Document {
             parser,
             tree: None,
             version: u64::MAX,
+            window: CharRange::default(),
             text: String::new(),
         })
     }
@@ -44,15 +49,36 @@ impl Document {
         self.tree.as_ref()
     }
 
-    /// Reparse unless the cached tree is already for `version`.
+    /// Source range the tree describes. Tree positions are relative to its
+    /// start.
+    pub fn window(&self) -> CharRange {
+        self.window
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Reparse the whole of `text`.
+    pub fn reparse(&mut self, text: &str, version: u64) -> Result<&Tree, LanguageError> {
+        let window = CharRange::new(CharPos::ZERO, CharPos::new(text.chars().count()));
+        self.reparse_window(text, window, version)
+    }
+
+    /// Reparse `text`, the source slice covered by `window`.
     ///
     /// The edit between the previous and current text is computed here (longest
     /// common prefix/suffix) and applied with `Tree::edit`, so tree-sitter only
     /// re-parses the changed region. Feeding an *unedited* old tree is wrong:
     /// parsing `""` after `"(define x 1)"` then yields a root spanning the old
     /// text, which panics inside query predicates that slice the new text.
-    pub fn reparse(&mut self, text: &str, version: u64) -> Result<&Tree, LanguageError> {
-        if self.tree.is_some() && self.version == version {
+    pub fn reparse_window(
+        &mut self,
+        text: &str,
+        window: CharRange,
+        version: u64,
+    ) -> Result<&Tree, LanguageError> {
+        if self.tree.is_some() && self.version == version && self.window == window {
             return self
                 .tree
                 .as_ref()
@@ -63,6 +89,7 @@ impl Document {
             parser,
             tree,
             version: _,
+            window: _,
             text: previous,
             language_id: _,
         } = self;
@@ -93,7 +120,47 @@ impl Document {
         previous.clear();
         previous.push_str(text);
         self.version = version;
+        self.window = window;
         Ok(tree)
+    }
+}
+
+/// The text a tree was parsed from, plus its offset in the source.
+///
+/// Tree positions are relative to [`TreeSource::text`]; consumers convert at
+/// their own boundary with [`TreeSource::to_local`] / [`TreeSource::to_source`].
+pub struct TreeSource<'a> {
+    text: &'a str,
+    base: CharPos,
+}
+
+impl<'a> TreeSource<'a> {
+    pub fn new(text: &'a str, base: CharPos) -> Self {
+        Self { text, base }
+    }
+
+    pub fn text(&self) -> &'a str {
+        self.text
+    }
+
+    pub fn base(&self) -> CharPos {
+        self.base
+    }
+
+    pub fn to_local(&self, pos: CharPos) -> CharPos {
+        CharPos::new(pos.get().saturating_sub(self.base.get()))
+    }
+
+    pub fn to_source(&self, local: CharPos) -> CharPos {
+        CharPos::new(self.base.get().saturating_add(local.get()))
+    }
+
+    pub fn byte_of(&self, pos: CharPos) -> BytePos {
+        crate::tree::byte_of(self.text, self.to_local(pos))
+    }
+
+    pub fn char_of(&self, byte: BytePos) -> CharPos {
+        self.to_source(crate::tree::char_of(self.text, byte))
     }
 }
 
@@ -216,5 +283,43 @@ mod tests {
     fn document_remembers_its_language() {
         let document = document();
         assert_eq!(document.language_id(), "scheme");
+    }
+
+    #[test]
+    fn windowed_parses_match_a_cold_parse_of_the_slice() {
+        let source = "(define (f x) (+ x 1))\n(define (g) 2)\n";
+        let start = source.find("(define (g)").unwrap();
+        let window = CharRange::new(CharPos::new(start), CharPos::new(source.chars().count()));
+        let slice = &source[start..];
+
+        let mut windowed = document();
+        let tree = windowed
+            .reparse_window(slice, window, 1)
+            .expect("tree")
+            .root_node()
+            .to_sexp();
+        assert_eq!(windowed.window(), window);
+
+        let mut cold = document();
+        let cold_tree = cold
+            .reparse(slice, 1)
+            .expect("cold tree")
+            .root_node()
+            .to_sexp();
+        assert_eq!(tree, cold_tree);
+
+        let mut edited = slice.to_string();
+        edited.insert(5, 'x');
+        let tree = windowed
+            .reparse_window(&edited, window, 2)
+            .expect("edited tree")
+            .root_node()
+            .to_sexp();
+        let cold_tree = cold
+            .reparse(&edited, 2)
+            .expect("cold edited tree")
+            .root_node()
+            .to_sexp();
+        assert_eq!(tree, cold_tree);
     }
 }

@@ -19,6 +19,7 @@ use zako_core::pos::{CharPos, SourcePos};
 use zako_core::virtuals::Bias;
 use zako_lang::Tree;
 use zako_lang::nav::NodeRange;
+use zako_lang::parse::TreeSource;
 use zako_lang::{indent, nav};
 
 use super::register::prim;
@@ -30,10 +31,15 @@ fn id_of(value: usize) -> zako_core::BufferId {
 }
 
 /// Run `f` with a tree that matches the buffer's current version.
+///
+/// `focus` is a display position. A large buffer is parsed around its source
+/// counterpart, and the closure gets a [`TreeSource`] whose positions are
+/// relative to the parsed window.
 pub(crate) fn with_tree<T>(
     rt: &Arc<Runtime>,
     buffer: usize,
-    f: impl FnOnce(&Tree, &str, usize, &Buffer) -> T,
+    focus: Option<usize>,
+    f: impl FnOnce(&Tree, &TreeSource<'_>, usize, &Buffer) -> T,
 ) -> Result<Option<T>, SteelErr> {
     let editor = rt.editor.lock();
     let id = id_of(buffer);
@@ -41,10 +47,38 @@ pub(crate) fn with_tree<T>(
     let Some(handle) = editor.buffer(id).ok() else {
         return Err(err("no such buffer"));
     };
+    let focus = focus.map(|display| {
+        let display = CharPos::new(display.min(handle.len()));
+        CharPos::new(handle.projection().source_of_display_clamped(display).get())
+    });
     rt.lang
         .lock()
-        .with_tree(id, handle, |tree, text| f(tree, text, tab_width, handle))
+        .with_tree(id, handle, focus, |tree, source| {
+            f(tree, &source, tab_width, handle)
+        })
         .map_err(|error| err(error.to_string()))
+}
+
+/// Convert a display position from Scheme into a position local to `source`.
+pub(crate) fn tree_position(
+    source: &TreeSource<'_>,
+    buffer: &Buffer,
+    display: usize,
+) -> Result<CharPos, SteelErr> {
+    source_position(buffer, display).map(|position| source.to_local(position))
+}
+
+/// Convert a position local to `source` back into display space.
+pub(crate) fn display_of(source: &TreeSource<'_>, buffer: &Buffer, local: CharPos) -> usize {
+    display_position(buffer, source.to_source(local))
+}
+
+pub(crate) fn display_start_of(source: &TreeSource<'_>, buffer: &Buffer, local: CharPos) -> usize {
+    display_start(buffer, source.to_source(local))
+}
+
+pub(crate) fn display_end_of(source: &TreeSource<'_>, buffer: &Buffer, local: CharPos) -> usize {
+    display_end(buffer, source.to_source(local))
 }
 
 /// Convert a display position from Scheme into a source position for the tree.
@@ -82,20 +116,25 @@ pub(crate) fn display_end(buffer: &Buffer, source: CharPos) -> usize {
         .unwrap_or_else(|| display_position(buffer, source))
 }
 
-fn display_range(buffer: &Buffer, range: NodeRange) -> SteelVal {
+fn display_range(source: &TreeSource<'_>, buffer: &Buffer, range: NodeRange) -> SteelVal {
     vector(vec![
-        n(display_start(buffer, range.start)),
-        n(display_end(buffer, range.end)),
+        n(display_start_of(source, buffer, range.start)),
+        n(display_end_of(source, buffer, range.end)),
     ])
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-indent-context", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-            let context = with_tree(&rt, buffer, |tree, text, tab_width, handle| {
-                source_position(handle, position)
-                    .map(|position| indent::context(tree, text, position, tab_width))
-            })?
+            let context = with_tree(
+                &rt,
+                buffer,
+                Some(position),
+                |tree, source, tab_width, handle| {
+                    tree_position(source, handle, position)
+                        .map(|position| indent::context(tree, source.text(), position, tab_width))
+                },
+            )?
             .transpose()?;
             let Some(context) = context else {
                 return Ok(vector(vec![]));
@@ -118,10 +157,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%tree-node-range", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-            let range = with_tree(&rt, buffer, |tree, text, _, handle| {
-                let position = source_position(handle, position)?;
+            let range = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
+                let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
-                    nav::node_at(tree, text, position).map(|range| display_range(handle, range)),
+                    nav::node_at(tree, source.text(), position)
+                        .map(|range| display_range(source, handle, range)),
                 )
             })?
             .transpose()?
@@ -131,10 +171,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%tree-node-parent", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-            let range = with_tree(&rt, buffer, |tree, text, _, handle| {
-                let position = source_position(handle, position)?;
+            let range = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
+                let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
-                    nav::parent(tree, text, position).map(|range| display_range(handle, range)),
+                    nav::parent(tree, source.text(), position)
+                        .map(|range| display_range(source, handle, range)),
                 )
             })?
             .transpose()?
@@ -144,9 +185,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%tree-node-kind", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
-            let kind = with_tree(&rt, buffer, |tree, text, _, handle| {
-                source_position(handle, position)
-                    .map(|position| nav::kind_at(tree, text, position).unwrap_or_default())
+            let kind = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
+                tree_position(source, handle, position)
+                    .map(|position| nav::kind_at(tree, source.text(), position).unwrap_or_default())
             })?
             .transpose()?
             .unwrap_or_default();
@@ -155,10 +196,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%tree-forward-node", |rt| {
         move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
-            let moved = with_tree(&rt, buffer, |tree, text, _, handle| {
-                let position = source_position(handle, position)?;
+            let moved = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
+                let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
-                    nav::forward(tree, text, position).map(|pos| display_position(handle, pos)),
+                    nav::forward(tree, source.text(), position)
+                        .map(|pos| display_of(source, handle, pos)),
                 )
             })?
             .transpose()?
@@ -168,10 +210,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%tree-backward-node", |rt| {
         move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
-            let moved = with_tree(&rt, buffer, |tree, text, _, handle| {
-                let position = source_position(handle, position)?;
+            let moved = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
+                let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
-                    nav::backward(tree, text, position).map(|pos| display_position(handle, pos)),
+                    nav::backward(tree, source.text(), position)
+                        .map(|pos| display_of(source, handle, pos)),
                 )
             })?
             .transpose()?
