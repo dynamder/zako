@@ -1437,11 +1437,7 @@ impl Buffer {
         }
     }
 
-    fn delete_source_range_collect(
-        &mut self,
-        start: CharPos,
-        end: CharPos,
-    ) -> Result<Vec<Edit>> {
+    fn delete_source_range_collect(&mut self, start: CharPos, end: CharPos) -> Result<Vec<Edit>> {
         let segments = self.delete_segments(start, end)?;
         let mut inverse = Vec::new();
         for segment in segments.iter().rev() {

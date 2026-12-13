@@ -760,7 +760,8 @@ mod tests {
         editor
             .buffer_mut(editor.current_buffer_id())
             .unwrap()
-            .set_text("one\ntwo\n").unwrap();
+            .set_text("one\ntwo\n")
+            .unwrap();
         let end = editor.current_buffer().end();
         editor.set_window_start(window, CharPos::new(999)).unwrap();
         assert_eq!(editor.window(window).unwrap().start(), end);
