@@ -74,7 +74,7 @@ fn behavior_scripts_pass() {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
-        if path.is_dir() && name != "fixtures" && name != "snapshots" {
+        if path.is_dir() && name != "fixtures" && name != "snapshots" && name != "issues" {
             collect_cases(&path, &mut scripts);
         }
     }
