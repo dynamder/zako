@@ -18,6 +18,14 @@ use crate::runtime::Runtime;
 
 pub use zako_protocol::InterruptFn;
 
+/// Stack for the threads that run Steel.
+///
+/// The reader, compiler and VM recurse per nested form, and the tree-sitter
+/// walks in `zako-lang` are recursive too. `engine::MAX_EVAL_DEPTH` bounds eval
+/// source, so this size covers the deepest accepted form plus the surrounding
+/// engine frames.
+const ENGINE_STACK_SIZE: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Default)]
 pub struct OwnerOptions {
     pub core_dir: Option<PathBuf>,
@@ -130,6 +138,7 @@ fn spawn(
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::Builder::new()
         .name("zako-owner".to_string())
+        .stack_size(ENGINE_STACK_SIZE)
         .spawn(move || {
             let ready = channels.ready.clone();
             let result = owner_main(channels, options);
@@ -229,7 +238,22 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     Ok(())
 }
 
+/// Run a Scheme script in a headless session.
+///
+/// The script is loaded on a dedicated thread so `--batch` gets the same
+/// engine stack as the interactive owner instead of the process main stack.
 pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
+    let handle = std::thread::Builder::new()
+        .name("zako-headless".to_string())
+        .stack_size(ENGINE_STACK_SIZE)
+        .spawn(move || run_headless_inner(options))
+        .map_err(|error| format!("spawn headless thread: {error}"))?;
+    handle
+        .join()
+        .map_err(|_| "headless thread panicked".to_string())?
+}
+
+fn run_headless_inner(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
     let HeadlessOptions {
         core_dir,
         init,

@@ -84,8 +84,101 @@ pub fn ensure_readable_file(path: &Path) -> Result<(), String> {
     }
 }
 
-pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
+/// Deepest delimiter nesting Steel is allowed to read and compile.
+///
+/// Steel's reader, compiler and VM recurse per nested form. This limit keeps
+/// that recursion well inside the owner thread stack, so a hostile source is
+/// rejected as data instead of aborting the process.
+pub const MAX_EVAL_DEPTH: usize = 1024;
+
+/// Reject a source string that is nested too deeply for the engine stack.
+pub fn ensure_eval_depth(source: &str) -> Result<(), String> {
+    let depth = nesting_depth(source);
+    if depth > MAX_EVAL_DEPTH {
+        return Err(format!(
+            "source nests {depth} levels deep; the editor accepts at most {MAX_EVAL_DEPTH}"
+        ));
+    }
+    Ok(())
+}
+
+/// Read `path` and reject it when loading it would overflow the engine stack.
+pub fn ensure_file_depth(path: &Path) -> Result<(), String> {
     ensure_readable_file(path)?;
+    let bytes =
+        std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    ensure_eval_depth(&String::from_utf8_lossy(&bytes))
+        .map_err(|message| format!("{}: {message}", path.display()))
+}
+
+/// Deepest list/vector nesting in `source`, ignoring strings, comments and
+/// character literals. An over-estimate is safe: it only rejects more eagerly.
+fn nesting_depth(source: &str) -> usize {
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut chars = source.chars().peekable();
+    let mut line_comment = false;
+    let mut block_comment = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut char_literal = false;
+
+    while let Some(ch) = chars.next() {
+        if line_comment {
+            line_comment = ch != '\n';
+            continue;
+        }
+        if block_comment > 0 {
+            if ch == '#' && chars.peek() == Some(&'|') {
+                chars.next();
+                block_comment += 1;
+            } else if ch == '|' && chars.peek() == Some(&'#') {
+                chars.next();
+                block_comment -= 1;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if char_literal {
+            char_literal = false;
+            continue;
+        }
+        match ch {
+            ';' => line_comment = true,
+            '"' => in_string = true,
+            '#' => match chars.peek() {
+                Some('|') => {
+                    chars.next();
+                    block_comment = 1;
+                }
+                Some('\\') => {
+                    chars.next();
+                    char_literal = true;
+                }
+                _ => {}
+            },
+            '(' | '[' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            ')' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
+}
+
+pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
+    ensure_file_depth(path)?;
     let source = format!("(load \"{}\")", scheme_path(path));
     match engine.run(source) {
         Ok(_) => Ok(()),
@@ -394,5 +487,32 @@ mod tests {
         );
         controller.resume();
         assert!(engine.run("(+ 1 2)".to_string()).is_ok());
+    }
+
+    #[test]
+    fn eval_depth_ignores_literals_and_comments() {
+        assert_eq!(super::nesting_depth("(+ 1 2)"), 1);
+        assert_eq!(super::nesting_depth("(a [b (c)])"), 3);
+        assert_eq!(super::nesting_depth("(insert \"(((((\")"), 1);
+        assert_eq!(super::nesting_depth("(insert #\\()"), 1);
+        assert_eq!(super::nesting_depth("#| (( #| (( |# |# (+ 1 2)"), 1);
+        assert_eq!(super::nesting_depth("; (((\n(+ 1 2)"), 1);
+    }
+
+    #[test]
+    fn eval_depth_rejects_what_would_overflow_the_engine() {
+        let allowed = format!(
+            "{}1{}",
+            "(".repeat(super::MAX_EVAL_DEPTH),
+            ")".repeat(super::MAX_EVAL_DEPTH)
+        );
+        assert!(super::ensure_eval_depth(&allowed).is_ok());
+        let rejected = format!(
+            "{}1{}",
+            "(".repeat(super::MAX_EVAL_DEPTH + 1),
+            ")".repeat(super::MAX_EVAL_DEPTH + 1)
+        );
+        assert!(super::ensure_eval_depth(&rejected).is_err());
+        assert!(super::ensure_eval_depth("(+ 1 2)").is_ok());
     }
 }
