@@ -42,11 +42,17 @@ impl From<io::Error> for ReadError {
     }
 }
 
+/// Serialize one message with its LSP framing headers.
+pub fn encode_message(message: &Value) -> io::Result<Vec<u8>> {
+    let body = serde_json::to_vec(message).map_err(io::Error::other)?;
+    let mut framed = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    framed.extend_from_slice(&body);
+    Ok(framed)
+}
+
 /// Write one message with the LSP framing headers.
 pub fn write_message(out: &mut impl Write, message: &Value) -> io::Result<()> {
-    let body = serde_json::to_vec(message).map_err(io::Error::other)?;
-    write!(out, "Content-Length: {}\r\n\r\n", body.len())?;
-    out.write_all(&body)?;
+    out.write_all(&encode_message(message)?)?;
     out.flush()
 }
 
@@ -67,7 +73,9 @@ pub fn read_message(input: &mut impl BufRead) -> Result<Option<Value>, ReadError
         if header.is_empty() {
             break;
         }
-        if let Some(value) = header.strip_prefix("Content-Length:") {
+        if let Some((name, value)) = header.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
             let value = value.trim();
             let parsed = value.parse::<usize>().map_err(|_| {
                 io::Error::new(
@@ -148,6 +156,18 @@ mod tests {
             "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
             body.len()
         );
+        let mut data = raw.into_bytes();
+        data.extend_from_slice(body);
+
+        let mut cursor = std::io::Cursor::new(data);
+        let parsed = read_message(&mut cursor).unwrap().expect("message");
+        assert_eq!(parsed["method"], "x");
+    }
+
+    #[test]
+    fn matches_the_length_header_case_insensitively() {
+        let body = br#"{"jsonrpc":"2.0","method":"x"}"#;
+        let raw = format!("content-length : {}\r\n\r\n", body.len());
         let mut data = raw.into_bytes();
         data.extend_from_slice(body);
 

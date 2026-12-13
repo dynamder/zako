@@ -3,22 +3,89 @@
 //! `documentChanges` entries are applied in the listed order, so later entries
 //! see the text produced by earlier ones. The `changes` map still applies each
 //! file's edits as one simultaneous batch. Every target must resolve inside the
-//! session workspace. File operations are deliberately rejected until they have
-//! their own transaction design.
+//! session workspace; targets that are neither open nor present on disk are
+//! ignored because an edit cannot create a file. File operations are
+//! deliberately rejected until they have their own transaction design.
+//!
+//! The whole edit is planned against shadow text before any buffer is mutated,
+//! so an invalid entry leaves every buffer untouched.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zako_core::ids::BufferId;
-use zako_core::{Editor, TextEdit};
+use zako_core::pos::SourcePos;
+use zako_core::{Buffer, Editor, TextEdit};
 
-use crate::session::{PositionEncoding, char_at_checked, uri_to_path};
+use crate::session::{PositionEncoding, canonical_path, resolve_in_workspace, uri_to_path};
 
 struct Pending {
     path: PathBuf,
     version: Option<u64>,
     edits: Vec<Value>,
+}
+
+/// Per-file text and version while planning, so later sequential entries see
+/// the text produced by earlier ones without touching the real buffer.
+struct Shadow {
+    text: String,
+    version: u64,
+    start_version: u64,
+}
+
+struct SourceEdit {
+    start: SourcePos,
+    end: SourcePos,
+    text: String,
+}
+
+struct Step {
+    path: PathBuf,
+    edits: Vec<SourceEdit>,
+}
+
+#[derive(Clone, Copy)]
+enum VersionPolicy {
+    /// `changes` batches must match the buffer version exactly.
+    Exact,
+    /// `documentChanges` entries may carry any version produced in the batch.
+    Sequential,
+}
+
+struct Workspace {
+    root: PathBuf,
+    buffers: HashMap<PathBuf, BufferId>,
+}
+
+impl Workspace {
+    fn new(editor: &Editor, root: &Path) -> Result<Self, String> {
+        let root = canonical_path(root)
+            .map_err(|error| format!("workspace root {}: {error}", root.display()))?;
+        let mut buffers = HashMap::new();
+        for (id, buffer) in editor.buffers() {
+            let Some(file) = buffer.file.as_deref() else {
+                continue;
+            };
+            if let Ok(path) = resolve_in_workspace(&root, file) {
+                buffers.insert(path, id);
+            }
+        }
+        Ok(Self { root, buffers })
+    }
+
+    fn resolve_uri(&self, uri: &str) -> Result<PathBuf, String> {
+        let path = uri_to_path(uri).ok_or_else(|| format!("unsupported URI `{uri}`"))?;
+        resolve_in_workspace(&self.root, &path)
+    }
+
+    fn buffer(&self, path: &Path) -> Option<BufferId> {
+        self.buffers.get(path).copied()
+    }
+
+    fn add(&mut self, path: PathBuf, id: BufferId) {
+        self.buffers.insert(path, id);
+    }
 }
 
 pub fn apply(
@@ -43,37 +110,68 @@ pub fn apply(
             .get("documentChanges")
             .and_then(Value::as_array)
             .ok_or_else(|| "documentChanges is not an array".to_string())?;
+        let mut workspace = Workspace::new(editor, root)?;
         let mut entries = Vec::new();
         for change in changes {
-            document_change(change, root, &mut entries)?;
+            document_change(change, &workspace, &mut entries)?;
         }
-        apply_sequential(editor, encoding, &entries)
+        let steps = plan(
+            editor,
+            &mut workspace,
+            encoding,
+            &entries,
+            VersionPolicy::Sequential,
+        )?;
+        commit(editor, &workspace, &steps)
     } else if has_changes {
         let changes = edit
             .get("changes")
             .and_then(Value::as_object)
             .ok_or_else(|| "changes is not an object".to_string())?;
-        let mut pending = Vec::new();
+        let mut workspace = Workspace::new(editor, root)?;
+        let mut pending: Vec<Pending> = Vec::new();
+        let mut positions: HashMap<PathBuf, usize> = HashMap::new();
         for (uri, edits) in changes {
-            let path = resolve_uri(uri, root)?;
+            let path = workspace.resolve_uri(uri)?;
             let edits = edits
                 .as_array()
                 .ok_or_else(|| format!("edits for `{uri}` are not an array"))?;
-            push_pending(&mut pending, path, None, edits);
+            match positions.get(&path) {
+                Some(position) => pending[*position].edits.extend_from_slice(edits),
+                None => {
+                    positions.insert(path.clone(), pending.len());
+                    pending.push(Pending {
+                        path,
+                        version: None,
+                        edits: edits.to_vec(),
+                    });
+                }
+            }
         }
-        apply_simultaneous(editor, encoding, &pending)
+        let steps = plan(
+            editor,
+            &mut workspace,
+            encoding,
+            &pending,
+            VersionPolicy::Exact,
+        )?;
+        commit(editor, &workspace, &steps)
     } else {
         Ok(0)
     }
 }
 
-fn document_change(change: &Value, root: &Path, entries: &mut Vec<Pending>) -> Result<(), String> {
+fn document_change(
+    change: &Value,
+    workspace: &Workspace,
+    entries: &mut Vec<Pending>,
+) -> Result<(), String> {
     if let Some(document) = change.get("textDocument") {
         let uri = document
             .get("uri")
             .and_then(Value::as_str)
             .ok_or_else(|| "textDocument has no uri".to_string())?;
-        let path = resolve_uri(uri, root)?;
+        let path = workspace.resolve_uri(uri)?;
         let version = document.get("version").and_then(Value::as_u64);
         let edits = change
             .get("edits")
@@ -92,179 +190,133 @@ fn document_change(change: &Value, root: &Path, entries: &mut Vec<Pending>) -> R
     Err("document change has no textDocument or kind".to_string())
 }
 
-fn apply_simultaneous(
+fn plan(
     editor: &mut Editor,
-    encoding: PositionEncoding,
-    pending: &[Pending],
-) -> Result<usize, String> {
-    let mut plans: Vec<(BufferId, Vec<TextEdit>)> = Vec::new();
-    for document in pending {
-        if document.edits.is_empty() {
-            continue;
-        }
-        let id = buffer_for(editor, &document.path)?;
-        let buffer = editor.buffer(id).map_err(|error| error.to_string())?;
-        if let Some(version) = document.version
-            && version != buffer.source_version
-        {
-            return Err(format!(
-                "stale version for {}: edit has {version}, buffer has {}",
-                document.path.display(),
-                buffer.source_version
-            ));
-        }
-        let edits = parse_edits(buffer, encoding, &document.edits)?;
-        buffer
-            .check_edits(&edits)
-            .map_err(|error| format!("invalid edit for {}: {error}", document.path.display()))?;
-        plans.push((id, edits));
-    }
-
-    for (id, edits) in &plans {
-        editor
-            .buffer_mut(*id)
-            .map_err(|error| error.to_string())?
-            .apply_edits(edits)
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(plans.len())
-}
-
-fn apply_sequential(
-    editor: &mut Editor,
+    workspace: &mut Workspace,
     encoding: PositionEncoding,
     entries: &[Pending],
-) -> Result<usize, String> {
-    let mut start_versions: HashMap<PathBuf, u64> = HashMap::new();
-    let mut touched: HashSet<PathBuf> = HashSet::new();
-    for document in entries {
-        if document.edits.is_empty() {
+    versions: VersionPolicy,
+) -> Result<Vec<Step>, String> {
+    let mut shadows: HashMap<PathBuf, Shadow> = HashMap::new();
+    let mut steps = Vec::new();
+    for entry in entries {
+        if entry.edits.is_empty() {
             continue;
         }
-        let id = buffer_for(editor, &document.path)?;
-        let current = editor
-            .buffer(id)
-            .map_err(|error| error.to_string())?
-            .source_version;
-        let start = *start_versions
-            .entry(document.path.clone())
-            .or_insert(current);
-        if let Some(version) = document.version
-            && (version < start || version > current)
-        {
-            return Err(format!(
-                "stale version for {}: edit has {version}, buffer has {current}",
-                document.path.display()
-            ));
+        let Some(id) = buffer_for(editor, workspace, &entry.path)? else {
+            continue;
+        };
+        if !shadows.contains_key(&entry.path) {
+            let buffer = editor.buffer(id).map_err(|error| error.to_string())?;
+            if buffer.is_read_only() {
+                return Err(format!("{} is read-only", entry.path.display()));
+            }
+            shadows.insert(
+                entry.path.clone(),
+                Shadow {
+                    text: buffer.source_text(),
+                    version: buffer.source_version,
+                    start_version: buffer.source_version,
+                },
+            );
         }
+        let shadow = shadows.get_mut(&entry.path).expect("shadow inserted above");
+        if let Some(version) = entry.version {
+            let stale = match versions {
+                VersionPolicy::Exact => version != shadow.version,
+                VersionPolicy::Sequential => {
+                    version < shadow.start_version || version > shadow.version
+                }
+            };
+            if stale {
+                return Err(format!(
+                    "stale version for {}: edit has {version}, buffer has {}",
+                    entry.path.display(),
+                    shadow.version
+                ));
+            }
+        }
+
+        let mut current = Buffer::from_text("workspace-edit", &shadow.text);
+        let edits = parse_edits(&current, encoding, &entry.edits)?;
+        current
+            .check_edits(&edits)
+            .map_err(|error| format!("invalid edit for {}: {error}", entry.path.display()))?;
+        current
+            .apply_edits(&edits)
+            .map_err(|error| format!("invalid edit for {}: {error}", entry.path.display()))?;
+        shadow.version = shadow.version.wrapping_add(current.source_version);
+        shadow.text = current.source_text();
+        steps.push(Step {
+            path: entry.path.clone(),
+            edits: edits
+                .into_iter()
+                .map(|edit| SourceEdit {
+                    start: SourcePos::new(edit.range.start.get()),
+                    end: SourcePos::new(edit.range.end.get()),
+                    text: edit.text,
+                })
+                .collect(),
+        });
+    }
+    Ok(steps)
+}
+
+fn commit(editor: &mut Editor, workspace: &Workspace, steps: &[Step]) -> Result<usize, String> {
+    let mut touched: HashSet<PathBuf> = HashSet::new();
+    for step in steps {
+        let id = workspace
+            .buffer(&step.path)
+            .ok_or_else(|| format!("buffer for {} disappeared", step.path.display()))?;
         let edits = {
             let buffer = editor.buffer(id).map_err(|error| error.to_string())?;
-            let edits = parse_edits(buffer, encoding, &document.edits)?;
-            buffer.check_edits(&edits).map_err(|error| {
-                format!("invalid edit for {}: {error}", document.path.display())
-            })?;
-            edits
+            step.edits
+                .iter()
+                .map(|edit| {
+                    let range = buffer
+                        .display_range_of_source(edit.start, edit.end)
+                        .map_err(|error| {
+                            format!("invalid edit for {}: {error}", step.path.display())
+                        })?;
+                    Ok(TextEdit {
+                        range,
+                        text: edit.text.clone(),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?
         };
         editor
             .buffer_mut(id)
             .map_err(|error| error.to_string())?
             .apply_edits(&edits)
             .map_err(|error| error.to_string())?;
-        touched.insert(document.path.clone());
+        touched.insert(step.path.clone());
     }
     Ok(touched.len())
 }
 
-fn push_pending(pending: &mut Vec<Pending>, path: PathBuf, version: Option<u64>, edits: &[Value]) {
-    if let Some(existing) = pending.iter_mut().find(|item| item.path == path) {
-        existing.version = existing.version.or(version);
-        existing.edits.extend_from_slice(edits);
-        return;
+fn buffer_for(
+    editor: &mut Editor,
+    workspace: &mut Workspace,
+    path: &Path,
+) -> Result<Option<BufferId>, String> {
+    if let Some(id) = workspace.buffer(path) {
+        return Ok(Some(id));
     }
-    pending.push(Pending {
-        path,
-        version,
-        edits: edits.to_vec(),
-    });
-}
-
-fn resolve_uri(uri: &str, root: &Path) -> Result<PathBuf, String> {
-    let path = uri_to_path(uri).ok_or_else(|| format!("unsupported URI `{uri}`"))?;
-    resolve_path(root, &path)
-}
-
-fn resolve_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    let root = canonicalize(root)
-        .map_err(|error| format!("workspace root {}: {error}", root.display()))?;
-    let path = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        root.join(path)
-    };
-    let resolved = match canonicalize(&path) {
-        Ok(path) => path,
-        Err(_) => {
-            let parent = path
-                .parent()
-                .ok_or_else(|| format!("invalid path: {}", path.display()))?;
-            let name = path
-                .file_name()
-                .ok_or_else(|| format!("invalid path: {}", path.display()))?;
-            canonicalize(parent)
-                .map_err(|error| format!("{}: {error}", parent.display()))?
-                .join(name)
-        }
-    };
-    if !resolved.starts_with(&root) {
-        return Err(format!("path is outside the workspace: {}", path.display()));
+    if !path.exists() {
+        return Ok(None);
     }
-    Ok(resolved)
-}
-
-fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
-    path.canonicalize().map(strip_verbatim)
-}
-
-fn strip_verbatim(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = text.strip_prefix(r"\\?\")
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    path
-}
-
-fn buffer_for(editor: &mut Editor, path: &Path) -> Result<BufferId, String> {
     if let Some(id) = find_buffer(editor, path) {
-        return Ok(id);
+        workspace.add(path.to_path_buf(), id);
+        return Ok(Some(id));
     }
-    editor.load_file(path).map_err(|error| error.to_string())
+    let id = editor.load_file(path).map_err(|error| error.to_string())?;
+    workspace.add(path.to_path_buf(), id);
+    Ok(Some(id))
 }
 
 fn find_buffer(editor: &Editor, path: &Path) -> Option<BufferId> {
-    editor
-        .buffers()
-        .find(|(_, buffer)| {
-            buffer
-                .file
-                .as_deref()
-                .is_some_and(|file| same_file(file, path))
-        })
-        .map(|(id, _)| id)
-}
-
-fn same_file(first: &Path, second: &Path) -> bool {
-    first == second
-        || canonicalize(first)
-            .ok()
-            .is_some_and(|first| first == second)
+    crate::session::find_buffer_for_file(editor, path)
 }
 
 fn parse_edits(
@@ -320,7 +372,7 @@ fn parse_position(
         .get("character")
         .and_then(Value::as_u64)
         .ok_or_else(|| "position has no character".to_string())?;
-    char_at_checked(buffer, line, character, encoding)
+    crate::session::char_at_checked(buffer, line, character, encoding)
         .ok_or_else(|| format!("position {line}:{character} is outside the buffer"))
 }
 
@@ -514,6 +566,59 @@ mod tests {
 
         let error = apply(&mut editor, PositionEncoding::Utf8, &dir, &params).unwrap_err();
         assert!(error.contains("unsupported"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_sequential_entry_leaves_the_buffer_untouched() {
+        let (dir, path) = fixture("atomic", "abcdef\n");
+        let uri = path_to_uri(&path);
+        let mut editor = Editor::new((80, 24));
+        editor.load_file(&path).expect("buffer");
+        let params = json!({
+            "edit": { "documentChanges": [
+                {
+                    "textDocument": { "uri": uri, "version": 0 },
+                    "edits": [{ "range": range(0, 0)["range"], "newText": "X" }]
+                },
+                {
+                    "textDocument": { "uri": uri, "version": 0 },
+                    "edits": [{ "range": {
+                        "start": { "line": 99, "character": 0 },
+                        "end": { "line": 99, "character": 1 }
+                    }, "newText": "Z" }]
+                }
+            ] }
+        });
+
+        assert!(apply(&mut editor, PositionEncoding::Utf8, &dir, &params).is_err());
+        let id = find_buffer(&editor, &path).expect("buffer");
+        assert_eq!(editor.buffer(id).unwrap().text(), "abcdef\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_targets_are_not_loaded_as_empty_buffers() {
+        let (dir, _path) = fixture("missing", "abcdef\n");
+        let uri = path_to_uri(&dir.join("absent.txt"));
+        let mut editor = Editor::new((80, 24));
+        let params = json!({
+            "edit": { "changes": { uri: [
+                { "range": range(0, 0)["range"], "newText": "X" }
+            ] } }
+        });
+
+        assert_eq!(
+            apply(&mut editor, PositionEncoding::Utf8, &dir, &params),
+            Ok(0)
+        );
+        assert_eq!(
+            editor
+                .buffers()
+                .filter(|(_, buffer)| buffer.file.is_some())
+                .count(),
+            0
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

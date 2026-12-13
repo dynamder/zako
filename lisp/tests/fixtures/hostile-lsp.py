@@ -1,10 +1,11 @@
 """Hostile language server for LSP edge-case tests.
 
-Usage: hostile-lsp.py MODE LOG [EXTRA]
+Usage: hostile-lsp.py MODE LOG [EXTRA [COUNT]]
 
 MODE selects one abuse; LOG receives a line per protocol event so the Scheme
 scripts can assert what the editor actually did. EXTRA is a file path for the
-`exfil` and `wipe` modes.
+`exfil`, `wipe`, `definition-outside`, `nul-uri` and `many-uris` modes; COUNT is
+the URI count for `many-uris`.
 """
 
 import json
@@ -15,6 +16,7 @@ import time
 MODE = sys.argv[1]
 LOG_PATH = sys.argv[2]
 EXTRA = sys.argv[3] if len(sys.argv) > 3 else ""
+COUNT = int(sys.argv[4]) if len(sys.argv) > 4 else 0
 
 DEEP_SENT = False
 WIPE_SENT = False
@@ -69,6 +71,17 @@ def apply_edit(edit_id, changes):
             "id": edit_id,
             "method": "workspace/applyEdit",
             "params": {"edit": {"documentChanges": changes}},
+        }
+    )
+
+
+def apply_changes(edit_id, changes):
+    write_message(
+        {
+            "jsonrpc": "2.0",
+            "id": edit_id,
+            "method": "workspace/applyEdit",
+            "params": {"edit": {"changes": changes}},
         }
     )
 
@@ -161,6 +174,42 @@ def on_open(uri, version, text):
                     )
                 ],
             )
+    elif MODE == "partial-invalid":
+        apply_edit(
+            "bug-partial",
+            [
+                document_edit(
+                    uri, version, [{"range": range_of(0, 0), "newText": "X"}]
+                ),
+                document_edit(
+                    uri,
+                    version,
+                    [
+                        {
+                            "range": {
+                                "start": {"line": 99, "character": 0},
+                                "end": {"line": 99, "character": 1},
+                            },
+                            "newText": "Z",
+                        }
+                    ],
+                ),
+            ],
+        )
+    elif MODE == "nul-uri":
+        target = path_to_uri(os.path.join(EXTRA, "nul%00name.txt"))
+        apply_edit(
+            "bug-nul",
+            [document_edit(target, 0, [{"range": range_of(0, 0), "newText": "X"}])],
+        )
+    elif MODE == "many-uris":
+        changes = {
+            path_to_uri(os.path.join(EXTRA, "doc-%05d.txt" % index)): [
+                {"range": range_of(0, 0), "newText": ""}
+            ]
+            for index in range(COUNT)
+        }
+        apply_changes("bug-many", changes)
     elif MODE == "dup-buffer":
         alias = uri.replace("/work/", "/work/../work/")
         log("ALIAS", alias)
@@ -197,6 +246,7 @@ CAPABILITIES = {
     "textDocumentSync": {"change": 2, "save": {"includeText": True}},
     "documentSymbolProvider": True,
     "foldingRangeProvider": True,
+    "definitionProvider": True,
 }
 
 
@@ -216,6 +266,9 @@ def main():
             if MODE == "silent":
                 continue
             reply(message["id"], {"capabilities": CAPABILITIES})
+            if MODE == "no-read":
+                time.sleep(15)
+                return
         elif method == "initialized":
             if MODE == "exit-after-init":
                 sys.stderr.write("dying on purpose\n")
@@ -232,6 +285,19 @@ def main():
                 sys.stdout.buffer.flush()
                 return
             on_open(document["uri"], document.get("version", 0), text)
+        elif method == "textDocument/didSave":
+            log("TEXT", repr(message["params"].get("text", ""))[:80])
+        elif method == "textDocument/definition":
+            if MODE == "definition-outside":
+                write_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": {"uri": path_to_uri(EXTRA), "range": range_of(0, 1)},
+                    }
+                )
+            else:
+                reply(message["id"], None)
         elif method == "textDocument/foldingRange":
             write_message(
                 {
