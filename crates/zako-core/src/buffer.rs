@@ -1,7 +1,9 @@
 //! A single text buffer: rope, point, markers, overlays, undo and the file
 //! metadata needed to round-trip bytes.
 
+use std::collections::hash_map::DefaultHasher;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -55,17 +57,46 @@ impl BufferEditMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskStamp {
     pub modified: Option<SystemTime>,
+    /// Metadata change time where the platform exposes one; it moves on writes
+    /// even when the mtime is restored.
+    pub changed: Option<SystemTime>,
     pub len: u64,
+    /// Content hash, so a same-size rewrite with a restored mtime is visible.
+    pub fingerprint: u64,
 }
 
 impl DiskStamp {
     fn read(path: &Path) -> Result<Self> {
         let metadata = fs::metadata(path)?;
+        let bytes = fs::read(path)?;
         Ok(Self {
             modified: metadata.modified().ok(),
+            changed: changed_time(&metadata),
             len: metadata.len(),
+            fingerprint: fingerprint(&bytes),
         })
     }
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[cfg(unix)]
+fn changed_time(metadata: &fs::Metadata) -> Option<SystemTime> {
+    use std::os::unix::fs::MetadataExt;
+    use std::time::Duration;
+    Some(
+        SystemTime::UNIX_EPOCH
+            + Duration::new(metadata.ctime() as u64, metadata.ctime_nsec() as u32),
+    )
+}
+
+#[cfg(not(unix))]
+fn changed_time(_: &fs::Metadata) -> Option<SystemTime> {
+    None
 }
 
 #[derive(Debug)]
