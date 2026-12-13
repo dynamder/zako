@@ -1288,4 +1288,147 @@ mod tests {
             }
         }
     }
+
+    fn reference_validate(
+        spans: &VirtualSet,
+        spec: &SpanSpec,
+        display_len: usize,
+    ) -> Result<(), VirtualError> {
+        let start = spec.range.start.get();
+        let end = spec.range.end.get();
+        if start > end || end > display_len {
+            return Err(VirtualError::BadRange {
+                start,
+                end,
+                len: display_len,
+            });
+        }
+        if spec.kind.is_insert() && start == end {
+            return Err(VirtualError::EmptyInsert);
+        }
+        if let SpanKind::Replace { hidden } = &spec.kind
+            && start == end
+            && hidden.is_empty()
+        {
+            return Err(VirtualError::EmptyReplace);
+        }
+        if spans
+            .iter()
+            .any(|span| ranges_conflict(span.range, spec.range))
+        {
+            return Err(VirtualError::Overlap { start });
+        }
+        Ok(())
+    }
+
+    fn reference_gap(spans: &VirtualSet, pos: CharPos, len: usize, bias: Bias) -> Vec<CharRange> {
+        spans
+            .spans
+            .iter()
+            .map(|span| {
+                let mut range = span.range;
+                if range.is_empty() {
+                    if range.start > pos || (range.start == pos && bias == Bias::Before) {
+                        range.start += len;
+                        range.end += len;
+                    }
+                } else if pos <= range.start {
+                    range.start += len;
+                    range.end += len;
+                } else if pos < range.end {
+                    range.end += len;
+                }
+                range
+            })
+            .collect()
+    }
+
+    #[test]
+    fn random_conflict_and_gap_results_match_the_reference() {
+        let mut seed = 0x1234_5678_9ABC_DEF0;
+        for case in 0..300 {
+            let mut spans = VirtualSet::default();
+            let mut display_len = 40 + (next(&mut seed) % 40) as usize;
+            for _ in 0..12 {
+                match next(&mut seed) % 4 {
+                    0 => {
+                        let start = (next(&mut seed) % display_len as u64) as usize;
+                        let end = (start + 1 + (next(&mut seed) % 4) as usize).min(display_len);
+                        let _ = spans.add(
+                            SpanSpec::insert(
+                                CharRange::new(CharPos::new(start), CharPos::new(end)),
+                                None,
+                                access(),
+                            ),
+                            display_len,
+                        );
+                    }
+                    1 => {
+                        let start = (next(&mut seed) % display_len as u64) as usize;
+                        let end = if next(&mut seed).is_multiple_of(3) {
+                            start
+                        } else {
+                            (start + 1 + (next(&mut seed) % 3) as usize).min(display_len)
+                        };
+                        let hidden = if start == end { "H" } else { "h" };
+                        let _ = spans.add(
+                            SpanSpec::replace(
+                                CharRange::new(CharPos::new(start), CharPos::new(end)),
+                                hidden,
+                                None,
+                                access(),
+                            ),
+                            display_len,
+                        );
+                    }
+                    2 => {
+                        let start = (next(&mut seed) % display_len as u64) as usize;
+                        let end = (start + (next(&mut seed) % 5) as usize).min(display_len);
+                        spans.after_delete(CharPos::new(start), CharPos::new(end));
+                        display_len -= end - start;
+                    }
+                    _ => {
+                        let pos = (next(&mut seed) % display_len as u64) as usize;
+                        let len = (next(&mut seed) % 4) as usize;
+                        let bias = if next(&mut seed).is_multiple_of(2) {
+                            Bias::Before
+                        } else {
+                            Bias::After
+                        };
+                        let expected = reference_gap(&spans, CharPos::new(pos), len, bias);
+                        spans.after_insert_gap(CharPos::new(pos), len, bias);
+                        let actual: Vec<CharRange> =
+                            spans.spans.iter().map(|span| span.range).collect();
+                        assert_eq!(
+                            actual, expected,
+                            "case {case}: gap at {pos} len {len} {bias:?}"
+                        );
+                        display_len += len;
+                    }
+                }
+            }
+
+            for _ in 0..40 {
+                let start = (next(&mut seed) % (display_len + 2) as u64) as usize;
+                let end = if next(&mut seed).is_multiple_of(3) {
+                    start
+                } else {
+                    (start + (next(&mut seed) % 5) as usize).min(display_len + 2)
+                };
+                let range = CharRange::new(CharPos::new(start), CharPos::new(end));
+                let spec = match next(&mut seed) % 4 {
+                    0 => SpanSpec::insert(range, None, access()),
+                    1 => SpanSpec::replace(range, "", None, access()),
+                    2 => SpanSpec::replace(range, "X", None, access()),
+                    _ => SpanSpec::insert(range, None, VirtualAccess::Editable),
+                };
+                assert_eq!(
+                    spans.validate_add(&spec, display_len),
+                    reference_validate(&spans, &spec, display_len),
+                    "case {case}: spec {:?}",
+                    spec.range
+                );
+            }
+        }
+    }
 }
