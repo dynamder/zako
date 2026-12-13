@@ -1,6 +1,10 @@
 //! Range overlays: face runs layered over syntax highlighting. Modes add
 //! overlays; the paint order is insertion order.
 
+use std::cell::RefCell;
+use std::fmt;
+use std::sync::Arc;
+
 use crate::pos::CharPos;
 
 #[derive(Clone, Copy, Debug)]
@@ -11,10 +15,90 @@ pub struct Overlay {
     pub face: u16,
 }
 
-#[derive(Clone, Debug, Default)]
+/// Below this size a linear scan is cheaper than building the interval index.
+const INDEX_THRESHOLD: usize = 64;
+
+#[derive(Clone, Default)]
 pub struct OverlaySet {
     items: Vec<Overlay>,
     next_id: u32,
+    index: RefCell<Option<Arc<OverlayIndex>>>,
+}
+
+impl fmt::Debug for OverlaySet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OverlaySet")
+            .field("items", &self.items)
+            .field("next_id", &self.next_id)
+            .finish()
+    }
+}
+
+/// Static interval index over an immutable `OverlaySet`: overlays sorted by
+/// start, plus a max-end segment tree for range queries.
+struct OverlayIndex {
+    order: Vec<u32>,
+    max_end: Vec<usize>,
+    leaf_count: usize,
+}
+
+impl OverlayIndex {
+    fn build(items: &[Overlay]) -> Self {
+        let mut order: Vec<u32> = (0..items.len() as u32).collect();
+        order.sort_by_key(|&index| (items[index as usize].start, index));
+        let leaf_count = items.len().next_power_of_two().max(1);
+        let mut max_end = vec![0; leaf_count * 2];
+        for (leaf, &index) in order.iter().enumerate() {
+            max_end[leaf_count + leaf] = items[index as usize].end.get();
+        }
+        for node in (1..leaf_count).rev() {
+            max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
+        }
+        Self {
+            order,
+            max_end,
+            leaf_count,
+        }
+    }
+
+    fn overlapping(&self, items: &[Overlay], start: CharPos, end: CharPos) -> Vec<Overlay> {
+        let upper = self
+            .order
+            .partition_point(|&index| items[index as usize].start < end);
+        let mut found = Vec::new();
+        self.collect(
+            1,
+            0,
+            self.leaf_count,
+            upper,
+            start.get(),
+            items,
+            &mut found,
+        );
+        found
+    }
+
+    fn collect(
+        &self,
+        node: usize,
+        low: usize,
+        high: usize,
+        upper: usize,
+        start: usize,
+        items: &[Overlay],
+        found: &mut Vec<Overlay>,
+    ) {
+        if low >= upper || self.max_end[node] <= start {
+            return;
+        }
+        if high - low == 1 {
+            found.push(items[self.order[low] as usize]);
+            return;
+        }
+        let middle = low + (high - low) / 2;
+        self.collect(node * 2, low, middle, upper, start, items, found);
+        self.collect(node * 2 + 1, middle, high, upper, start, items, found);
+    }
 }
 
 impl OverlaySet {
@@ -27,17 +111,23 @@ impl OverlaySet {
             end,
             face,
         });
+        self.invalidate_index();
         id
     }
 
     pub fn remove(&mut self, id: u32) -> bool {
         let before = self.items.len();
         self.items.retain(|overlay| overlay.id != id);
-        self.items.len() != before
+        let removed = self.items.len() != before;
+        if removed {
+            self.invalidate_index();
+        }
+        removed
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.invalidate_index();
     }
 
     pub fn items(&self) -> &[Overlay] {
@@ -46,11 +136,34 @@ impl OverlaySet {
 
     /// Overlays overlapping `[start, end)`, in paint order.
     pub fn overlapping(&self, start: CharPos, end: CharPos) -> Vec<Overlay> {
-        self.items
-            .iter()
-            .copied()
-            .filter(|overlay| overlay.start < end && overlay.end > start)
-            .collect()
+        if self.items.len() < INDEX_THRESHOLD {
+            return self
+                .items
+                .iter()
+                .copied()
+                .filter(|overlay| overlay.start < end && overlay.end > start)
+                .collect();
+        }
+        self.ensure_index();
+        let index = self.index.borrow();
+        let mut found = index
+            .as_ref()
+            .expect("index built above")
+            .overlapping(&self.items, start, end);
+        found.sort_unstable_by_key(|overlay| overlay.id);
+        found
+    }
+
+    fn ensure_index(&self) {
+        let missing = self.index.borrow().is_none();
+        if missing {
+            let index = Arc::new(OverlayIndex::build(&self.items));
+            *self.index.borrow_mut() = Some(index);
+        }
+    }
+
+    fn invalidate_index(&mut self) {
+        self.index.get_mut().take();
     }
 
     pub fn after_insert(&mut self, pos: CharPos, len: usize) {
@@ -62,6 +175,7 @@ impl OverlaySet {
                 overlay.end += len;
             }
         }
+        self.invalidate_index();
     }
 
     pub fn after_delete(&mut self, start: CharPos, end: CharPos) {
@@ -81,12 +195,79 @@ impl OverlaySet {
                 overlay.start = overlay.end;
             }
         }
+        self.invalidate_index();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *seed >> 33
+    }
+
+    fn assert_queries_match_linear(set: &OverlaySet) {
+        let mut seed = 0x5EED;
+        for _ in 0..200 {
+            let start = CharPos::new((next(&mut seed) % 400) as usize);
+            let end = CharPos::new(start.get() + (next(&mut seed) % 80) as usize);
+            let expected: Vec<u32> = set
+                .items()
+                .iter()
+                .filter(|overlay| overlay.start < end && overlay.end > start)
+                .map(|overlay| overlay.id)
+                .collect();
+            let actual: Vec<u32> = set
+                .overlapping(start, end)
+                .iter()
+                .map(|overlay| overlay.id)
+                .collect();
+            assert_eq!(actual, expected, "query {start:?}..{end:?}");
+        }
+    }
+
+    fn indexed_set(count: usize) -> OverlaySet {
+        let mut set = OverlaySet::default();
+        let mut seed = 0xC0FFEE;
+        for _ in 0..count {
+            let start = (next(&mut seed) % 400) as usize;
+            let len = (next(&mut seed) % 20) as usize;
+            set.add(
+                CharPos::new(start),
+                CharPos::new(start + len),
+                (next(&mut seed) % 7) as u16,
+            );
+        }
+        set
+    }
+
+    #[test]
+    fn indexed_queries_match_a_linear_scan_and_keep_paint_order() {
+        let set = indexed_set(400);
+        assert_queries_match_linear(&set);
+    }
+
+    #[test]
+    fn index_tracks_mutations() {
+        let mut set = indexed_set(400);
+        let removed = set.items()[3].id;
+        assert!(set.remove(removed));
+        let inserted = set.add(CharPos::new(100), CharPos::new(260), 9);
+        set.after_insert(CharPos::new(50), 5);
+        assert_queries_match_linear(&set);
+
+        set.after_delete(CharPos::new(40), CharPos::new(120));
+        assert_queries_match_linear(&set);
+
+        set.clear();
+        assert!(set.overlapping(CharPos::ZERO, CharPos::new(400)).is_empty());
+        assert_eq!(set.add(CharPos::new(1), CharPos::new(3), 2), inserted + 1);
+        assert_eq!(set.overlapping(CharPos::ZERO, CharPos::new(2)).len(), 1);
+    }
 
     #[test]
     fn adjust_around_edits() {
