@@ -138,7 +138,8 @@ impl UndoLog {
     }
 
     /// Close the group and hand it to the caller for inversion. The group is
-    /// kept on the redo side. Call `restore_undo` if validation fails.
+    /// kept on the redo side. Call `restore_undo` if applying fails, or
+    /// `set_redo_edits` with the replay recipe if it succeeds.
     pub fn undo(&mut self) -> Option<UndoGroup> {
         self.boundary();
         let group = self.undo.pop()?;
@@ -146,6 +147,8 @@ impl UndoLog {
         Some(group)
     }
 
+    /// Pop the group from the redo side and keep it on the undo side. Call
+    /// `restore_redo` if applying fails, or `set_undo_edits` if it succeeds.
     pub fn redo(&mut self) -> Option<UndoGroup> {
         let group = self.redo.pop()?;
         self.open = false;
