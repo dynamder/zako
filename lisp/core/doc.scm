@@ -139,25 +139,32 @@
 (define (doc-read-datum path)
   (read (open-input-string (%read-file path))))
 
+(define (doc-file-path name)
+  (let ((dir (doc-dir)))
+    (if dir
+        (let ((path (string-append dir "/" name)))
+          (if (file-exists? path) path #f))
+        #f)))
+
 (define (doc-ensure-index)
   (if *doc-index-loaded*
       #t
-      (let ((dir (doc-dir)))
-        (if (not dir)
+      (let ((path (doc-file-path "index.scm")))
+        (if (not path)
             (error "Manual is not installed")
             (begin
-              (doc-register-index (doc-read-datum (string-append dir "/index.scm")))
+              (doc-register-index (doc-read-datum path))
               (set! *doc-index-loaded* #t)
               #t)))))
 
 (define (doc-load-chapter id)
   (if (member id *doc-loaded-chapters*)
       #t
-      (let ((dir (doc-dir)))
-        (if (not dir)
+      (let ((path (doc-file-path (string-append id ".scm"))))
+        (if (not path)
             (error "Manual is not installed")
             (begin
-              (doc-register-chapter (doc-read-datum (string-append dir "/" id ".scm")))
+              (doc-register-chapter (doc-read-datum path))
               #t)))))
 
 (define (doc-node-text id)
@@ -282,22 +289,21 @@
         (set! *doc-history* (cdr *doc-history*))
         (doc-render id))))
 
+(define (doc-live-buffer? buffer)
+  (if (member buffer (buffer-list)) #t #f))
+
 (define (doc-quit)
-  (if *doc-return*
-      (let ((buffer (car *doc-return*))
-            (position (cdr *doc-return*)))
-        (set! *doc-return* #f)
-        (set! *doc-history* '())
-        (with-handler
-          (lambda (error)
-            (set-buffer (find-buffer "*scratch*"))
-            (message "Quit"))
-          (set-buffer buffer)
-          (goto-char position)
-          (message "Quit")))
-      (begin
-        (set! *doc-history* '())
-        (message "Quit"))))
+  (let ((return *doc-return*))
+    (set! *doc-return* #f)
+    (set! *doc-history* '())
+    (cond
+      ((and return (doc-live-buffer? (car return)))
+       (set-buffer (car return))
+       (goto-char (cdr return)))
+      (return
+       (set-buffer (get-buffer-create "*scratch*")))
+      (else #f))
+    (message "Quit")))
 
 (define (doc-string-before text separator)
   (let loop ((index 0))
