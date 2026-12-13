@@ -49,7 +49,7 @@ pub struct UndoGroup {
     pub source_touched: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct UndoLog {
     undo: Vec<UndoGroup>,
     redo: Vec<UndoGroup>,
@@ -86,6 +86,9 @@ impl UndoLog {
             self.redo.clear();
             return;
         }
+        if self.open && self.reenters_last_insert(target) {
+            self.boundary();
+        }
         if !self.open || self.undo.is_empty() {
             self.undo.push(UndoGroup {
                 edits: Vec::new(),
@@ -107,6 +110,27 @@ impl UndoLog {
             removed: removed.to_string(),
         });
         self.redo.clear();
+    }
+
+    /// Editing strictly inside text inserted earlier in the open group starts a
+    /// new group: the user went back to replace part of that run.
+    fn reenters_last_insert(&self, target: UndoTarget) -> bool {
+        let Some(last) = self.undo.last().and_then(|group| group.edits.last()) else {
+            return false;
+        };
+        if !last.removed.is_empty() {
+            return false;
+        }
+        let (
+            UndoTarget::Source {
+                offset: previous, ..
+            },
+            UndoTarget::Source { offset: next, .. },
+        ) = (last.target, target)
+        else {
+            return false;
+        };
+        next > previous && next < previous + last.inserted_len()
     }
 
     pub fn boundary(&mut self) {
@@ -143,6 +167,22 @@ impl UndoLog {
         }
         self.redo.push(group);
         self.open = false;
+    }
+
+    /// Replace the edits of the group on the redo stack with the recipe that
+    /// actually replays the last undo. Point and region fields stay put.
+    pub fn set_redo_edits(&mut self, edits: Vec<Edit>) {
+        if let Some(group) = self.redo.last_mut() {
+            group.edits = edits;
+        }
+    }
+
+    /// Replace the edits of the group on the undo stack with the recipe that
+    /// actually replays the last redo.
+    pub fn set_undo_edits(&mut self, edits: Vec<Edit>) {
+        if let Some(group) = self.undo.last_mut() {
+            group.edits = edits;
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -248,6 +288,20 @@ mod tests {
         let first = log.undo().unwrap();
         assert_eq!(first.edits[0].inserted, "a");
         assert!(!log.can_undo());
+    }
+
+    #[test]
+    fn editing_inside_the_last_insert_starts_a_new_group() {
+        let mut log = UndoLog::default();
+        let (before, after, region, region_after) = group();
+        log.record(source(0), "abcd", "", before, after, region, region_after);
+        log.record(source(1), "", "b", before, after, region, region_after);
+
+        let replacement = log.undo().unwrap();
+        assert_eq!(replacement.edits.len(), 1);
+        assert_eq!(replacement.edits[0].removed, "b");
+        let insertion = log.undo().unwrap();
+        assert_eq!(insertion.edits[0].inserted, "abcd");
     }
 
     #[test]

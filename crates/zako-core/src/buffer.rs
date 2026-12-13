@@ -99,7 +99,7 @@ fn changed_time(_: &fs::Metadata) -> Option<SystemTime> {
     None
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Buffer {
     pub name: String,
     pub file: Option<PathBuf>,
@@ -438,16 +438,22 @@ impl Buffer {
         }
     }
 
-    fn source_segment_target(&self, display: CharRange, offset: usize) -> SegmentTarget {
+    /// Route a deleted source segment. The start offset skips the hidden text of
+    /// a zero-width `Replace` at the same display gap; `Bias::After` keeps the
+    /// restored text on the source side of that hidden text.
+    fn source_segment_target(&self, display: CharRange) -> Option<SegmentTarget> {
         let projection = self.projection();
-        let end_offset = self
-            .source_of_display(display.end)
-            .map(|pos| pos.get())
-            .unwrap_or(offset);
+        let offset = self.source_insert_offset(display.start)?;
+        let end_offset = self.source_of_display(display.end)?.get();
         let start = SourcePos::new(offset);
         let end = SourcePos::new(end_offset);
-        let bias = if projection.display_of_source_biased(start, Bias::Before)
-            == Some(display.start)
+        let bias = if self
+            .spans
+            .boundary_spans(display.start)
+            .any(|span| span.range.is_empty())
+        {
+            Bias::After
+        } else if projection.display_of_source_biased(start, Bias::Before) == Some(display.start)
             && projection.display_of_source_biased(end, Bias::Before) == Some(display.end)
         {
             Bias::Before
@@ -458,7 +464,7 @@ impl Buffer {
         } else {
             Bias::Before
         };
-        SegmentTarget::Source { offset, bias }
+        Some(SegmentTarget::Source { offset, bias })
     }
 
     fn restore_cursor(&mut self, target: UndoTarget, region: Region) {
@@ -874,13 +880,12 @@ impl Buffer {
         for span in self.spans.overlapping(start, end) {
             let segment_start = cursor.max(span.range.start);
             if cursor < segment_start {
-                let source = self
-                    .source_of_display(cursor)
-                    .ok_or(CoreError::RegionMismatch)?;
                 let display = CharRange::new(cursor, segment_start);
                 segments.push(DeleteSegment {
                     display,
-                    target: self.source_segment_target(display, source.get()),
+                    target: self
+                        .source_segment_target(display)
+                        .ok_or(CoreError::RegionMismatch)?,
                     removed: self
                         .rope
                         .slice(display.start.get()..display.end.get())
@@ -905,13 +910,12 @@ impl Buffer {
             cursor = cursor.max(segment_end);
         }
         if cursor < end {
-            let source = self
-                .source_of_display(cursor)
-                .ok_or(CoreError::RegionMismatch)?;
             let display = CharRange::new(cursor, end);
             segments.push(DeleteSegment {
                 display,
-                target: self.source_segment_target(display, source.get()),
+                target: self
+                    .source_segment_target(display)
+                    .ok_or(CoreError::RegionMismatch)?,
                 removed: self
                     .rope
                     .slice(display.start.get()..display.end.get())
@@ -1284,16 +1288,14 @@ impl Buffer {
             self.undo.restore_undo(group);
             return Err(error);
         }
-        if let Err(error) = self.validate_group(&group, false) {
-            self.undo.restore_undo(group);
-            return Err(error);
-        }
-        self.apply_group(&group, false)?;
-        self.restore_cursor(group.point_before, group.region_before);
-        if group.source_touched {
-            self.modified = true;
-        }
-        self.version = self.version.wrapping_add(1);
+        let inverse = match self.apply_group_transactional(&group, false) {
+            Ok(inverse) => inverse,
+            Err(error) => {
+                self.undo.restore_undo(group);
+                return Err(error);
+            }
+        };
+        self.undo.set_redo_edits(inverse);
         Ok(Some(self.point))
     }
 
@@ -1305,90 +1307,83 @@ impl Buffer {
             self.undo.restore_redo(group);
             return Err(error);
         }
-        if let Err(error) = self.validate_group(&group, true) {
-            self.undo.restore_redo(group);
-            return Err(error);
-        }
-        self.apply_group(&group, true)?;
-        self.restore_cursor(group.point_after, group.region_after);
-        if group.source_touched {
-            self.modified = true;
-        }
-        self.version = self.version.wrapping_add(1);
+        let inverse = match self.apply_group_transactional(&group, true) {
+            Ok(inverse) => inverse,
+            Err(error) => {
+                self.undo.restore_redo(group);
+                return Err(error);
+            }
+        };
+        self.undo.set_undo_edits(inverse);
         Ok(Some(self.point))
     }
 
-    fn validate_group(&self, group: &UndoGroup, forward: bool) -> Result<()> {
-        let source_len = self.source_len();
-        for edit in &group.edits {
-            let expected_len = if forward {
-                edit.removed_len()
-            } else {
-                edit.inserted_len()
-            };
-            match edit.target {
-                UndoTarget::Source { offset, bias } => {
-                    if offset > source_len || offset + expected_len > source_len {
-                        return Err(CoreError::StaleUndoTarget);
-                    }
-                    let projection = self.projection();
-                    if projection
-                        .display_of_source_biased(SourcePos::new(offset), bias)
-                        .is_none()
-                        || (expected_len > 0
-                            && projection
-                                .display_of_source_biased(
-                                    SourcePos::new(offset + expected_len),
-                                    bias,
-                                )
-                                .is_none())
-                    {
-                        return Err(CoreError::StaleUndoTarget);
-                    }
-                }
-                UndoTarget::Virtual { span, offset } => {
-                    let Some(span) = self.spans.get(span) else {
-                        return Err(CoreError::StaleUndoTarget);
-                    };
-                    let len = span.range.end - span.range.start;
-                    if offset > len || offset + expected_len > len {
-                        return Err(CoreError::StaleUndoTarget);
-                    }
-                }
-            }
+    /// Apply a group to a detached copy, then adopt it. A mapping failure
+    /// leaves the buffer and both undo stacks untouched. Returns the recipe
+    /// that replays the applied direction.
+    fn apply_group_transactional(&mut self, group: &UndoGroup, forward: bool) -> Result<Vec<Edit>> {
+        let log = std::mem::take(&mut self.undo);
+        let mut probe = self.clone();
+        self.undo = log;
+        let inverse = probe.apply_group_collect(group, forward)?;
+        let (point, region) = if forward {
+            (group.point_after, group.region_after)
+        } else {
+            (group.point_before, group.region_before)
+        };
+        probe.restore_cursor(point, region);
+        if group.source_touched {
+            probe.modified = true;
         }
-        Ok(())
+        probe.version = probe.version.wrapping_add(1);
+        probe.undo = std::mem::take(&mut self.undo);
+        *self = probe;
+        Ok(inverse)
     }
 
-    fn apply_group(&mut self, group: &UndoGroup, forward: bool) -> Result<()> {
+    fn apply_group_collect(&mut self, group: &UndoGroup, forward: bool) -> Result<Vec<Edit>> {
+        let mut blocks = Vec::new();
         if forward {
             for edit in &group.edits {
-                self.apply_edit(edit, true)?;
+                blocks.extend(self.apply_edit_collect(edit, true)?);
             }
         } else {
             for edit in group.edits.iter().rev() {
-                self.apply_edit(edit, false)?;
+                blocks.extend(self.apply_edit_collect(edit, false)?);
             }
         }
-        Ok(())
+        let mut inverse = Vec::new();
+        for block in blocks.into_iter().rev() {
+            inverse.extend(block);
+        }
+        Ok(inverse)
     }
 
-    fn apply_edit(&mut self, edit: &Edit, forward: bool) -> Result<()> {
+    /// Run the delete half then the insert half of one edit, returning the
+    /// inverse blocks in execution order. The caller reverses block order so
+    /// the inverse runs last-operation-first.
+    fn apply_edit_collect(&mut self, edit: &Edit, forward: bool) -> Result<Vec<Vec<Edit>>> {
         let (delete_len, insert_text) = if forward {
             (edit.removed_len(), edit.inserted.as_str())
         } else {
             (edit.inserted_len(), edit.removed.as_str())
         };
+        let mut inverse = Vec::new();
         if delete_len > 0 {
-            self.delete_target(edit.target, delete_len)?;
+            inverse.push(self.delete_target_collect(edit.target, delete_len)?);
         }
         if !insert_text.is_empty() {
             self.insert_target(edit.target, insert_text)?;
+            inverse.push(vec![Edit {
+                target: edit.target,
+                inserted: String::new(),
+                removed: insert_text.to_string(),
+            }]);
         }
-        Ok(())
+        Ok(inverse)
     }
 
-    fn delete_target(&mut self, target: UndoTarget, len: usize) -> Result<()> {
+    fn delete_target_collect(&mut self, target: UndoTarget, len: usize) -> Result<Vec<Edit>> {
         match target {
             UndoTarget::Source { offset, bias } => {
                 let projection = self.projection();
@@ -1398,17 +1393,25 @@ impl Buffer {
                 let end = projection
                     .display_of_source_biased(SourcePos::new(offset + len), bias)
                     .ok_or(CoreError::StaleUndoTarget)?;
-                self.delete_source_range(start, end)
+                self.delete_source_range_collect(start, end)
             }
             UndoTarget::Virtual { span, offset } => {
-                let span = self.spans.get(span).ok_or(CoreError::StaleUndoTarget)?;
-                let start = span.range.start + offset;
-                let end = start + len;
-                if end > span.range.end {
-                    return Err(CoreError::StaleUndoTarget);
-                }
+                let (span, start, end) = {
+                    let span = self.spans.get(span).ok_or(CoreError::StaleUndoTarget)?;
+                    let start = span.range.start + offset;
+                    let end = start + len;
+                    if end > span.range.end {
+                        return Err(CoreError::StaleUndoTarget);
+                    }
+                    (span.id, start, end)
+                };
+                let removed: String = self.rope.slice(start.get()..end.get()).to_string();
                 self.raw_delete_virtual(start, end);
-                Ok(())
+                Ok(vec![Edit {
+                    target: UndoTarget::Virtual { span, offset },
+                    inserted: removed,
+                    removed: String::new(),
+                }])
             }
         }
     }
@@ -1434,20 +1437,28 @@ impl Buffer {
         }
     }
 
-    fn delete_source_range(&mut self, start: CharPos, end: CharPos) -> Result<()> {
+    fn delete_source_range_collect(
+        &mut self,
+        start: CharPos,
+        end: CharPos,
+    ) -> Result<Vec<Edit>> {
         let segments = self.delete_segments(start, end)?;
-        let mut deleted = false;
+        let mut inverse = Vec::new();
         for segment in segments.iter().rev() {
-            if matches!(segment.target, SegmentTarget::Source { .. }) {
+            if let SegmentTarget::Source { offset, bias } = segment.target {
                 self.raw_delete(segment.display.start, segment.display.end);
-                deleted = true;
+                inverse.push(Edit {
+                    target: UndoTarget::Source { offset, bias },
+                    inserted: segment.removed.clone(),
+                    removed: String::new(),
+                });
             }
         }
-        if deleted {
-            Ok(())
-        } else {
-            Err(CoreError::StaleUndoTarget)
+        if inverse.is_empty() {
+            return Err(CoreError::StaleUndoTarget);
         }
+        inverse.reverse();
+        Ok(inverse)
     }
 
     pub fn undo_boundary(&mut self) {
