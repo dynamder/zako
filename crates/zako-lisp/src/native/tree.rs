@@ -14,20 +14,16 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::Buffer;
-use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, SourcePos};
 use zako_core::virtuals::Bias;
 use zako_lang::Tree;
 use zako_lang::nav::NodeRange;
 use zako_lang::{indent, nav};
 
+use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::{b, err, i, n, s, vector};
 use crate::runtime::Runtime;
-
-fn id_of(value: usize) -> zako_core::BufferId {
-    buffer_from_u64(value as u64)
-}
 
 /// Run `f` with a tree that matches the buffer's current version.
 pub(crate) fn with_tree<T>(
@@ -35,8 +31,8 @@ pub(crate) fn with_tree<T>(
     buffer: usize,
     f: impl FnOnce(&Tree, &str, usize, &Buffer) -> T,
 ) -> Result<Option<T>, SteelErr> {
+    let id = visible_buffer_id(rt, buffer)?;
     let editor = rt.editor.lock();
-    let id = id_of(buffer);
     let tab_width = editor.options.tab_width;
     let Some(handle) = editor.buffer(id).ok() else {
         return Err(err("no such buffer"));

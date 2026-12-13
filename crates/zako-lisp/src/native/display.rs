@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::ids::buffer_from_u64;
 
+use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
@@ -167,9 +167,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%set-mode-name!", |rt| {
         move |id: usize, name: String| -> Result<(), SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
-                .buffer_mut(buffer_from_u64(id as u64))
+                .buffer_mut(id)
                 .map_err(core_err)?
                 .mode_name = name;
             Ok(())
@@ -196,9 +197,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%buffer-diagnostics-count", |rt| {
         move |id: usize| -> Result<usize, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
             let buffer = editor
-                .buffer(buffer_from_u64(id as u64))
+                .buffer(id)
                 .map_err(|_| err("no such buffer"))?;
             Ok(buffer.diagnostics.len())
         }
