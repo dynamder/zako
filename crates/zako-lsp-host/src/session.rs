@@ -15,6 +15,7 @@ use crossbeam_channel::{Sender, unbounded};
 use parking_lot::Mutex;
 use ropey::Rope;
 use serde_json::{Value, json};
+use zako_core::ids::BufferId;
 use zako_core::pos::SourcePos;
 use zako_core::{Buffer, Diagnostic, Editor};
 use zako_lang::profile::ServerSpec;
@@ -698,6 +699,9 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     let decoded = String::from_utf8(bytes).ok()?;
+    if decoded.is_empty() || decoded.contains('\0') {
+        return None;
+    }
     // `/D:/...` (from `file:///D:/...`) drops the leading slash; `/home/...` keeps it.
     let decoded = if decoded.len() > 2
         && decoded.as_bytes()[0] == b'/'
@@ -711,6 +715,74 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(
         decoded.replace('/', std::path::MAIN_SEPARATOR_STR),
     ))
+}
+
+/// Resolve `path` against an already canonical `root`, normalizing it and
+/// requiring the result to stay inside the workspace. A missing file resolves
+/// through its canonical parent so callers can address paths that do not exist
+/// yet. Invalid, relative and non-normal input is rejected instead of being
+/// turned into a bogus buffer.
+pub(crate) fn resolve_in_workspace(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() || path.to_string_lossy().contains('\0') || !path.is_absolute() {
+        return Err(format!("invalid path: {}", path.display()));
+    }
+    let resolved = match canonical_path(path) {
+        Ok(path) => path,
+        Err(_) => {
+            let parent = path
+                .parent()
+                .ok_or_else(|| format!("invalid path: {}", path.display()))?;
+            let name = path
+                .file_name()
+                .ok_or_else(|| format!("invalid path: {}", path.display()))?;
+            canonical_path(parent)
+                .map_err(|error| format!("{}: {error}", parent.display()))?
+                .join(name)
+        }
+    };
+    if !resolved.starts_with(root) {
+        return Err(format!("path is outside the workspace: {}", path.display()));
+    }
+    Ok(resolved)
+}
+
+pub(crate) fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(strip_verbatim)
+}
+
+pub(crate) fn find_buffer_for_file(editor: &Editor, path: &Path) -> Option<BufferId> {
+    editor
+        .buffers()
+        .find(|(_, buffer)| {
+            buffer
+                .file
+                .as_deref()
+                .is_some_and(|file| same_file(file, path))
+        })
+        .map(|(id, _)| id)
+}
+
+fn same_file(first: &Path, second: &Path) -> bool {
+    first == second
+        || canonical_path(first)
+            .ok()
+            .is_some_and(|first| first == second)
+}
+
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path
 }
 
 fn hex_value(byte: u8) -> Option<u8> {
@@ -1005,6 +1077,28 @@ mod tests {
         let uri = path_to_uri(&path);
         assert_eq!(uri, "file:///home/%E4%BD%A0/x");
         assert_eq!(uri_to_path(&uri).expect("path"), path);
+    }
+
+    #[test]
+    fn uri_with_an_encoded_nul_is_rejected() {
+        assert!(uri_to_path("file:///tmp/nul%00name.txt").is_none());
+        assert_eq!(
+            uri_to_path("file:///tmp/plain.txt").expect("path"),
+            PathBuf::from("/tmp/plain.txt")
+        );
+    }
+
+    #[test]
+    fn workspace_paths_must_be_absolute_and_inside_the_root() {
+        let base = std::env::temp_dir().join(format!("zako-ws-{}", std::process::id()));
+        let root = base.join("root");
+        std::fs::create_dir_all(&root).expect("workspace root");
+        let root = canonical_path(&root).expect("canonical root");
+
+        assert!(resolve_in_workspace(&root, Path::new("relative.txt")).is_err());
+        assert!(resolve_in_workspace(&root, &root.join("new.txt")).is_ok());
+        assert!(resolve_in_workspace(&root, &root.join("../escape.txt")).is_err());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

@@ -188,6 +188,9 @@ impl Buffer {
         buffer
     }
 
+    /// Opens `path`, preserving its encoding, BOM and EOL style. A file whose
+    /// decoded text contains a NUL is opened read-only: editing it as text
+    /// would silently rewrite bytes the editor did not preserve.
     pub fn open(path: &Path) -> Result<Self> {
         let data = encoding::read_file(path)?;
         let name = path
@@ -199,6 +202,9 @@ impl Buffer {
         buffer.eol = data.eol;
         buffer.encoding = data.encoding;
         buffer.modified = false;
+        if data.binary {
+            buffer.set_read_only(true);
+        }
         buffer.disk = Some(DiskStamp::read(path)?);
         Ok(buffer)
     }
@@ -1830,6 +1836,9 @@ impl Buffer {
         self.delete_region(self.point, end, region).map(Some)
     }
 
+    /// Writes the buffer to its file. A buffer without unsaved edits is left
+    /// untouched, so an encoding or EOL style the editor cannot reproduce does
+    /// not rewrite the original bytes.
     pub fn save(&mut self) -> Result<usize> {
         self.save_checked(false)
     }
@@ -1849,6 +1858,9 @@ impl Buffer {
         self.ensure_projection_disjoint()?;
         if !force {
             self.ensure_disk_unchanged(&path)?;
+        }
+        if !self.modified && self.disk.is_some() {
+            return Ok(0);
         }
         let written = encoding::write_file(&path, &self.source_text(), self.eol, self.encoding)?;
         self.disk = Some(DiskStamp::read(&path)?);
@@ -2162,6 +2174,31 @@ mod tests {
         let reopened = Buffer::open(&path).unwrap();
         assert_eq!(reopened.text(), "za\nb\n");
         assert_eq!(reopened.eol, Eol::CrLf);
+    }
+
+    #[test]
+    fn unmodified_save_keeps_the_original_bytes() {
+        let dir = crate::test_support::dir("buffer-unmodified-save");
+        let path = dir.join("mixed.txt");
+        let original = b"a\r\nb\r\nc\nd";
+        std::fs::write(&path, original).unwrap();
+
+        let mut buffer = Buffer::open(&path).unwrap();
+        assert_eq!(buffer.save().unwrap(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn binary_files_open_read_only_and_are_not_rewritten() {
+        let dir = crate::test_support::dir("buffer-binary-save");
+        let path = dir.join("image.bin");
+        let original = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff];
+        std::fs::write(&path, original).unwrap();
+
+        let mut buffer = Buffer::open(&path).unwrap();
+        assert!(buffer.is_read_only());
+        assert_eq!(buffer.save().unwrap(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 
     #[test]

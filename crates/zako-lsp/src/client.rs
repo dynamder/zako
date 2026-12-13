@@ -1,18 +1,18 @@
 //! Child process + stdio transport + request correlation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde_json::{Value, json};
 
 use crate::id::ServerRequestId;
-use crate::jsonrpc::{ReadError, read_message, write_message};
+use crate::jsonrpc::{ReadError, encode_message, read_message};
 
 /// Everything needed to launch a language server.
 #[derive(Clone, Debug)]
@@ -55,10 +55,12 @@ pub enum Event {
 }
 
 struct Inner {
-    stdin: Mutex<Box<dyn Write + Send>>,
+    writer_tx: Sender<Vec<u8>>,
     child: Mutex<Option<Child>>,
     next_id: AtomicI64,
-    responses: Mutex<HashMap<i64, Result<Value, Value>>>,
+    /// Requests we sent and their answers, behind one lock so a response is
+    /// matched against a live request atomically.
+    correlation: Mutex<Correlation>,
     response_cv: Condvar,
     exited: AtomicBool,
     events_tx: Sender<Event>,
@@ -66,6 +68,26 @@ struct Inner {
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// Answer source for `workspace/configuration`.
     settings: Mutex<Value>,
+}
+
+#[derive(Default)]
+struct Correlation {
+    /// Ids of our own requests that have been sent but not answered. A response
+    /// is only accepted while its id is in here.
+    pending: HashSet<i64>,
+    responses: HashMap<i64, Result<Value, Value>>,
+}
+
+impl Inner {
+    fn send(&self, message: &Value) -> std::io::Result<()> {
+        let framed = encode_message(message)?;
+        self.writer_tx.send(framed).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "the language server is no longer accepting messages",
+            )
+        })
+    }
 }
 
 /// A running language server.
@@ -106,11 +128,12 @@ impl Client {
     /// Build a client over arbitrary streams. Used by the loop-back tests.
     pub fn from_io(reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>) -> Self {
         let (events_tx, events_rx) = unbounded();
+        let (writer_tx, writer_rx) = unbounded();
         let inner = Arc::new(Inner {
-            stdin: Mutex::new(writer),
+            writer_tx,
             child: Mutex::new(None),
             next_id: AtomicI64::new(1),
-            responses: Mutex::new(HashMap::new()),
+            correlation: Mutex::new(Correlation::default()),
             response_cv: Condvar::new(),
             exited: AtomicBool::new(false),
             events_tx,
@@ -124,6 +147,13 @@ impl Client {
             .name("zako-lsp-reader".to_string())
             .spawn(move || read_loop(reader_inner, reader))
             .expect("spawn lsp reader");
+        inner.threads.lock().unwrap().push(handle);
+
+        let writer_inner = Arc::downgrade(&inner);
+        let handle = std::thread::Builder::new()
+            .name("zako-lsp-writer".to_string())
+            .spawn(move || write_loop(writer_inner, writer, writer_rx))
+            .expect("spawn lsp writer");
         inner.threads.lock().unwrap().push(handle);
 
         Self { inner }
@@ -159,7 +189,11 @@ impl Client {
             "method": method,
             "params": params,
         });
-        self.send(&message)?;
+        self.inner.correlation.lock().unwrap().pending.insert(id);
+        if let Err(error) = self.inner.send(&message) {
+            self.inner.correlation.lock().unwrap().pending.remove(&id);
+            return Err(error);
+        }
         Ok(id)
     }
 
@@ -194,33 +228,36 @@ impl Client {
     }
 
     fn send(&self, message: &Value) -> std::io::Result<()> {
-        let mut stdin = self.inner.stdin.lock().unwrap();
-        write_message(&mut *stdin, message)
+        self.inner.send(message)
     }
 
     /// Wait for the response to `id`, buffering nothing else: notifications
-    /// stay in the event channel and other responses in the map.
+    /// stay in the event channel and other responses in the map. On timeout the
+    /// id stops being pending, so a late response can never be mistaken for a
+    /// future request.
     pub fn wait_response(&self, id: i64, timeout: Duration) -> Option<Result<Value, Value>> {
         let deadline = Instant::now() + timeout;
-        let mut responses = self.inner.responses.lock().unwrap();
+        let mut correlation = self.inner.correlation.lock().unwrap();
         loop {
-            if let Some(response) = responses.remove(&id) {
+            if let Some(response) = correlation.responses.remove(&id) {
                 return Some(response);
             }
             if self.inner.exited.load(Ordering::SeqCst) {
-                return None;
+                break;
             }
             let now = Instant::now();
             if now >= deadline {
-                return None;
+                break;
             }
             let (guard, _) = self
                 .inner
                 .response_cv
-                .wait_timeout(responses, deadline - now)
+                .wait_timeout(correlation, deadline - now)
                 .unwrap();
-            responses = guard;
+            correlation = guard;
         }
+        correlation.pending.remove(&id);
+        None
     }
 
     /// Non-blocking: everything the transport has produced since the last call.
@@ -253,6 +290,7 @@ impl Client {
             let _ = child.wait();
         }
         self.inner.exited.store(true, Ordering::SeqCst);
+        self.inner.correlation.lock().unwrap().pending.clear();
         self.inner.response_cv.notify_all();
     }
 }
@@ -283,6 +321,19 @@ fn read_loop(inner: Arc<Inner>, reader: Box<dyn Read + Send>) {
                 finish(&inner, format!("transport error: {error}"));
                 return;
             }
+        }
+    }
+}
+
+/// The only thread that touches the server's stdin, so a server that stops
+/// reading blocks this thread instead of every caller holding the write path.
+fn write_loop(inner: Weak<Inner>, mut writer: Box<dyn Write + Send>, rx: Receiver<Vec<u8>>) {
+    while let Ok(framed) = rx.recv() {
+        if let Err(error) = writer.write_all(&framed).and_then(|()| writer.flush()) {
+            if let Some(inner) = inner.upgrade() {
+                finish(&inner, format!("transport error: {error}"));
+            }
+            return;
         }
     }
 }
@@ -343,13 +394,16 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
             let Some(id) = id.as_i64() else {
                 return;
             };
+            let mut correlation = inner.correlation.lock().unwrap();
+            if !correlation.pending.remove(&id) {
+                return;
+            }
             let entry = match message.get("error") {
                 Some(error) => Err(error.clone()),
                 None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
             };
-            if let Ok(mut responses) = inner.responses.lock() {
-                responses.insert(id, entry);
-            }
+            correlation.responses.insert(id, entry);
+            drop(correlation);
             inner.response_cv.notify_all();
         }
         (None, None) => {}
@@ -357,9 +411,7 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
 }
 
 fn write_reply(inner: &Arc<Inner>, reply: &Value) {
-    if let Ok(mut stdin) = inner.stdin.lock() {
-        let _ = write_message(&mut *stdin, reply);
-    }
+    let _ = inner.send(reply);
 }
 
 fn reply_for(inner: &Arc<Inner>, method: &str, params: Option<&Value>) -> Value {
@@ -417,7 +469,7 @@ fn finish(inner: &Arc<Inner>, reason: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jsonrpc::read_message;
+    use crate::jsonrpc::{read_message, write_message};
     use std::io::pipe;
     use std::time::Duration;
 
