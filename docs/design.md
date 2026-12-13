@@ -201,9 +201,11 @@ pub struct Buffer {
   virtual 显示编辑（realize 因写 source 被拒）；`locked` 连 virtual 编辑也拒绝，
   用于手册/help 这类生成 buffer。`set-text` 是渲染内部操作，绕过模式。
 - 内部统一 `\n`，CRLF 读入时归一；裸 CR（classic Mac）保留在文本里并用
-  `Eol::Cr` 原样写回。保存按 `Eol` 转回 CRLF。混合 EOL 取主导 EOL，v1 不逐行保留。
-- 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK；
-  保存按原编码；BOM 保留。
+  `Eol::Cr` 写回，编辑插入的 LF 保存时转成 CR。混合 EOL 取主导 EOL，v1 不逐行保留。
+- 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK，
+  GBK 无法重新编码的文本按 GB18030 保存；BOM 保留。
+- 保存：无修改的 buffer 不写盘，字节保持原样；含 NUL 的文件以只读打开；普通文件
+  通过同目录临时文件原子替换，多硬链接文件改为原地写以保持所有链接看到新内容。
 - 位置统一 char index（Unicode scalar），不用 byte。`ropey` 的 char/byte 转换 O(log n)。
 - **编辑单位是 grapheme cluster**：cursor 移动、delete-char、选区、双击/三击都按
   grapheme；不能让 cursor 停在 ZWJ/组合字符中间。`unicode-segmentation` 负责切分。
