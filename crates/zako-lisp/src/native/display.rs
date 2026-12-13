@@ -147,11 +147,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%resize-frame!", |rt| {
-        move |width: usize, height: usize| {
+        move |width: i64, height: i64| -> Result<(), SteelErr> {
             rt.editor.lock().resize(
-                width.min(u16::MAX as usize) as u16,
-                height.min(u16::MAX as usize) as u16,
+                u16::try_from(width)
+                    .map_err(|_| err(format!("frame width out of range: {width}")))?,
+                u16::try_from(height)
+                    .map_err(|_| err(format!("frame height out of range: {height}")))?,
             );
+            Ok(())
         }
     });
     prim(engine, &rt, "%set-display-option!", |rt| {
@@ -185,12 +188,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-diagnostic-face!", |rt| {
-        move |severity: usize, face: usize| -> Result<(), SteelErr> {
+        move |severity: i64, face: i64| -> Result<(), SteelErr> {
             if !(1..=3).contains(&severity) {
                 return Err(err(format!("unknown severity: {severity}")));
             }
-            rt.editor.lock().options.diagnostic_faces[severity] =
-                Some(zako_core::FaceId(face as u16));
+            let face =
+                u16::try_from(face).map_err(|_| err(format!("face id out of range: {face}")))?;
+            rt.editor.lock().options.diagnostic_faces[severity as usize] =
+                Some(zako_core::FaceId(face));
             Ok(())
         }
     });

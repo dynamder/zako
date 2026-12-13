@@ -73,11 +73,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%overlay-remove", |rt| {
-        move |buffer: usize, id: usize| -> Result<bool, SteelErr> {
+        move |buffer: usize, id: i64| -> Result<bool, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
+            let id =
+                u32::try_from(id).map_err(|_| err(format!("overlay id out of range: {id}")))?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(buffer).map_err(core_err)?;
-            Ok(buffer.overlays.remove(id as u32))
+            Ok(buffer.overlays.remove(id))
         }
     });
     prim(engine, &rt, "%current-buffer", |rt| {
