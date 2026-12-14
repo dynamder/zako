@@ -166,10 +166,10 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - 启动早期设置 `STEEL_HOME` 到可写目录（`%LOCALAPPDATA%\zako\steel`），否则
   `Engine::new()` 会尝试创建 `%USERPROFILE%\.steel`。
 - `steel-core` pin `=0.8.3`，提交 `Cargo.lock`；API pre-1.0，升级要单独验证。
-- `%value->string` 格式化值：不含 box 且没有共享不可变容器的值沿用 Steel `Display`
-  （循环保持 `#n=` 标签）；其余值由 Rust 迭代渲染，回边写 `#<cycle>`、非循环复用写
-  `#<shared>`，深度上限 128，避免 Steel 0.8.3 在重复 box 上 panic、深 box 链栈溢出或
-  把共享列表/向量/哈希表展开成指数输出。
+- `%value->string` 格式化值：含 box、环、共享引用或 HashMap/HashSet 的值由 Rust
+  迭代渲染，回边写 `#<cycle>`、非循环复用写 `#<shared>`，深度上限 128；其余值沿用
+  Steel `Display`。这避免 Steel 0.8.3 在重复 box 上 panic、深链栈溢出、HashMap/
+  HashSet 走 `Debug` 绕过深度与环检测，以及把共享 DAG 展开成指数输出。
 
 ## 4. 对象模型
 
@@ -200,7 +200,9 @@ pub struct Buffer {
 }
 ```
 
-- ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
+- ID 用 slotmap generational key，Scheme 拿到 `u64` handle；解码只接受 `key_to_u64`
+  产出的规范编码，kill 后的旧 handle、伪造或负 id 都按缺失对象报 `no such <kind>: <id>`；
+  区域操作引用缺失 span 同样报 `no such virtual span`。位置参数保持 core 的 clamp/范围语义。
 - Buffer 名唯一：`create_buffer` 与 `rename_buffer` 遇到同名时追加 `<2>`、`<3>` 后缀；
   重命名自己的当前名字不加后缀，`find_buffer_by_name` 因此无歧义。
 - buffer 编辑模式分三档：`writable` 全允许；`read-only` 拒绝 source 编辑、允许
@@ -220,7 +222,8 @@ pub struct Buffer {
 - Marker 保留 insertion type；overlay 的几何/face id 在 Rust，`help-echo`/`keymap`
   等属性在 Scheme 表里按 overlay id 关联。
 - 显示选项（tab-width、truncate-lines）由 Scheme 通过一个小的 Rust-side
-  `DisplayOptions` 设置；Rust 不存 Scheme 值。
+  `DisplayOptions` 设置；Rust 不存 Scheme 值。负值或越界参数报错（frame 宽高上限 1024），
+  diagnostic face id 必须对应已注册的 face。
 
 ## 5. TUI 前端
 
