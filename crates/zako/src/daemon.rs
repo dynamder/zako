@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+const QUIT_GRACE: Duration = Duration::from_secs(3);
+
 use crossbeam_channel::{Sender, unbounded};
 use parking_lot::Mutex;
 use zako_core::ClientId;
@@ -13,7 +15,7 @@ use zako_core::Editor;
 use zako_lisp::{OwnerOptions, OwnerSession};
 use zako_protocol::transport::{Connection, Listener, is_frame_too_large, read_frame, write_frame};
 use zako_protocol::{
-    ClientEnvelope, ClientMessage, ClientRole, QueryResult, ReplyRoutes, RouteMessage,
+    ClientEnvelope, ClientMessage, ClientRole, QueryResult, ReplyRoutes, RoleClaim, RouteMessage,
     ServerEnvelope, ServerMessage, SessionId, probe_daemon,
 };
 use zako_render::RenderSlot;
@@ -37,6 +39,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
             load_init: true,
             cwd: None,
             extensions: crate::extensions(),
+            tui_only_quit: true,
         },
     )?;
     let OwnerSession {
@@ -66,6 +69,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         waiting,
         quit,
         interrupt,
+        quit_watchdog: Arc::new(AtomicBool::new(false)),
     };
     let next_client = AtomicU64::new(1);
     loop {
@@ -100,6 +104,7 @@ struct Clients {
     waiting: Arc<AtomicBool>,
     quit: Arc<AtomicBool>,
     interrupt: zako_lisp::InterruptFn,
+    quit_watchdog: Arc<AtomicBool>,
 }
 
 impl Clients {
@@ -145,6 +150,7 @@ impl Clients {
         let waiting = self.waiting.clone();
         let quit = self.quit.clone();
         let interrupt = self.interrupt.clone();
+        let quit_watchdog = self.quit_watchdog.clone();
         std::thread::Builder::new()
             .name(format!("zako-reader-{}", id.0))
             .spawn(move || {
@@ -153,16 +159,15 @@ impl Clients {
                     // Answered here, not by the owner, so liveness still
                     // holds while a long command owns the session.
                     if matches!(&envelope.body, ClientMessage::Probe) {
-                        let pong = ServerEnvelope {
+                        let _ = outbound.send(RouteMessage::Message(ServerEnvelope {
                             session: SessionId(0),
                             body: ServerMessage::Pong {
                                 pid: std::process::id(),
                             },
-                        };
-                        let _ = outbound.send(RouteMessage::Message(pong));
+                        }));
                         continue;
                     }
-                    if !handle_reader_message(
+                    match handle_reader_message(
                         &routes,
                         &waiting,
                         &quit,
@@ -170,7 +175,20 @@ impl Clients {
                         id,
                         &envelope.body,
                     ) {
-                        continue;
+                        ReaderAction::Forward => {}
+                        ReaderAction::Drop => continue,
+                        ReaderAction::Status(message) => {
+                            let _ = outbound.send(RouteMessage::Message(status_envelope(message)));
+                            continue;
+                        }
+                        ReaderAction::Reject(message) => {
+                            let _ = outbound.send(RouteMessage::Message(status_envelope(message)));
+                            let _ = outbound.send(RouteMessage::Close);
+                            break;
+                        }
+                        ReaderAction::Quit => {
+                            start_quit_watchdog(&quit_watchdog);
+                        }
                     }
                     let envelope = ClientEnvelope {
                         session: SessionId(0),
@@ -192,6 +210,22 @@ impl Clients {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ReaderAction {
+    Forward,
+    Drop,
+    Status(String),
+    Reject(String),
+    Quit,
+}
+
+fn status_envelope(message: String) -> ServerEnvelope {
+    ServerEnvelope {
+        session: SessionId(0),
+        body: ServerMessage::Status(message),
+    }
+}
+
 fn handle_reader_message(
     routes: &ReplyRoutes,
     waiting: &AtomicBool,
@@ -199,29 +233,62 @@ fn handle_reader_message(
     interrupt: &dyn Fn(),
     id: ClientId,
     body: &ClientMessage,
-) -> bool {
+) -> ReaderAction {
     match body {
+        ClientMessage::Attach { role, .. } => {
+            let attached = ServerEnvelope {
+                session: SessionId(0),
+                body: ServerMessage::Attached {
+                    client: id,
+                    session: SessionId(0),
+                },
+            };
+            match routes.claim_role(id, *role, attached) {
+                RoleClaim::Claimed | RoleClaim::AlreadyClaimed | RoleClaim::Unavailable => {
+                    ReaderAction::Forward
+                }
+                RoleClaim::TuiConflict => {
+                    ReaderAction::Reject("only one TUI client is allowed".to_string())
+                }
+            }
+        }
         // Mirror the in-process client: only interrupt while
         // the owner is busy. An idle owner handles C-g as a key.
         ClientMessage::Interrupt => {
-            if routes.role_of(id).is_some() && !waiting.load(Ordering::SeqCst) {
+            if routes.role_of(id).is_none() {
+                return ReaderAction::Status("attach before interrupting".to_string());
+            }
+            if !waiting.load(Ordering::SeqCst) {
                 interrupt();
             }
-            false
+            ReaderAction::Drop
         }
         ClientMessage::Detach => {
             routes.clear_role(id);
-            true
+            ReaderAction::Forward
         }
         // A TUI quit must unblock a spinning eval: the owner
         // cannot read its mailbox while Scheme is running.
         ClientMessage::Quit if routes.role_of(id) == Some(ClientRole::Tui) => {
             quit.store(true, Ordering::SeqCst);
             interrupt();
-            true
+            ReaderAction::Quit
         }
-        _ => true,
+        _ => ReaderAction::Forward,
     }
+}
+
+fn start_quit_watchdog(started: &AtomicBool) {
+    if started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("zako-quit-watch".to_string())
+        .spawn(|| {
+            std::thread::sleep(QUIT_GRACE);
+            std::process::exit(0);
+        })
+        .expect("spawn quit watchdog");
 }
 
 /// Replace an oversized reply with a protocol error the client can display.
@@ -312,7 +379,7 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
         };
 
-        let forwarded = handle_reader_message(
+        let action = handle_reader_message(
             &routes,
             &waiting,
             &quit,
@@ -321,7 +388,7 @@ mod tests {
             &ClientMessage::Quit,
         );
 
-        assert!(forwarded);
+        assert_eq!(action, ReaderAction::Quit);
         assert!(quit.load(Ordering::SeqCst));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
@@ -336,24 +403,108 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
         };
 
-        assert!(handle_reader_message(
-            &routes,
-            &waiting,
-            &quit,
-            &interrupt,
-            id,
-            &ClientMessage::Detach,
-        ));
+        assert_eq!(
+            handle_reader_message(
+                &routes,
+                &waiting,
+                &quit,
+                &interrupt,
+                id,
+                &ClientMessage::Detach,
+            ),
+            ReaderAction::Forward
+        );
         assert_eq!(routes.role_of(id), None);
-        assert!(handle_reader_message(
-            &routes,
-            &waiting,
-            &quit,
-            &interrupt,
-            id,
-            &ClientMessage::Quit,
-        ));
+        assert_eq!(
+            handle_reader_message(
+                &routes,
+                &waiting,
+                &quit,
+                &interrupt,
+                id,
+                &ClientMessage::Quit,
+            ),
+            ReaderAction::Forward
+        );
         assert!(!quit.load(Ordering::SeqCst));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn unattached_interrupt_reports_a_status() {
+        let routes = ReplyRoutes::new();
+        let (sender, _receiver) = unbounded();
+        let id = ClientId(3);
+        routes.register(id, sender);
+        let waiting = AtomicBool::new(true);
+        let quit = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let interrupt = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let action = handle_reader_message(
+            &routes,
+            &waiting,
+            &quit,
+            &interrupt,
+            id,
+            &ClientMessage::Interrupt,
+        );
+
+        assert_eq!(
+            action,
+            ReaderAction::Status("attach before interrupting".to_string())
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn attach_claims_the_role_and_rejects_a_second_tui() {
+        let routes = ReplyRoutes::new();
+        let (first_tx, first_rx) = unbounded();
+        let (second_tx, _second_rx) = unbounded();
+        routes.register(ClientId(1), first_tx);
+        routes.register(ClientId(2), second_tx);
+        let waiting = AtomicBool::new(false);
+        let quit = AtomicBool::new(false);
+        let interrupt = || {};
+        let attach = |role| ClientMessage::Attach {
+            role,
+            cwd: PathBuf::from("."),
+            name: "test".to_string(),
+        };
+
+        assert_eq!(
+            handle_reader_message(
+                &routes,
+                &waiting,
+                &quit,
+                &interrupt,
+                ClientId(1),
+                &attach(ClientRole::Tui),
+            ),
+            ReaderAction::Forward
+        );
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+        assert!(matches!(
+            first_rx.try_recv(),
+            Ok(RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Attached { .. },
+                ..
+            }))
+        ));
+        assert_eq!(
+            handle_reader_message(
+                &routes,
+                &waiting,
+                &quit,
+                &interrupt,
+                ClientId(2),
+                &attach(ClientRole::Tui),
+            ),
+            ReaderAction::Reject("only one TUI client is allowed".to_string())
+        );
+        assert_eq!(routes.role_of(ClientId(2)), None);
     }
 }

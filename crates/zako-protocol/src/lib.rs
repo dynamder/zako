@@ -62,6 +62,14 @@ struct Route {
     role: Option<ClientRole>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleClaim {
+    Claimed,
+    AlreadyClaimed,
+    TuiConflict,
+    Unavailable,
+}
+
 impl ReplyRoutes {
     pub fn new() -> Self {
         Self::default()
@@ -76,6 +84,38 @@ impl ReplyRoutes {
     pub fn set_role(&self, client: ClientId, role: ClientRole) {
         if let Some(route) = self.clients.lock().get_mut(&client) {
             route.role = Some(role);
+        }
+    }
+
+    /// Claim an unset role for `client` and send the handshake reply before
+    /// the role becomes visible to other senders, so frames cannot overtake it.
+    pub fn claim_role(
+        &self,
+        client: ClientId,
+        role: ClientRole,
+        attached: ServerEnvelope,
+    ) -> RoleClaim {
+        let mut clients = self.clients.lock();
+        let Some(route) = clients.get(&client) else {
+            return RoleClaim::Unavailable;
+        };
+        if route.role.is_some() {
+            return RoleClaim::AlreadyClaimed;
+        }
+        if role == ClientRole::Tui
+            && clients
+                .values()
+                .any(|route| route.role == Some(ClientRole::Tui))
+        {
+            return RoleClaim::TuiConflict;
+        }
+        let route = clients.get_mut(&client).expect("route checked above");
+        route.role = Some(role);
+        if route.sender.send(RouteMessage::Message(attached)).is_ok() {
+            RoleClaim::Claimed
+        } else {
+            route.role = None;
+            RoleClaim::Unavailable
         }
     }
 
@@ -362,6 +402,47 @@ mod tests {
             }))
         ));
         assert!(!routes.send(ClientId(3), status_message()));
+    }
+
+    #[test]
+    fn claim_role_sends_the_handshake_and_rejects_a_second_tui() {
+        let routes = ReplyRoutes::new();
+        let (tui_tx, tui_rx) = crossbeam_channel::unbounded();
+        let (cli_tx, _cli_rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), tui_tx);
+        routes.register(ClientId(2), cli_tx);
+        let attached = || ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Attached {
+                client: ClientId(1),
+                session: SessionId(0),
+            },
+        };
+
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached()),
+            RoleClaim::Claimed
+        );
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+        assert!(matches!(
+            tui_rx.try_recv(),
+            Ok(RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Attached { .. },
+                ..
+            }))
+        ));
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Cli, attached()),
+            RoleClaim::AlreadyClaimed
+        );
+        assert_eq!(
+            routes.claim_role(ClientId(2), ClientRole::Tui, attached()),
+            RoleClaim::TuiConflict
+        );
+        assert_eq!(
+            routes.claim_role(ClientId(3), ClientRole::Cli, attached()),
+            RoleClaim::Unavailable
+        );
     }
 
     fn status_message() -> ServerEnvelope {

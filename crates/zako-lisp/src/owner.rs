@@ -35,6 +35,7 @@ pub struct OwnerOptions {
     pub cwd: Option<PathBuf>,
     /// Host services installed before the Scheme core loads.
     pub extensions: Extensions,
+    pub tui_only_quit: bool,
 }
 
 pub struct HeadlessOptions {
@@ -177,6 +178,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
         options.extensions.clone(),
     );
+    runtime.set_tui_only_quit(options.tui_only_quit);
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::bootstrap(&runtime, options.core_dir.as_deref())?;
     let controller = engine.get_thread_state_controller();

@@ -98,6 +98,7 @@ pub struct Runtime {
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
+    tui_only_quit: AtomicBool,
     /// Async work owned by the session. Handles stay here until awaited or
     /// taken, so Scheme only ever sees ids.
     tasks: Mutex<HashMap<u64, Arc<Task>>>,
@@ -147,6 +148,7 @@ impl Runtime {
             current_client: Mutex::new(None),
             eval_context: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
+            tui_only_quit: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
@@ -444,17 +446,20 @@ impl Runtime {
             let mut editor = self.editor.lock();
             editor.create_client_buffer(id, &format!(" *client-{}*", id.0))
         };
+        let reader_claimed = self.reply_routes.role_of(id) == Some(role);
         self.clients
             .lock()
             .insert(id, ClientState { role, context, cwd });
         self.reply_routes.set_role(id, role);
-        self.send_to(
-            Some(id),
-            ServerMessage::Attached {
-                client: id,
-                session: SessionId(0),
-            },
-        );
+        if !reader_claimed {
+            self.send_to(
+                Some(id),
+                ServerMessage::Attached {
+                    client: id,
+                    session: SessionId(0),
+                },
+            );
+        }
     }
 
     fn detach_client(&self, id: ClientId) {
@@ -647,6 +652,30 @@ impl Runtime {
         if let Some(request) = request {
             self.reply(request.client, request.id, result);
         }
+    }
+
+    pub fn set_tui_only_quit(&self, enabled: bool) {
+        self.tui_only_quit.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn try_quit(&self) -> Result<(), String> {
+        if self.tui_only_quit.load(Ordering::SeqCst) {
+            let viewer = self
+                .eval_context
+                .lock()
+                .map(|context| context.client)
+                .or_else(|| *self.current_client.lock());
+            if viewer.is_some_and(|client| {
+                self.clients
+                    .lock()
+                    .get(&client)
+                    .is_some_and(|state| state.role == ClientRole::Cli)
+            }) {
+                return Err("quit is TUI-only".to_string());
+            }
+        }
+        self.request_quit();
+        Ok(())
     }
 
     pub fn request_quit(&self) {
@@ -1015,6 +1044,32 @@ mod tests {
 
         assert_eq!(rt.client_role(Some(ClientId(1))), Some(ClientRole::Tui));
         assert_eq!(rt.client_role(Some(ClientId(2))), None);
+    }
+
+    #[test]
+    fn tui_only_quit_rejects_cli_eval_but_allows_tui_input() {
+        let rt = runtime();
+        rt.set_tui_only_quit(true);
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Eval {
+                id: 1,
+                source: "(%quit!)".to_string(),
+            },
+        });
+        assert!(rt.begin_client_eval().expect("eval context"));
+        assert_eq!(
+            rt.try_quit().expect_err("cli eval must not quit"),
+            "quit is TUI-only"
+        );
+        assert!(!rt.is_quit());
+        rt.end_client_eval();
+
+        attach(&rt, ClientId(2), ClientRole::Tui);
+        rt.try_quit().expect("direct quit remains allowed");
+        assert!(rt.is_quit());
     }
 
     #[test]
