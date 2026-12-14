@@ -7,12 +7,11 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, CharRange, RealPos};
 use zako_core::{Bias, Buffer, Region};
 
 use super::register::prim;
-use super::{core_err, err, n, s, vector};
+use super::{buffer_id, core_err, err, n, s, usize_arg, vector};
 use crate::runtime::Runtime;
 use crate::search::{self, SearchMode};
 
@@ -24,7 +23,7 @@ enum Direction {
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%buffer-search-forward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -41,7 +40,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-backward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -58,7 +57,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-forward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -75,7 +74,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-backward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -92,13 +91,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-all", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
               case_sensitive: bool,
-              limit: usize|
+              limit: i64|
               -> Result<SteelVal, SteelErr> {
+            let limit = usize_arg("search limit", limit)?;
             search_all(
                 &rt,
                 buffer,
@@ -111,13 +111,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-all", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
               case_sensitive: bool,
-              limit: usize|
+              limit: i64|
               -> Result<SteelVal, SteelErr> {
+            let limit = usize_arg("search limit", limit)?;
             search_all(
                 &rt,
                 buffer,
@@ -130,16 +131,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-regexp-groups", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
               case_sensitive: bool|
               -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let target = editor
-                .buffer(buffer_from_u64(buffer as u64))
-                .map_err(core_err)?;
+            let target = editor.buffer(buffer_id(buffer)?).map_err(core_err)?;
             let text = target
                 .region_substring(
                     CharPos::new(start),
@@ -159,7 +158,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
 
 fn search(
     rt: &Runtime,
-    buffer: usize,
+    buffer: i64,
     start: usize,
     query: &str,
     case_sensitive: bool,
@@ -167,9 +166,7 @@ fn search(
     direction: Direction,
 ) -> Result<SteelVal, SteelErr> {
     let editor = rt.editor.lock();
-    let target = editor
-        .buffer(buffer_from_u64(buffer as u64))
-        .map_err(core_err)?;
+    let target = editor.buffer(buffer_id(buffer)?).map_err(core_err)?;
     let found = match target.point_region() {
         Region::Real => {
             let Some(from) = target.real_of_display(CharPos::new(start)) else {
@@ -263,14 +260,14 @@ fn search_real(
 
 fn search_all(
     rt: &Runtime,
-    buffer: usize,
+    buffer: i64,
     range: std::ops::Range<usize>,
     query: &str,
     case_sensitive: bool,
     mode: SearchMode,
     limit: usize,
 ) -> Result<SteelVal, SteelErr> {
-    let id = buffer_from_u64(buffer as u64);
+    let id = buffer_id(buffer)?;
     let editor = rt.editor.lock();
     let target = editor.buffer(id).map_err(core_err)?;
     let found: Vec<CharRange> = match target.point_region() {

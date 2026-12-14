@@ -14,7 +14,6 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::Buffer;
-use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, SourcePos};
 use zako_core::virtuals::Bias;
 use zako_lang::Tree;
@@ -22,25 +21,19 @@ use zako_lang::nav::NodeRange;
 use zako_lang::{indent, nav};
 
 use super::register::prim;
-use super::{b, err, i, n, s, vector};
+use super::{b, buffer_id, core_err, err, i, n, s, vector};
 use crate::runtime::Runtime;
-
-fn id_of(value: usize) -> zako_core::BufferId {
-    buffer_from_u64(value as u64)
-}
 
 /// Run `f` with a tree that matches the buffer's current version.
 pub(crate) fn with_tree<T>(
     rt: &Arc<Runtime>,
-    buffer: usize,
+    buffer: i64,
     f: impl FnOnce(&Tree, &str, usize, &Buffer) -> T,
 ) -> Result<Option<T>, SteelErr> {
+    let id = buffer_id(buffer)?;
     let editor = rt.editor.lock();
-    let id = id_of(buffer);
     let tab_width = editor.options.tab_width;
-    let Some(handle) = editor.buffer(id).ok() else {
-        return Err(err("no such buffer"));
-    };
+    let handle = editor.buffer(id).map_err(core_err)?;
     rt.lang
         .lock()
         .with_tree(id, handle, |tree, text| f(tree, text, tab_width, handle))
@@ -91,7 +84,7 @@ fn display_range(buffer: &Buffer, range: NodeRange) -> SteelVal {
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-indent-context", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let context = with_tree(&rt, buffer, |tree, text, tab_width, handle| {
                 source_position(handle, position)
                     .map(|position| indent::context(tree, text, position, tab_width))
@@ -117,7 +110,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%tree-node-range", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let range = with_tree(&rt, buffer, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(
@@ -130,7 +123,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%tree-node-parent", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let range = with_tree(&rt, buffer, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(
@@ -143,7 +136,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%tree-node-kind", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let kind = with_tree(&rt, buffer, |tree, text, _, handle| {
                 source_position(handle, position)
                     .map(|position| nav::kind_at(tree, text, position).unwrap_or_default())
@@ -154,7 +147,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%tree-forward-node", |rt| {
-        move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<usize, SteelErr> {
             let moved = with_tree(&rt, buffer, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(
@@ -167,7 +160,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%tree-backward-node", |rt| {
-        move |buffer: usize, position: usize| -> Result<usize, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<usize, SteelErr> {
             let moved = with_tree(&rt, buffer, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(

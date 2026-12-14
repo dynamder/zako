@@ -8,7 +8,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::key_to_u64;
 
 use super::register::prim;
-use super::{core_err, err, missing_id, n, s, vector};
+use super::{core_err, err, missing_id, n, s, usize_arg, vector};
 use crate::runtime::Runtime;
 use crate::task::{TaskResult, WaitOutcome};
 
@@ -22,14 +22,15 @@ fn task_exists(rt: &Runtime, id: u64) -> bool {
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%task-spawn-sleep", |rt| {
-        move |ms: usize| -> usize {
+        move |ms: i64| -> Result<usize, SteelErr> {
+            let ms = usize_arg("sleep duration", ms)?;
             let (id, _task) = rt.start_task("sleep");
             let runtime = rt.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(ms as u64));
                 runtime.finish_task(id, TaskResult::Done);
             });
-            id as usize
+            Ok(id as usize)
         }
     });
     prim(engine, &rt, "%task-await", |rt| {

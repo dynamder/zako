@@ -8,31 +8,27 @@ use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::BufferEditMode;
 use zako_core::encoding::Eol;
-use zako_core::ids::{buffer_from_u64, key_to_u64};
+use zako_core::ids::key_to_u64;
 use zako_core::marker::InsertionType;
 use zako_core::pos::CharPos;
 
 use super::register::prim;
-use super::{core_err, err, n, vector};
+use super::{buffer_id, core_err, err, missing_id, n, vector};
 use crate::runtime::Runtime;
-
-fn id_of(value: usize) -> zako_core::BufferId {
-    buffer_from_u64(value as u64)
-}
 
 /// Resolve an id coming from Scheme, rejecting buffers the current viewer may
 /// not see. A guessed id must behave like an id that does not exist.
-pub(super) fn visible_buffer_id(rt: &Runtime, id: usize) -> Result<zako_core::BufferId, SteelErr> {
-    let buffer = id_of(id);
+pub(super) fn visible_buffer_id(rt: &Runtime, id: i64) -> Result<zako_core::BufferId, SteelErr> {
+    let buffer = buffer_id(id)?;
     if !rt.buffer_visible_to_current(buffer) {
-        return Err(err("no such buffer"));
+        return Err(missing_id("buffer", id));
     }
     Ok(buffer)
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-buffer-language!", |rt| {
-        move |buffer: usize, language: String| -> Result<(), SteelErr> {
+        move |buffer: i64, language: String| -> Result<(), SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(buffer).map_err(core_err)?;
@@ -47,7 +43,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%overlay-add", |rt| {
-        move |buffer: usize, start: usize, end: usize, face: String| -> Result<usize, SteelErr> {
+        move |buffer: i64, start: usize, end: usize, face: String| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let mut editor = rt.editor.lock();
             let face = editor
@@ -64,7 +60,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%overlay-clear", |rt| {
-        move |buffer: usize| -> Result<(), SteelErr> {
+        move |buffer: i64| -> Result<(), SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(buffer).map_err(core_err)?;
@@ -73,7 +69,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%overlay-remove", |rt| {
-        move |buffer: usize, id: i64| -> Result<bool, SteelErr> {
+        move |buffer: i64, id: i64| -> Result<bool, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id =
                 u32::try_from(id).map_err(|_| err(format!("overlay id out of range: {id}")))?;
@@ -86,13 +82,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move || -> usize { key_to_u64(rt.current_buffer_id()) as usize }
     });
     prim(engine, &rt, "%focus-buffer", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
+        move |id: i64| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.focus_buffer(id).map_err(core_err)
         }
     });
     prim(engine, &rt, "%session-focus-buffer!", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
+        move |id: i64| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor.lock().focus_buffer(id).map_err(core_err)
         }
@@ -128,7 +124,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-kill", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
+        move |id: i64| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let viewer = rt.current_viewer();
             rt.editor
@@ -138,19 +134,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-name", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.name.clone())
         }
     });
     prim(engine, &rt, "%set-buffer-name!", |rt| {
-        move |id: usize, name: String| -> Result<(), SteelErr> {
+        move |id: i64, name: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor.lock().rename_buffer(id, &name).map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-file-name", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -164,7 +160,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-file-name!", |rt| {
-        move |id: usize, path: String| -> Result<(), SteelErr> {
+        move |id: i64, path: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -178,7 +174,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-insert!", |rt| {
-        move |id: usize, pos: usize, text: String| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize, text: String| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -189,7 +185,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-delete!", |rt| {
-        move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
+        move |id: i64, start: usize, end: usize| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -199,25 +195,25 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-text", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.text())
         }
     });
     prim(engine, &rt, "%buffer-length", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.len())
         }
     });
     prim(engine, &rt, "%buffer-point", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.point().get())
         }
     });
     prim(engine, &rt, "%set-buffer-point!", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let point = editor
@@ -232,7 +228,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-mark", |rt| {
-        move |id: usize| -> Result<i64, SteelErr> {
+        move |id: i64| -> Result<i64, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -245,7 +241,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-mark!", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -253,7 +249,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%clear-buffer-mark!", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
+        move |id: i64| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -264,7 +260,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-region", |rt| {
-        move |id: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
             let buffer = editor.buffer(id).map_err(core_err)?;
@@ -275,7 +271,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-substring", |rt| {
-        move |id: usize, start: usize, end: usize| -> Result<String, SteelErr> {
+        move |id: i64, start: usize, end: usize| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
             let buffer = editor.buffer(id).map_err(core_err)?;
@@ -286,13 +282,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-modified?", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.modified)
         }
     });
     prim(engine, &rt, "%buffer-mode-name", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -304,14 +300,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-modified!", |rt| {
-        move |id: usize, modified: bool| -> Result<(), SteelErr> {
+        move |id: i64, modified: bool| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor.lock().buffer_mut(id).map_err(core_err)?.modified = modified;
             Ok(())
         }
     });
     prim(engine, &rt, "%buffer-read-only?", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -322,7 +318,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-edit-mode", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mode = rt.editor.lock().buffer(id).map_err(core_err)?.edit_mode();
             Ok(match mode {
@@ -334,7 +330,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-edit-mode!", |rt| {
-        move |id: usize, mode: String| -> Result<(), SteelErr> {
+        move |id: i64, mode: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mode = match mode.as_str() {
                 "writable" => BufferEditMode::Writable,
@@ -351,7 +347,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-read-only!", |rt| {
-        move |id: usize, read_only: bool| -> Result<(), SteelErr> {
+        move |id: i64, read_only: bool| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -362,7 +358,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-set-text!", |rt| {
-        move |id: usize, text: String| -> Result<(), SteelErr> {
+        move |id: i64, text: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -373,13 +369,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-line-count", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.line_count())
         }
     });
     prim(engine, &rt, "%buffer-line-text", |rt| {
-        move |id: usize, line: usize| -> Result<String, SteelErr> {
+        move |id: i64, line: usize| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -390,7 +386,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-line-bounds", |rt| {
-        move |id: usize, line: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, line: usize| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
             let buffer = editor.buffer(id).map_err(core_err)?;
@@ -399,7 +395,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-char-line", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -410,7 +406,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-char-col", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -421,7 +417,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-display-col", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
             let tab_width = editor.options.tab_width;
@@ -433,7 +429,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-prev-boundary", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -445,7 +441,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-next-boundary", |rt| {
-        move |id: usize, pos: usize| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -457,7 +453,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-graphemes!", |rt| {
-        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+        move |id: i64, delta: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
             let mut editor = rt.editor.lock();
@@ -466,7 +462,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-vertical!", |rt| {
-        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+        move |id: i64, delta: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
             let mut editor = rt.editor.lock();
@@ -476,7 +472,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-word!", |rt| {
-        move |id: usize, direction: i64| -> Result<usize, SteelErr> {
+        move |id: i64, direction: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let direction = if direction < 0 { -1 } else { 1 };
             let mut editor = rt.editor.lock();
@@ -485,7 +481,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-graphemes-display!", |rt| {
-        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+        move |id: i64, delta: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
             let mut editor = rt.editor.lock();
@@ -494,7 +490,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-vertical-display!", |rt| {
-        move |id: usize, delta: i64| -> Result<usize, SteelErr> {
+        move |id: i64, delta: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let delta = delta.clamp(-1_000_000, 1_000_000) as isize;
             let mut editor = rt.editor.lock();
@@ -504,7 +500,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-move-word-display!", |rt| {
-        move |id: usize, direction: i64| -> Result<usize, SteelErr> {
+        move |id: i64, direction: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let direction = if direction < 0 { -1 } else { 1 };
             let mut editor = rt.editor.lock();
@@ -513,7 +509,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-beginning-of-line!", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             Ok(editor
@@ -524,14 +520,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-end-of-line!", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             Ok(editor.buffer_mut(id).map_err(core_err)?.end_of_line().get())
         }
     });
     prim(engine, &rt, "%buffer-delete-backward!", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -542,7 +538,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-delete-forward!", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -553,7 +549,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-undo!", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             Ok(editor
@@ -565,7 +561,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-redo!", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             Ok(editor
@@ -577,7 +573,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%undo-boundary!", |rt| {
-        move |id: usize| -> Result<(), SteelErr> {
+        move |id: i64| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -588,19 +584,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-save!", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor.lock().save_buffer(id).map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-save-force!", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor.lock().save_buffer_force(id).map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-stale?", |rt| {
-        move |id: usize| -> Result<bool, SteelErr> {
+        move |id: i64| -> Result<bool, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -611,7 +607,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-save-as!", |rt| {
-        move |id: usize, path: String| -> Result<usize, SteelErr> {
+        move |id: i64, path: String| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
@@ -620,7 +616,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-insert-file!", |rt| {
-        move |id: usize, path: String| -> Result<usize, SteelErr> {
+        move |id: i64, path: String| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let mut editor = rt.editor.lock();
             let buffer = editor.buffer_mut(id).map_err(core_err)?;
@@ -628,7 +624,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-eol", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -641,7 +637,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-buffer-eol!", |rt| {
-        move |id: usize, value: String| -> Result<(), SteelErr> {
+        move |id: i64, value: String| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let eol = Eol::from_name(&value).ok_or_else(|| err(format!("unknown eol: {value}")))?;
             rt.editor.lock().buffer_mut(id).map_err(core_err)?.eol = eol;
@@ -649,7 +645,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-encoding", |rt| {
-        move |id: usize| -> Result<String, SteelErr> {
+        move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             Ok(rt
                 .editor
@@ -662,7 +658,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-add-marker!", |rt| {
-        move |id: usize, pos: usize, after: bool| -> Result<usize, SteelErr> {
+        move |id: i64, pos: usize, after: bool| -> Result<usize, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;
             let insertion = if after {
                 InsertionType::After

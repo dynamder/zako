@@ -9,17 +9,16 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, CharRange};
 use zako_lang::profile::{LanguageProfile, ServerSpec};
 use zako_lang::query::QueryMatch;
 
 use super::register::prim;
-use super::{b, err, i, n, s, vector};
+use super::{b, buffer_id, err, i, n, s, vector};
 use crate::runtime::Runtime;
 
-fn id_of(value: usize) -> zako_core::BufferId {
-    buffer_from_u64(value as u64)
+fn id_of(value: i64) -> Result<zako_core::BufferId, SteelErr> {
+    buffer_id(value)
 }
 
 fn items(value: &SteelVal) -> Result<Vec<SteelVal>, SteelErr> {
@@ -244,14 +243,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%query-run", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               name: String,
               source: String,
               start: isize,
               end: isize|
               -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let range = if start >= 0 && end > start {
                 Some(CharRange::new(
@@ -276,9 +275,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%injections", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let injections = rt
                 .lang
@@ -301,9 +300,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%folds", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let folds = rt
                 .lang
@@ -320,9 +319,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%textobjects", |rt| {
-        move |buffer: usize, position: isize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: isize| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let objects = rt
                 .lang
@@ -353,13 +352,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%textobject-at", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               position: usize,
               object: String,
               inner: bool|
               -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let objects = rt
                 .lang
@@ -389,9 +388,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%symbols", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let symbols = rt
                 .lang
@@ -421,9 +420,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%symbol-at", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let symbols = rt
                 .lang
@@ -448,9 +447,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%syntax-errors", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let diagnostics = rt
                 .lang
@@ -499,9 +498,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%language-id", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            let id = id_of(buffer);
+            let id = id_of(buffer)?;
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let profile = rt.lang.lock().profile_for_buffer(handle);
             Ok(profile

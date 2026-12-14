@@ -160,4 +160,14 @@ mod tests {
         assert!(!task.finish(TaskResult::Done));
         assert_eq!(task.take(), Some(TaskResult::Cancelled));
     }
+
+    #[test]
+    fn cancelling_a_finished_task_keeps_its_result() {
+        let task = Task::new("sleep");
+        assert!(task.finish(TaskResult::Done));
+        task.cancel();
+        task.cancel();
+        assert_eq!(task.status(), TaskStatus::Done);
+        assert_eq!(task.take(), Some(TaskResult::Done));
+    }
 }

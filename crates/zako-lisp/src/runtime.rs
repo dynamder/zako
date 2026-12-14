@@ -486,7 +486,13 @@ impl Runtime {
             Query::SnapshotVersion => QueryResult::Text(self.committed_version().to_string()),
             Query::BufferText { buffer, start, end } => {
                 let editor = self.editor.lock();
-                let buffer_id = buffer_from_u64(buffer);
+                let Some(buffer_id) = buffer_from_u64(buffer) else {
+                    return self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("no such buffer".to_string()),
+                    );
+                };
                 if !editor.buffer_visible_to(buffer_id, client) {
                     return self.reply(
                         client,

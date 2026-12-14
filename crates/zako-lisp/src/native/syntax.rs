@@ -19,7 +19,7 @@ use crate::runtime::Runtime;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%parse-partial-sexp", |rt| {
-        move |id: usize, to: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, to: usize| -> Result<SteelVal, SteelErr> {
             let state = with_tree(&rt, id, |tree, text, _, handle| {
                 let to = source_position(handle, to)?;
                 let state = sexp::parse_state(tree, text, to);
@@ -50,7 +50,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%scan-sexps", |rt| {
-        move |id: usize, from: usize, count: isize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, from: usize, count: isize| -> Result<SteelVal, SteelErr> {
             let position = with_tree(&rt, id, |tree, text, _, handle| {
                 let from = source_position(handle, from)?;
                 Ok::<_, SteelErr>(
@@ -67,7 +67,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%matching-paren", |rt| {
-        move |id: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let matched = with_tree(&rt, id, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(
@@ -84,7 +84,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%defun-bounds", |rt| {
-        move |id: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let bounds =
                 with_tree(&rt, id, |tree, text, _, handle| {
                     let position = source_position(handle, position)?;
@@ -101,7 +101,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-sexp-before", |rt| {
-        move |id: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let found = with_tree(&rt, id, |tree, text, _, handle| {
                 let position = source_position(handle, position)?;
                 Ok::<_, SteelErr>(sexp::sexp_before(tree, text, position).map(|(start, end)| {
@@ -120,7 +120,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%check-parens", |rt| {
-        move |id: usize| -> Result<SteelVal, SteelErr> {
+        move |id: i64| -> Result<SteelVal, SteelErr> {
             let result = with_tree(&rt, id, |tree, text, _, handle| {
                 sexp::check_parens(tree, text).map_err(|pos| display_position(handle, pos))
             })?;
