@@ -118,10 +118,14 @@ enum BufferVisibility {
 - `Private` context buffer 不属于用户可见的 buffer 命名空间：
   - 不出现在 `buffer-list`、`buffer-names`、`(zako-state)`；
   - 不出现在补全/切换候选；
-  - `find-buffer`/`switch-to-buffer` 按名字找不到它。
+  - `find-buffer`/`switch-to-buffer` 按名字找不到它；
+  - 不参与共享 `unique_buffer_name`，杀最后一个共享 buffer 的 `*scratch*`
+    回退仍能得到可被 `find-buffer` 找到的共享 `*scratch*`。
 - owner 在 Eval 内仍通过 `(current-buffer)` 和接收 buffer id 的原语访问自己的
-  context buffer；其他 client 按 id 访问任何 buffer 原语都按不存在处理，
-  `Query::BufferText` 也拒绝。
+  context buffer；其他 client 按 id 访问任何 buffer 原语（含 `%lsp-*`）都按
+  不存在处理，`Query::BufferText` 也拒绝。
+- LSP 绑定、自动 adopt、文档同步、诊断落地与关闭只处理 `Shared` buffer；
+  私有 context 不进入共享会话，也不被共享会话写入诊断。
 - 这是可见性规则，不是安全边界；同一用户下不防恶意客户端。
 
 ### 4.3 生命周期
@@ -139,11 +143,15 @@ enum BufferVisibility {
 
 CLI 的 `Eval`：
 
-1. 保存 session 当前 buffer。
-2. 将当前 buffer 设为该 client 的 context buffer。
-3. 设置当前 client（供可见性过滤使用）。
-4. 执行 `eval`。
-5. 恢复当前 buffer 和当前 client；错误/C-g 也恢复。
+1. Rust 把请求和一次性事件 token 放进 pending 队列，源码留在 Rust 侧。
+2. 内部事件泵（`next-event` 闭包捕获的生命周期原语，不从全局 Scheme 暴露）
+   用 token 调用 `begin_client_eval`；它要求当前没有激活的 eval 上下文。
+3. `Runtime` 把 `EvalContext` 压入栈：token、请求、client、context buffer。
+   不在 owner 事件路径上的消息不会留下 client viewer；eval 外
+   `current_viewer()` 恒为 `None`。
+4. 执行 `eval-string`；结果/错误用 token 完成对应的激活上下文。
+5. `end_client_eval(token)` 校验栈顶 token 并弹出；错误、C-g 也恢复到无
+   viewer。未消费的 eval 事件在外层 eval 结束时重新投递，不会丢失。
 
 因此：
 
@@ -154,6 +162,8 @@ CLI 的 `Eval`：
 - daemon 中 CLI 的 eval 调用 `%quit!` / `save-buffers-and-quit` 返回
   `quit is TUI-only`，不会结束 session 或跳过 TUI 的保存/确认流程；进程内临时
   session 仍允许脚本调用。
+- 全局任务记录发起时的 viewer（`ClientId` 或 `None`）；`%task-list` /
+  `%task-await` / `%task-take-result` / `%task-cancel` 只对同一 viewer 可见。
 
 ### 5.2 TUI Input
 
@@ -163,12 +173,16 @@ CLI 的 `Eval`：
 
 ### 5.3 可见性上下文
 
-`buffer-list`、`zako-state`、`switch-to-buffer`、`Query::BufferText` 需要一个
-“当前 client”：
+`buffer-list`、`zako-state`、`switch-to-buffer`、`Query::BufferText` 与扩展
+原语需要“当前 client”：
 
-- owner 线程维护 `Runtime.current_client: Option<ClientId>`；
-- 处理某个 client 的消息时设置，处理完恢复；
-- native 读取该值做过滤。
+- viewer 只由激活的 `Runtime.eval_contexts` 栈顶推导；不在 eval 中时为
+  `None`（只可见共享 buffer）；
+- 消息处理不再写全局 `current_client`，异步 handler 在 eval 外不会继承任何
+  client 的 viewer；
+- 可见性解析统一在 `Runtime::visible_buffer_id`，`zako-lisp` 与 `zako-lsp-host`
+  的按 id 入口都走它；私有 id 对不可见 client 与不存在 id 返回同一种
+  `no such buffer` 错误。
 
 这是 zako 侧状态，不需要 Steel patch。
 
@@ -242,9 +256,12 @@ per-client writer thread
   owner 在启动 eval 前也会重新检查 quit，避免处理 Eval 消息期间到达的 `Quit` 被
   漏掉。
 - 协议 `Eval`、动态 `eval`/`eval-string`、`%raw-eval-string`/`%raw-load`、
-  `load`/`load-scheme-file` 以及可静态解析的 `require` 目标文件在编译前检查嵌套
-  深度；括号/方括号与读取器前缀（`'`、`` ` ``、`,`、`,@`、`#'`、`#;`）均计入，
-  超过 1024 层返回普通错误，不会因栈溢出中断 owner。
+  `load`/`load-scheme-file` 以及可静态解析的 `require`/嵌套 `load` 目标文件在
+  编译前检查嵌套深度；括号/方括号与读取器前缀（`'`、`` ` ``、`,`、`,@`、`#'`、
+  `#;`）均计入，超过 1024 层返回普通错误，不会因栈溢出中断 owner。
+- 客户端 `--load --connect` 在发送前按客户端文件目录递归校验嵌套 `require` 与
+  `load`；Scheme `load` 相对当前加载文件目录解析，顶层交互 eval 的相对路径
+  按当前 client cwd（无 viewer 时按 session cwd）解析，与客户端校验一致。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。
@@ -265,6 +282,13 @@ endpoint 仍是本地 socket / named pipe。认证依赖：
 - 同一用户。
 
 帧格式：**u32 长度前缀 + JSON**。避免换行转义，便于二进制/大 frame。
+
+- 空闲连接等待下一帧首字节时不超时；一旦帧头开始，后续读取必须在
+  `ZAKO_TRANSPORT_READ_TIMEOUT_MS`（默认 2000 ms）内继续推进，慢速/部分帧
+  会被关闭并释放已读缓冲。
+- 并发连接上限由 `ZAKO_MAX_CONNECTIONS`（默认 32）控制；超限连接立即关闭。
+- 全部连接的在途帧 body 共用 `ZAKO_MAX_INFLIGHT_BYTES`（默认 64 MiB）预算，
+  超过预算的连接关闭；单帧仍受 64 MiB `MAX_FRAME` 上限约束。
 
 ### 7.3 启动
 

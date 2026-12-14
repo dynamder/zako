@@ -143,6 +143,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 - `%task-await` 是 Emacs `accept-process-output` 语义：只等目标任务，不读键盘，
   输入留在队列里；C-g 可中止。
 - 完成也会投递 `zako-task/done`，未 await 的任务由 Scheme 的 async handler 处理。
+- 任务记录发起时的 viewer；其他 client 看不到、不能 await/cancel/take 其结果。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
 
 ### 3.4 扩展点
@@ -162,7 +163,8 @@ fn status(&self) -> Option<String>;
 - `status` 供 `(zako-state)` 一类通用观测使用。
 
 LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载
-`lisp/core/lsp.scm`、在事件边界泵会话。完整的扩展框架（多服务依赖、热重载、
+`lisp/core/lsp.scm`、在事件边界泵会话。LSP 原语按 `Runtime::visible_buffer_id`
+过滤，绑定/同步/诊断只处理 Shared buffer。完整的扩展框架（多服务依赖、热重载、
 权限边界）与 LSP 的后续设计单独记录；本轮只保证新增服务不需要改 `zako-lisp`。
 
 ### 3.5 尺寸
