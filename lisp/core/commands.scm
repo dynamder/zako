@@ -249,6 +249,13 @@
       (error (buffer-protection-message buffer))
       #t))
 
+(define (ensure-region-writable buffer region)
+  (if region
+      (if (buffer-virtual-writable? buffer)
+          #t
+          (error (buffer-protection-message buffer)))
+      (ensure-writable buffer)))
+
 (define (delete-char)
   (if (%buffer-delete-forward! (current-buffer))
       #t
@@ -330,15 +337,19 @@
 ;; exposes it as `kill-region` to the next command, so any two kill commands
 ;; in a row append regardless of which commands they were.
 (define (record-kill text direction)
-  (kill-store text direction)
-  (set-box! *this-command* 'kill-region))
+  (if (string=? text "")
+      #f
+      (begin
+        (kill-store text direction)
+        (set-box! *this-command* 'kill-region)
+        #t)))
 
 (define (kill-text text direction)
   (ensure-writable (current-buffer))
   (record-kill text direction))
 
 (define (kill-delete buffer start end region direction)
-  (ensure-writable buffer)
+  (ensure-region-writable buffer region)
   (record-kill (delete-region-in buffer start end region) direction))
 
 (define (append-next-kill)
@@ -390,11 +401,11 @@
   (cond
     ((null? (kill-ring)) (error "Kill ring is empty"))
     (else
-     (ensure-writable (current-buffer))
      (let* ((buffer (current-buffer))
             (start (point))
             (region (point-region buffer))
             (text (kill-ring-ref 0)))
+       (ensure-region-writable buffer region)
        (insert-region buffer start text region)
        (%set-buffer-mark! buffer start)
        (set-box! *yank-session*
@@ -423,7 +434,6 @@
       ((<= (length ring) 1)
        (message "Kill ring has only one entry"))
       (else
-       (ensure-writable (current-buffer))
        (let* ((buffer (current-buffer))
               (start (vector-ref session 1))
               (end (vector-ref session 2))
@@ -431,6 +441,7 @@
               (index (if (>= next (length ring)) 0 next))
               (text (kill-ring-ref index))
               (region (vector-ref session 6)))
+         (ensure-region-writable buffer region)
          (delete-region-in buffer start end region)
          (%set-point-region! buffer start region)
          (insert-region buffer start text region)
