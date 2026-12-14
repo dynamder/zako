@@ -7,11 +7,9 @@
 ;;; a symbol).
 
 (define (eval-string source)
-  (%ensure-eval-depth source)
   (%raw-eval-string source))
 
 (define (load path)
-  (%ensure-file-depth path)
   (%raw-load path))
 
 (define (eval form)

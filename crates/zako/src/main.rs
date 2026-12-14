@@ -115,6 +115,7 @@ fn start_session(
             load_init: true,
             cwd: None,
             extensions: extensions(),
+            tui_only_quit: false,
         },
     )?;
     let quit = owner.quit.clone();

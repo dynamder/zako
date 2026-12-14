@@ -151,6 +151,9 @@ CLI 的 `Eval`：
 - 裸 `(point)` 读自己的 context buffer；
 - 要操作共享文件必须显式 `set-buffer` / `with-buffer` / 传 buffer id；
 - eval 中 `set-buffer` 到别处不会改变 session 的当前 buffer（外层恢复）。
+- daemon 中 CLI 的 eval 调用 `%quit!` / `save-buffers-and-quit` 返回
+  `quit is TUI-only`，不会结束 session 或跳过 TUI 的保存/确认流程；进程内临时
+  session 仍允许脚本调用。
 
 ### 5.2 TUI Input
 
@@ -200,7 +203,8 @@ enum ServerMessage {
 - `Frame` 推送给 TUI；CLI 用 `Query::Frame` 拉取。
 - 错误用 `Reply { result: QueryResult::Error }`；协议错误可关闭连接。
 - `Quit` 只接受已附着的 TUI；它中断正在运行的 eval 并结束 session。CLI 或未附着
-  连接的 `Quit` 被拒绝。
+  连接的 `Quit` 被拒绝。已附着 CLI 在 `Eval` 里调用 Scheme 退出原语同样被拒绝。
+- 未附着连接的 `Interrupt` 返回 `Status("attach before interrupting")`。
 - `Query::State` 删除；状态用 `--eval "(zako-state)"` 观测，不把序列化搬进 Scheme。
 - `Query::BufferText` 保留，用于大文本；按可见性检查。
 
@@ -218,22 +222,29 @@ per-client writer thread
     reply/frame -> socket/pipe
 ```
 
-- listener 只负责 accept 和握手，也直接回答 `Probe`（`Pong { pid }`），所以
-  owner 忙时仍能证明 daemon 活着。
+- listener 只负责 accept，per-client reader 直接回答 `Probe`（`Pong { pid }`）和
+  初次 `Attach` 握手（预占角色并回 `Attached`，`Attach` 仍入队交给 owner 创建
+  context buffer，owner 不再重复回复），所以 owner 忙时仍能证明 daemon 活着、
+  也能让迟到的 TUI 附着。第二个 TUI 的 `Attach` 由 reader 直接回 `Status` 并关闭
+  连接。
 - owner 线程仍是唯一执行 Scheme 的地方。
 - 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<RouteMessage>`
   （`Message` 走 socket，`Close` 由 writer 关闭连接）。
 - 断开时从 registry 移除，并删除 context buffer（通过 owner 队列执行）。
 - 写端失败（连接断开或 frame 超过传输上限）时关闭该连接并移除 route；超过上限的
   `Reply` 会先换成一个小的协议错误发回，client 不会无声挂住。
-- session 退出（已附着 TUI 的 `ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）
-  结束 daemon 进程：连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
+- session 退出（已附着 TUI 的 `ClientMessage::Quit`，或 TUI/进程内 Scheme 的
+  `C-x C-c`）结束 daemon 进程：连接关闭后所有客户端都看到 EOF 并停止，不会等
+  永远不会到来的帧。
 - TUI 的 `Quit` 由 reader 线程直接置 quit 并中断 owner，因此正在自旋的 eval 不会
-  把整个 session 拖住。owner 在启动 eval 前也会重新检查 quit，避免处理 Eval 消息
-  期间到达的 `Quit` 被漏掉。
-- 协议 `Eval`、动态 `eval`/`eval-string`、`load`/`load-scheme-file` 以及可静态解析
-  的 `require` 目标文件在编译前检查嵌套深度；超过 1024 层返回普通错误，不会因栈
-  溢出中断 owner。
+  把整个 session 拖住；`%sleep-ms` 等可中断 native 等待也响应中断。reader 还会
+  启动 3 s 宽限兜底，owner 被无法中断的 native 卡住时也会结束进程释放端点。
+  owner 在启动 eval 前也会重新检查 quit，避免处理 Eval 消息期间到达的 `Quit` 被
+  漏掉。
+- 协议 `Eval`、动态 `eval`/`eval-string`、`%raw-eval-string`/`%raw-load`、
+  `load`/`load-scheme-file` 以及可静态解析的 `require` 目标文件在编译前检查嵌套
+  深度；括号/方括号与读取器前缀（`'`、`` ` ``、`,`、`,@`、`#'`、`#;`）均计入，
+  超过 1024 层返回普通错误，不会因栈溢出中断 owner。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。
@@ -265,7 +276,7 @@ endpoint 仍是本地 socket / named pipe。认证依赖：
   daemon，否则在进程内起临时 session。`--connect` 不接受 `--init` 或 FILE。
 - 没有 daemon 时 `--connect` 立刻报 `no running daemon …; start one with zako
   --daemon`；连上后 3 s 内等不到 `Attached` 则报 `daemon busy (owner did not
-  answer in 3s)`。
+  answer in 3s)`。正常附着由 reader 直接回复，owner 忙不会触发该超时。
 
 ## 8. CLI
 

@@ -31,8 +31,8 @@
   command)
 
 (define (zako-quit)
-  (set-running! #f)
-  (%quit!))
+  (%quit!)
+  (set-running! #f))
 
 (define (run-command command)
   (if (yank-pop-command? command) #f (undo-boundary))

@@ -1,6 +1,7 @@
 //! Small system primitives: time, env, key parsing, string helpers.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use steel::SteelVal;
 use steel::steel_vm::engine::Engine;
@@ -31,9 +32,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move || -> usize { rt.started.elapsed().as_millis() as usize }
     });
     prim(engine, &rt, "%quit!", |rt| {
-        move || {
-            rt.request_quit();
-        }
+        move || -> Result<(), steel::SteelErr> { rt.try_quit().map_err(err) }
     });
     prim(engine, &rt, "%quit?", |rt| move || -> bool { rt.is_quit() });
     engine.register_fn(
@@ -74,8 +73,20 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%display-width", |text: String| -> usize {
         grapheme::display_width_with_tabs(&text, 8)
     });
-    engine.register_fn("%sleep-ms", |millis: usize| {
-        std::thread::sleep(std::time::Duration::from_millis(millis as u64));
+    prim(engine, &rt, "%sleep-ms", |rt| {
+        move |millis: usize| -> Result<(), steel::SteelErr> {
+            let deadline = Instant::now() + Duration::from_millis(millis as u64);
+            loop {
+                if rt.is_quit() || rt.interrupt_requested() {
+                    return Err(err("Interrupted by user"));
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return Ok(());
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+            }
+        }
     });
 }
 
