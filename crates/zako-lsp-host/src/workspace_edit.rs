@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use zako_core::ids::BufferId;
 use zako_core::pos::SourcePos;
-use zako_core::{Buffer, Editor, TextEdit};
+use zako_core::{Buffer, BufferVisibility, Editor, TextEdit};
 
 use crate::session::{PositionEncoding, canonical_path, resolve_in_workspace, uri_to_path};
 
@@ -64,6 +64,9 @@ impl Workspace {
             .map_err(|error| format!("workspace root {}: {error}", root.display()))?;
         let mut buffers = HashMap::new();
         for (id, buffer) in editor.buffers() {
+            if buffer.visibility != BufferVisibility::Shared {
+                continue;
+            }
             let Some(file) = buffer.file.as_deref() else {
                 continue;
             };
@@ -526,6 +529,34 @@ mod tests {
         );
         let id = find_buffer(&editor, &path).expect("buffer");
         assert_eq!(editor.buffer(id).unwrap().text(), "abcdeZ\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ignores_a_private_context_visiting_the_same_path() {
+        let (dir, path) = fixture("private", "abc");
+        let uri = path_to_uri(&path);
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(zako_core::ClientId(1), " *client-1*");
+        {
+            let buffer = editor.buffer_mut(private).unwrap();
+            buffer.file = Some(path.clone());
+            buffer.set_text("secret");
+        }
+        let params = json!({
+            "edit": { "changes": { uri: [
+                { "range": range(0, 1)["range"], "newText": "A" }
+            ] } }
+        });
+
+        assert_eq!(
+            apply(&mut editor, PositionEncoding::Utf8, &dir, &params),
+            Ok(1)
+        );
+        assert_eq!(editor.buffer(private).unwrap().text(), "secret");
+        let id = find_buffer(&editor, &path).expect("shared buffer");
+        assert_ne!(id, private);
+        assert_eq!(editor.buffer(id).unwrap().text(), "Abc");
         fs::remove_dir_all(dir).unwrap();
     }
 

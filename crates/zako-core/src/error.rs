@@ -10,8 +10,8 @@ pub enum CoreError {
     NoSuchBuffer(u64),
     #[error("no such window: {0}")]
     NoSuchWindow(u64),
-    #[error("cannot kill the last buffer")]
-    LastBuffer,
+    #[error("a shared window can only show a shared buffer")]
+    PrivateBuffer,
     #[error("position {pos} out of range (len {len})")]
     OutOfRange { pos: usize, len: usize },
     #[error("invalid range {start}..{end} (len {len})")]

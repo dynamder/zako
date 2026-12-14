@@ -98,7 +98,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%buffer-list", |rt| {
         move || -> SteelVal {
             let ids: Vec<SteelVal> = rt
-                .visible_buffer_ids()
+                .listed_buffer_ids()
                 .into_iter()
                 .map(|id| n(key_to_u64(id) as usize))
                 .collect();
@@ -113,16 +113,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%buffer-find", |rt| {
         move |name: String| -> usize {
-            let viewer = rt.current_viewer();
             let editor = rt.editor.lock();
-            let Some(id) = editor.find_buffer_by_name(&name) else {
-                return 0;
-            };
-            if editor.buffer_visible_to(id, viewer) {
-                key_to_u64(id) as usize
-            } else {
-                0
-            }
+            editor
+                .find_buffer_by_name(&name)
+                .map(|id| key_to_u64(id) as usize)
+                .unwrap_or(0)
         }
     });
     prim(engine, &rt, "%buffer-kill", |rt| {

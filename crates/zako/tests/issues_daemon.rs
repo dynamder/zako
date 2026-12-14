@@ -1,7 +1,5 @@
 //! Regression tests for daemon lifecycle issues (#18, #23, #25, #29, #48, #49, #70, #71, #72).
 
-#![allow(unused_imports)]
-
 #[path = "support.rs"]
 #[allow(dead_code)]
 mod support;
@@ -15,11 +13,9 @@ mod daemon_support;
 use daemon_support::*;
 use issues_support::{root, run_command_with_timeout};
 use std::net::TcpStream;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zako_protocol::{
-    Client, ClientEnvelope, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
-    SessionId,
+    Client, ClientEnvelope, ClientMessage, ClientRole, QueryResult, ServerMessage, SessionId,
 };
 
 #[test]

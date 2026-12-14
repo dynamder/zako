@@ -11,10 +11,9 @@ use std::time::{Duration, Instant};
 
 use zako_protocol::{
     Client, ClientEnvelope, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
-    SessionId,
 };
 
-use crate::issues_support::{root, run_command_with_timeout};
+use crate::issues_support::root;
 use crate::support;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);

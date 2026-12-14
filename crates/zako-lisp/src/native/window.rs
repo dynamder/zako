@@ -9,7 +9,7 @@ use zako_core::pos::CharPos;
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
-use super::{core_err, err, n, vector};
+use super::{core_err, n, vector};
 use crate::runtime::Runtime;
 
 /// Rows kept in common between two screenfuls, like Emacs'
@@ -45,14 +45,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%set-window-buffer!", |rt| {
         move |window: usize, buffer: usize| -> Result<(), SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
-            let mut editor = rt.editor.lock();
-            if !matches!(
-                editor.buffer(id).map_err(core_err)?.visibility,
-                zako_core::BufferVisibility::Shared
-            ) {
-                return Err(err("a shared window can only show a shared buffer"));
-            }
-            editor
+            rt.editor
+                .lock()
                 .set_window_buffer(win_of(window), id)
                 .map_err(core_err)
         }

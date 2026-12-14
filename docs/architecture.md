@@ -181,8 +181,9 @@ writer lease / read-only query / COW namespace，最终全部放弃，改为：
 - 一个会话最多一个 TUI，CLI 可以有多个；
 - 每个 client 连接时得到一个**真实但私有**的 context buffer（` *client-<id>*`），
   `Eval` 默认作用在它上面；TUI 的输入仍作用于 session 当前 buffer；普通 buffer 共享；
-- `BufferVisibility::Private(ClientId)` 的 buffer 对其他 client 不可见：
-  `buffer-list`、`(zako-state)`、`switch-to-buffer`、`Query::BufferText` 统一过滤；
+- `BufferVisibility::Private(ClientId)` 的 context buffer 不进入共享 frame 和用户可见
+  的 buffer 命名空间：window、`buffer-list`、`(zako-state)`、`switch-to-buffer` 统一
+  排除，其他 client 按 id 访问被拒绝；
 - 不做租约、不做 capability、不做 per-client 安全沙箱；信任模型是“同一用户下的
   协作双方会沟通”。
 

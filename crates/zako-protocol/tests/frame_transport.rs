@@ -1,4 +1,4 @@
-//! Regression tests for the frame transport contract.
+//! Frame transport framing contract tests.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::io::{self, Read};
@@ -46,7 +46,7 @@ impl Read for HeaderOnly {
 }
 
 #[test]
-fn issue_30_frame_header_does_not_preallocate_the_body() {
+fn frame_header_does_not_preallocate_the_body() {
     let mut reader = HeaderOnly {
         header: 0x0400_0000u32.to_le_bytes(),
         sent: 0,
@@ -54,12 +54,10 @@ fn issue_30_frame_header_does_not_preallocate_the_body() {
     LARGEST.store(0, Ordering::SeqCst);
     let result = read_frame::<_, serde_json::Value>(&mut reader);
     let largest = LARGEST.load(Ordering::SeqCst);
+    let error = result.expect_err("a frame header without a body must be an error");
+    assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     assert!(
-        result.is_err(),
-        "a frame header without a body must be an error, got {result:?}"
-    );
-    assert!(
-        largest < 8 * 1024 * 1024,
+        largest <= 64 * 1024,
         "read_frame allocated {largest} bytes for a 4-byte header declaring a 64 MiB body before \
          reading any body byte; expected incremental reads bounded by a small buffer"
     );

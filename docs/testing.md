@@ -98,9 +98,10 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 target\debug\zako.exe --load lisp/tests/harness.scm --load lisp/tests/editing/basic.scm
 ```
 
-脚本在 CLI eval 的私有 context buffer 里执行。要观察真实窗口/帧，用
-`%session-focus-buffer!` 把当前 buffer 放进选中窗口；普通 `set-buffer` 只切换
-eval context。
+脚本在 CLI eval 的私有 context buffer 里执行。私有 context buffer 不进入共享窗口，
+也不出现在 `buffer-list`/`find-buffer`/补全中。要观察真实窗口/帧，先切到一个 Shared
+buffer（如 `*scratch*` 或 `(get-buffer-create ...)` 创建的 buffer），再用
+`%session-focus-buffer!` 把它放进选中窗口；普通 `set-buffer` 只切换 eval context。
 
 ### 2.1 断言
 
@@ -126,7 +127,8 @@ eval context。
 - 帧：`%frame-text`、`%frame-row`、`%frame-face`、`%frame-cursor`、
   `%frame-snapshot`。
 - 窗口：`window-list`、`%window-rect`、`%window-modeline`。
-- 私有 buffer：`%buffer-list`、`%buffer-find` 按 client 过滤。
+- 私有 buffer：`%buffer-list` 只列出 Shared buffer；`%buffer-find` 只按名字找
+  Shared buffer。
 
 ### 2.3 整屏快照
 

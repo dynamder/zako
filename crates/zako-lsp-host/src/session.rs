@@ -17,7 +17,7 @@ use ropey::Rope;
 use serde_json::{Value, json};
 use zako_core::ids::BufferId;
 use zako_core::pos::SourcePos;
-use zako_core::{Buffer, Diagnostic, Editor};
+use zako_core::{Buffer, BufferVisibility, Diagnostic, Editor};
 use zako_lang::profile::ServerSpec;
 use zako_lsp::{Client, Event, ServerRequestId, SpawnOptions};
 
@@ -754,10 +754,11 @@ pub(crate) fn find_buffer_for_file(editor: &Editor, path: &Path) -> Option<Buffe
     editor
         .buffers()
         .find(|(_, buffer)| {
-            buffer
-                .file
-                .as_deref()
-                .is_some_and(|file| same_file(file, path))
+            buffer.visibility == BufferVisibility::Shared
+                && buffer
+                    .file
+                    .as_deref()
+                    .is_some_and(|file| same_file(file, path))
         })
         .map(|(id, _)| id)
 }

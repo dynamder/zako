@@ -92,7 +92,8 @@ struct ClientState {
 ```
 
 - 它是普通 `Buffer`，有 rope、point、mode、buffer-local。
-- 它默认不出现在任何 window 中，只能由 owner 通过 `switch-to-buffer` 打开。
+- 它只作为该 client 的 eval 上下文存在，不出现在任何 window、`buffer-list`、补全或
+  `(zako-state)` 中。
 - 它不是临时字符串，也不是虚拟 buffer；`(buffer-string)`、`(insert ...)` 正常可用。
 - 它在 client 断开时删除。
 
@@ -112,15 +113,15 @@ enum BufferVisibility {
 
 - 普通 buffer 是 `Shared`。
 - context buffer 是 `Private(owner)`。
-- 当前 client 只能看到：
-  - `Shared` buffer；
-  - 自己的 `Private` buffer。
-- 其他 client 的 `Private` buffer：
-  - 不出现在 `buffer-list`；
-  - 不出现在 `zako-state`；
+- 共享 frame 只显示 `Shared` buffer；`Private` context buffer 永远不进入任何 window，
+  `%set-window-buffer!`、`%session-focus-buffer!` 会拒绝它。
+- `Private` context buffer 不属于用户可见的 buffer 命名空间：
+  - 不出现在 `buffer-list`、`buffer-names`、`(zako-state)`；
   - 不出现在补全/切换候选；
-  - `switch-to-buffer` 按名字/ID 访问被拒绝；
-  - `Query::BufferText` 拒绝。
+  - `find-buffer`/`switch-to-buffer` 按名字找不到它。
+- owner 在 Eval 内仍通过 `(current-buffer)` 和接收 buffer id 的原语访问自己的
+  context buffer；其他 client 按 id 访问任何 buffer 原语都按不存在处理，
+  `Query::BufferText` 也拒绝。
 - 这是可见性规则，不是安全边界；同一用户下不防恶意客户端。
 
 ### 4.3 生命周期
@@ -301,7 +302,7 @@ CLI 是 eval 客户端，不是编辑器前端：
 - TUI 端到端：`crates/zako/tests/tui/` 用 `portable-pty` + `vt100` 捕获真实
   终端，cli eval 与 tui 快照在同一 daemon 上完成。harness 作为终端仿真器还要
   应答光标位置查询（`ESC[6n`），否则 Windows ConPTY 会阻塞在启动时的查询上。
-- 私有 context buffer 不应出现在其他 client 的 frame/state 中。
+- 私有 context buffer 不出现在任何 frame/state 中，也不会出现在 buffer 列表或补全里。
 
 ## 10. 不做 Steel patch
 

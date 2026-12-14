@@ -584,9 +584,8 @@ impl Runtime {
         self.editor.lock().buffer_visible_to(id, viewer)
     }
 
-    pub fn visible_buffer_ids(&self) -> Vec<BufferId> {
-        let viewer = self.current_viewer();
-        self.editor.lock().visible_buffer_ids(viewer)
+    pub fn listed_buffer_ids(&self) -> Vec<BufferId> {
+        self.editor.lock().listed_buffer_ids()
     }
 
     fn answer_query(&self, client: Option<ClientId>, id: u64, query: Query) {
@@ -834,13 +833,13 @@ mod tests {
         let rt = runtime();
         attach(&rt, ClientId(1), ClientRole::Cli);
         let context = rt.clients.lock().get(&ClientId(1)).expect("state").context;
-        let visible = rt.visible_buffer_ids().len();
+        let listed = rt.listed_buffer_ids().len();
         attach(&rt, ClientId(1), ClientRole::Cli);
         assert_eq!(
             rt.clients.lock().get(&ClientId(1)).expect("state").context,
             context
         );
-        assert_eq!(rt.visible_buffer_ids().len(), visible);
+        assert_eq!(rt.listed_buffer_ids().len(), listed);
     }
 
     #[test]
@@ -961,23 +960,44 @@ mod tests {
     }
 
     #[test]
-    fn private_context_buffers_are_owner_only() {
+    fn private_context_buffers_are_hidden_from_listings() {
         let rt = runtime();
         attach(&rt, ClientId(1), ClientRole::Tui);
         attach(&rt, ClientId(2), ClientRole::Cli);
+        let first = rt.clients.lock().get(&ClientId(1)).expect("state").context;
+        let second = rt.clients.lock().get(&ClientId(2)).expect("state").context;
 
-        let visible = names(&rt, &rt.visible_buffer_ids());
-        assert!(visible.iter().any(|name| name == " *client-2*"));
-        assert!(!visible.iter().any(|name| name == " *client-1*"));
-
-        *rt.current_client.lock() = Some(ClientId(1));
-        let visible = names(&rt, &rt.visible_buffer_ids());
-        assert!(visible.iter().any(|name| name == " *client-1*"));
-        assert!(!visible.iter().any(|name| name == " *client-2*"));
+        let listed = names(&rt, &rt.listed_buffer_ids());
+        assert_eq!(listed, vec!["*scratch*".to_string()]);
+        {
+            let editor = rt.editor.lock();
+            assert!(editor.buffer_visible_to(first, Some(ClientId(1))));
+            assert!(!editor.buffer_visible_to(first, Some(ClientId(2))));
+            assert!(!editor.buffer_visible_to(first, None));
+            assert!(editor.buffer_visible_to(second, Some(ClientId(2))));
+            assert!(!editor.buffer_visible_to(second, Some(ClientId(1))));
+        }
 
         rt.detach_client(ClientId(2));
-        let visible = names(&rt, &rt.visible_buffer_ids());
-        assert!(!visible.iter().any(|name| name == " *client-2*"));
+        let listed = names(&rt, &rt.listed_buffer_ids());
+        assert_eq!(listed, vec!["*scratch*".to_string()]);
+        assert!(!rt.editor.lock().has_buffer(second));
+        assert!(rt.editor.lock().has_buffer(first));
+    }
+
+    #[test]
+    fn focus_buffer_rejects_a_private_context_outside_eval_for_its_owner() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        let context = rt.clients.lock().get(&ClientId(1)).expect("state").context;
+        let highlighted = rt.editor.lock().selected_window().buffer();
+        *rt.current_client.lock() = Some(ClientId(1));
+
+        assert!(matches!(
+            rt.focus_buffer(context),
+            Err(zako_core::CoreError::PrivateBuffer)
+        ));
+        assert_eq!(rt.editor.lock().selected_window().buffer(), highlighted);
     }
 
     #[test]
