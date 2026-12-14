@@ -14,13 +14,35 @@ mod daemon_support;
 
 use daemon_support::*;
 use issues_support::{root, run_command_with_timeout};
+use std::fs;
 use std::net::TcpStream;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zako_protocol::{
     Client, ClientEnvelope, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
     SessionId,
 };
+
+fn ready_file(label: &str) -> PathBuf {
+    let path = root()
+        .join("target")
+        .join(format!("issues-{label}-{}.ready", std::process::id()));
+    let _ = fs::remove_file(&path);
+    path
+}
+
+fn wait_for_file(path: &Path, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !path.is_file() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for eval barrier {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 #[test]
 fn issue_18_unattached_evals_do_not_end_the_session() {
@@ -419,6 +441,240 @@ fn issue_23_dynamic_eval_and_load_respect_the_depth_cap() {
     let _ = std::fs::remove_file(&deep_file);
 
     assert_eq!(eval(&client, 5, "(eval-string \"(+ 1 2)\")"), "3");
+    let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+        .expect("daemon must still answer a liveness probe");
+    assert_eq!(pid, daemon.pid());
+}
+
+#[test]
+fn issue_23_reader_prefixes_do_not_overflow_the_depth_guard() {
+    let file = root()
+        .join("target")
+        .join(format!("issue23-prefixes-{}.scm", std::process::id()));
+    for prefix in ["'", "`"] {
+        fs::write(&file, format!("{}1", prefix.repeat(100_000))).expect("write prefix fixture");
+        let mut command = zako();
+        command
+            .args(["--load", file.to_string_lossy().as_ref()])
+            .env("STEEL_HOME", root().join("target/steel-home"));
+        let output =
+            run_command_with_timeout(&mut command, "issue23-prefix-load", Duration::from_secs(30));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("overflowed its stack"),
+            "prefix {prefix:?} aborted the editor:\n{stderr}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "prefix {prefix:?} did not fail cleanly:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("source nests 100000 levels deep"),
+            "prefix {prefix:?} was not rejected by the depth cap:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_file(&file);
+
+    let daemon = TestDaemon::start(&root(), "23-prefixes");
+    let client = connect(&daemon.endpoint, ClientRole::Cli);
+    let text = match try_eval(
+        &client,
+        1,
+        "(eval-string (string-append (make-string 100000 #\\') \"1\"))",
+    ) {
+        Ok(text) | Err(text) => text,
+    };
+    assert!(
+        text.contains("source nests 100000 levels deep"),
+        "dynamic eval-string bypassed the prefix depth cap: {text}"
+    );
+    let text = match try_eval(
+        &client,
+        2,
+        "(eval-string (string-append (make-string 100000 #\\`) \"1\"))",
+    ) {
+        Ok(text) | Err(text) => text,
+    };
+    assert!(
+        text.contains("source nests 100000 levels deep"),
+        "dynamic eval-string bypassed the backtick depth cap: {text}"
+    );
+    assert_eq!(eval(&client, 3, "(+ 1 2)"), "3");
+    let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+        .expect("daemon must still answer a liveness probe");
+    assert_eq!(pid, daemon.pid());
+}
+
+#[test]
+fn raw_eval_primitives_are_guarded() {
+    let deep_file = root()
+        .join("target")
+        .join(format!("issue23-raw-deep-{}.scm", std::process::id()));
+    fs::write(
+        &deep_file,
+        format!("{}1{}", "(".repeat(50_000), ")".repeat(50_000)),
+    )
+    .expect("write deep fixture");
+    let path = deep_file.to_string_lossy().replace('\\', "/");
+
+    let script = root()
+        .join("target")
+        .join(format!("issue23-raw-script-{}.scm", std::process::id()));
+    fs::write(
+        &script,
+        "(%raw-eval-string (string-append (make-string 50000 #\\() \"1\" (make-string 50000 #\\))))\n",
+    )
+    .expect("write raw eval script");
+    let mut command = zako();
+    command
+        .args(["--load", script.to_string_lossy().as_ref()])
+        .env("STEEL_HOME", root().join("target/steel-home"));
+    let output = run_command_with_timeout(&mut command, "raw-eval-script", Duration::from_secs(30));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("overflowed its stack"),
+        "raw eval-string aborted the editor:\n{stderr}"
+    );
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("source nests 50000 levels deep"),
+        "raw eval-string bypassed the depth cap:\n{stderr}"
+    );
+
+    let daemon = TestDaemon::start(&root(), "23-raw");
+    let client = connect(&daemon.endpoint, ClientRole::Cli);
+    for (id, source) in [
+        (
+            1,
+            "(%raw-eval-string (string-append (make-string 50000 #\\() \"1\" (make-string 50000 #\\))))".to_string(),
+        ),
+        (2, format!("(%raw-load \"{path}\")")),
+        (
+            3,
+            "(%raw-eval-string (string-append (make-string 100000 #\\') \"1\"))".to_string(),
+        ),
+    ] {
+        let text = match try_eval(&client, id, &source) {
+            Ok(text) | Err(text) => text,
+        };
+        assert!(
+            text.contains("source nests")
+                && (text.contains("50000 levels deep") || text.contains("100000 levels deep")),
+            "{source} bypassed the depth cap: {text}"
+        );
+    }
+    assert_eq!(eval(&client, 4, "(+ 1 2)"), "3");
+    let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+        .expect("daemon must still answer a liveness probe");
+    assert_eq!(pid, daemon.pid());
+
+    let _ = fs::remove_file(&deep_file);
+    let _ = fs::remove_file(&script);
+}
+
+#[test]
+fn tui_quit_interrupts_a_blocked_native_sleep() {
+    let mut daemon = TestDaemon::start(&root(), "quit-sleep");
+    let tui = connect(&daemon.endpoint, ClientRole::Tui);
+    let cli = connect(&daemon.endpoint, ClientRole::Cli);
+    let marker = ready_file("quit-sleep");
+    let marker_scheme = marker.to_string_lossy().replace('\\', "/");
+    cli.send(ClientMessage::Eval {
+        id: 1,
+        source: format!(
+            "(begin (insert \"ready\") (save-buffer-to-file \"{marker_scheme}\") (%sleep-ms 15000))"
+        ),
+    });
+    wait_for_file(&marker, Duration::from_secs(5));
+    tui.send(ClientMessage::Quit);
+    assert!(
+        daemon.wait_exit(Duration::from_secs(2)),
+        "Quit did not interrupt a blocked native sleep; daemon log:\n{}",
+        daemon.log()
+    );
+    let _ = fs::remove_file(&marker);
+}
+
+#[test]
+fn late_tui_attaches_and_quits_during_a_spinning_eval() {
+    let mut daemon = TestDaemon::start(&root(), "late-tui");
+    let cli = connect(&daemon.endpoint, ClientRole::Cli);
+    let marker = ready_file("late-tui");
+    let marker_scheme = marker.to_string_lossy().replace('\\', "/");
+    cli.send(ClientMessage::Eval {
+        id: 1,
+        source: format!(
+            "(begin (insert \"ready\") (save-buffer-to-file \"{marker_scheme}\") (let loop () (loop)))"
+        ),
+    });
+    wait_for_file(&marker, Duration::from_secs(5));
+    let tui = connect(&daemon.endpoint, ClientRole::Tui);
+    tui.send(ClientMessage::Quit);
+    assert!(
+        daemon.wait_exit(Duration::from_secs(5)),
+        "late TUI Quit did not stop the spinning session; daemon log:\n{}",
+        daemon.log()
+    );
+    let _ = fs::remove_file(&marker);
+}
+
+#[test]
+fn cli_eval_cannot_quit_the_daemon_session() {
+    let mut daemon = TestDaemon::start(&root(), "cli-quit");
+    let tui = connect(&daemon.endpoint, ClientRole::Tui);
+    let cli = connect(&daemon.endpoint, ClientRole::Cli);
+    for (id, source) in [
+        (1, "(%quit!)"),
+        (2, "(save-buffers-and-quit \"n\" '())"),
+        (
+            3,
+            "(begin (insert \"modified\") (save-buffers-and-quit \"n\" '()))",
+        ),
+    ] {
+        let error = try_eval(&cli, id, source).expect_err("cli eval must not quit the session");
+        assert!(
+            error.contains("quit is TUI-only"),
+            "{source} was not rejected as TUI-only: {error}"
+        );
+        let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+            .expect("daemon must still answer a liveness probe");
+        assert_eq!(pid, daemon.pid());
+    }
+    assert_eq!(eval(&cli, 4, "(+ 1 2)"), "3");
+    tui.send(ClientMessage::Quit);
+    assert!(
+        daemon.wait_exit(Duration::from_secs(5)),
+        "TUI Quit still ends the session; daemon log:\n{}",
+        daemon.log()
+    );
+}
+
+#[test]
+fn unattached_interrupt_returns_a_status() {
+    let daemon = TestDaemon::start(&root(), "unattached-interrupt");
+    let mut stream = TcpStream::connect(daemon.address()).expect("connect raw client");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("set read timeout");
+    send_raw(
+        &mut stream,
+        &ClientEnvelope {
+            session: SessionId(0),
+            client: None,
+            body: ClientMessage::Interrupt,
+        },
+    )
+    .expect("send interrupt");
+    let envelope: zako_protocol::ServerEnvelope =
+        zako_protocol::transport::read_frame(&mut stream).expect("read interrupt status");
+    match envelope.body {
+        ServerMessage::Status(message) => assert!(
+            message.contains("attach before interrupting"),
+            "unexpected status: {message}"
+        ),
+        other => panic!("unattached Interrupt did not report a Status: {other:?}"),
+    }
     let pid = zako_protocol::probe_daemon(&daemon.endpoint)
         .expect("daemon must still answer a liveness probe");
     assert_eq!(pid, daemon.pid());
