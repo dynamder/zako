@@ -122,7 +122,10 @@ pub enum VirtualAccess {
   前一个的 end 和后一个的 start，由调用方的 bias 决定：用户 Real 编辑用
   `After`（文字落在 hidden 之后，span 不动），provider 插入用 `Before`（新
   display 文本在 hidden 之前，span 右移）。
-- **Virtual(s) 插入**：在 span 内 offset 处插入，`span.end += n`；新字符属于该 span。
+- **Virtual(s) 插入**：在 span 内 offset 处插入，`span.end += n`；新字符属于该
+  span。原 `span.end` 及之后的 span（包括空 `Insert` tombstone）整体右移 `n`，
+  所以插入不会和后面的 span 重叠；整段删除 `Insert` 后 undo 复活 tombstone 也走
+  这条规则。
 - **Real 删除**：Real 文本不含任何 span 字符。删一个 grapheme 是单个 display
   区间；kill-word / kill-line / region 删除可能跨过 span，要拆成多段 display 删除
   分别执行。被删的是 source 文本，span 内容不变，后续 span 左移。
@@ -249,11 +252,14 @@ struct RoutedEdit {
 - source 偏移在 provider 增删 span 时不变（source 文本不变），所以 undo 不会错位。
 - 一次 display 编辑跨多个 span/source 段时（Real 的 range 删除、LSP 批量），拆成
   多个 `RoutedEdit`，按顺序记在同一个 `UndoGroup`。
-- undo/redo 先把整组目标映射到当前 display 位置并预校验（span 是否存在、边界是否
-  合法、source 目标是否落在 Replace 的 hidden 内）；全部通过后再执行，失败则整组
-  不生效并报错。buffer 编辑模式按组检查：`read-only` 允许纯 virtual 组、拒绝触
-  source 的组，`locked` 拒绝所有组；provider 已移除的 span 不在“历史状态”里，因此
-  按失败处理而不是重建。
+- undo/redo 先在 buffer 的分离副本上逐条应用整组目标，成功后才替换 buffer；任
+  何映射失败（span 不存在、边界非法、source 目标落在 Replace 的 hidden 内）都
+  整组不生效并报错，原 buffer 的文本、光标、markers、版本和两个栈保持不变。
+  buffer 编辑模式按组检查：`read-only` 允许纯 virtual 组、拒绝触 source 的组，
+  `locked` 拒绝所有组；provider 已移除的 span 不在“历史状态”里，因此按失败处
+  理而不是重建。成功后从实际执行的编辑重建反向配方（包括零宽 Replace 与
+  Insert 锚点）：`undo` 把重做配方放到 redo 栈，`redo` 保留原配方在 undo 栈供
+  下一次 undo 反向执行。
 - `UndoGroup` 的 `point_before` / `point_after` 也是路由 target（`Source{offset,
   bias}` 或 `Virtual{span, offset}`），undo 时重新映射到 display；region 一并恢复。
   provider 的 span 位移不会让光标落到错误的位置。region 指向的 span 已不存在时
@@ -261,10 +267,11 @@ struct RoutedEdit {
 - `UndoGroup` 记 `source_touched: bool`；apply/undo/redo 只在 `true` 时置
   `modified`。`source_version` 按实际 source 变化维护。
 - provider 操作（插入/替换/移除 span）不进 undo；buffer `read-only` 允许，`locked`
-  拒绝。若 provider 移除了某个 span，引用它的 undo 组在预校验阶段失败并报错，
+  拒绝。若 provider 移除了某个 span，引用它的 undo 组在应用阶段失败并报错，
   不允许静默跳过或半执行。
-- 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；provider 负责
-  回收。`Replace` 的 `hidden` 不参与 undo。
+- 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；undo 恢复时
+  按 Virtual(s) 插入规则右移同位置及之后的 span。provider 负责回收 tombstone。
+  `Replace` 的 `hidden` 不参与 undo。
 
 ## 7. 渲染
 
@@ -462,8 +469,8 @@ previous-virtual-region
 | `BadSourceRange` | source 区间越界或映射不连续 |
 
 `Buffer` 层在 `CoreError` 里补了 `Virtual(#[from] VirtualError)`、
-`VirtualReadOnly`、`RegionMismatch`、`StaleUndoTarget`；undo 预校验失败时整组回到
-undo 栈并报错，不做半执行。
+`VirtualReadOnly`、`RegionMismatch`、`StaleUndoTarget`；undo/redo 在分离副本上
+应用，失败时原 buffer 和两个栈保持不变并报错，不做半执行。
 
 其他约束：
 
