@@ -1,6 +1,7 @@
 //! Steel engine setup: loading the on-disk Scheme core, native registration and
 //! init files. The core is never embedded in the binary.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +30,7 @@ pub fn load_core(engine: &mut Engine, core_dir: Option<&Path>) -> Result<(), Str
 }
 
 fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
+    capture_raw_eval_primitives(engine)?;
     // These replace Steel built-ins, so they have to be in scope before any
     // module that uses the replacements is loaded.
     load_module(engine, dir, "handler.scm")?;
@@ -49,6 +51,23 @@ fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     // binds `eval` back to the native primitive. Re-install the wrapper once
     // the imports are done so user scripts and the event loop see it.
     load_module(engine, dir, "eval.scm")?;
+    Ok(())
+}
+
+fn capture_raw_eval_primitives(engine: &mut Engine) -> Result<(), String> {
+    let base = engine
+        .builtin_modules()
+        .get("steel/base")
+        .ok_or_else(|| "missing steel/base module".to_string())?;
+    for (raw, name) in [("%raw-eval-string", "eval-string"), ("%raw-load", "load")] {
+        if engine.global_exists(raw) {
+            continue;
+        }
+        let value = base
+            .try_get_ref(name)
+            .ok_or_else(|| format!("missing steel/base primitive: {name}"))?;
+        engine.register_value(raw, value);
+    }
     Ok(())
 }
 
@@ -93,22 +112,177 @@ pub const MAX_EVAL_DEPTH: usize = 1024;
 
 /// Reject a source string that is nested too deeply for the engine stack.
 pub fn ensure_eval_depth(source: &str) -> Result<(), String> {
+    ensure_source_depth(source, None, &mut HashSet::new())
+}
+
+/// Read `path` and reject it when loading it would overflow the engine stack.
+pub fn ensure_file_depth(path: &Path) -> Result<(), String> {
+    ensure_file_depth_inner(path, &mut HashSet::new())
+}
+
+fn ensure_source_depth(
+    source: &str,
+    base_dir: Option<&Path>,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
     let depth = nesting_depth(source);
     if depth > MAX_EVAL_DEPTH {
         return Err(format!(
             "source nests {depth} levels deep; the editor accepts at most {MAX_EVAL_DEPTH}"
         ));
     }
-    Ok(())
+    ensure_required_files(source, base_dir, visited)
 }
 
-/// Read `path` and reject it when loading it would overflow the engine stack.
-pub fn ensure_file_depth(path: &Path) -> Result<(), String> {
+fn ensure_file_depth_inner(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<(), String> {
+    let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if !visited.insert(key) {
+        return Ok(());
+    }
     ensure_readable_file(path)?;
     let bytes =
         std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    ensure_eval_depth(&String::from_utf8_lossy(&bytes))
+    let source = String::from_utf8_lossy(&bytes);
+    let base = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    ensure_source_depth(&source, base, visited)
         .map_err(|message| format!("{}: {message}", path.display()))
+}
+
+fn ensure_required_files(
+    source: &str,
+    base_dir: Option<&Path>,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
+    if !source.contains("require") {
+        return Ok(());
+    }
+    let base = base_dir.unwrap_or_else(|| Path::new("."));
+    for raw in require_paths(source) {
+        let path = PathBuf::from(raw);
+        let candidate = if path.is_absolute() {
+            path
+        } else {
+            base.join(path)
+        };
+        if candidate.is_file() {
+            ensure_file_depth_inner(&candidate, visited)?;
+        }
+    }
+    Ok(())
+}
+
+fn require_paths(source: &str) -> Vec<String> {
+    struct Frame {
+        first: bool,
+        require: bool,
+        inherited: bool,
+    }
+
+    let mut paths = Vec::new();
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut chars = source.chars().peekable();
+    let active = |frames: &[Frame]| frames.iter().any(|frame| frame.inherited || frame.require);
+
+    while let Some(ch) = chars.next() {
+        match ch {
+            ';' => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            '#' if chars.peek() == Some(&'|') => {
+                chars.next();
+                skip_block_comment(&mut chars);
+            }
+            '#' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                chars.next();
+            }
+            '"' => {
+                let text = read_string(&mut chars);
+                if let Some(frame) = frames.last_mut() {
+                    frame.first = false;
+                }
+                if active(&frames) {
+                    paths.push(text);
+                }
+            }
+            '(' | '[' => {
+                let inherited = active(&frames);
+                if let Some(frame) = frames.last_mut() {
+                    frame.first = false;
+                }
+                frames.push(Frame {
+                    first: true,
+                    require: false,
+                    inherited,
+                });
+            }
+            ')' | ']' => {
+                frames.pop();
+            }
+            ch if ch.is_whitespace() => {}
+            ch => {
+                let mut atom = String::from(ch);
+                while let Some(&next) = chars.peek() {
+                    if next.is_whitespace()
+                        || matches!(next, '(' | ')' | '[' | ']' | '"' | '\'' | ';' | ',')
+                    {
+                        break;
+                    }
+                    atom.push(next);
+                    chars.next();
+                }
+                let Some(frame) = frames.last_mut() else {
+                    continue;
+                };
+                if frame.first {
+                    frame.require = atom == "require";
+                    frame.first = false;
+                }
+            }
+        }
+    }
+    paths
+}
+
+fn skip_block_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut depth = 1usize;
+    while let Some(ch) = chars.next() {
+        if ch == '#' && chars.peek() == Some(&'|') {
+            chars.next();
+            depth += 1;
+        } else if ch == '|' && chars.peek() == Some(&'#') {
+            chars.next();
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+}
+
+fn read_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
+    let mut text = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => break,
+            '\\' => {
+                if let Some(escaped) = chars.next() {
+                    match escaped {
+                        'n' => text.push('\n'),
+                        'r' => text.push('\r'),
+                        't' => text.push('\t'),
+                        other => text.push(other),
+                    }
+                }
+            }
+            other => text.push(other),
+        }
+    }
+    text
 }
 
 /// Deepest list/vector nesting in `source`, ignoring strings, comments and
@@ -514,5 +688,52 @@ mod tests {
         );
         assert!(super::ensure_eval_depth(&rejected).is_err());
         assert!(super::ensure_eval_depth("(+ 1 2)").is_ok());
+    }
+
+    #[test]
+    fn require_paths_ignore_literals_and_comments() {
+        assert_eq!(
+            super::require_paths("(require \"a.scm\" (only-in \"b.scm\" x))"),
+            vec!["a.scm".to_string(), "b.scm".to_string()]
+        );
+        assert!(super::require_paths("(insert \"(require \\\"a.scm\\\")\")").is_empty());
+        assert!(super::require_paths("#| (require \"a.scm\") |#").is_empty());
+        assert!(super::require_paths("; (require \"a.scm\")\n(+ 1 2)").is_empty());
+    }
+
+    #[test]
+    fn require_targets_are_depth_checked() {
+        let dir = std::env::temp_dir().join(format!("zako-require-depth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let deep = dir.join("deep.scm");
+        let shallow = dir.join("shallow.scm");
+        std::fs::write(
+            &deep,
+            format!(
+                "{}1{}",
+                "(".repeat(super::MAX_EVAL_DEPTH + 1),
+                ")".repeat(super::MAX_EVAL_DEPTH + 1)
+            ),
+        )
+        .expect("write deep file");
+        std::fs::write(&shallow, "(+ 1 2)").expect("write shallow file");
+        let deep_path = deep.to_string_lossy().replace('\\', "/");
+        let shallow_path = shallow.to_string_lossy().replace('\\', "/");
+
+        let error = super::ensure_eval_depth(&format!("(require \"{deep_path}\")"))
+            .expect_err("deep required file must be rejected");
+        assert!(
+            error.contains(&format!(
+                "source nests {} levels deep",
+                super::MAX_EVAL_DEPTH + 1
+            )),
+            "unexpected error: {error}"
+        );
+        assert!(super::ensure_eval_depth(&format!("(require \"{shallow_path}\")")).is_ok());
+        assert!(super::ensure_eval_depth("(require \"does-not-exist.scm\")").is_ok());
+
+        let _ = std::fs::remove_file(&deep);
+        let _ = std::fs::remove_file(&shallow);
+        let _ = std::fs::remove_dir(&dir);
     }
 }
