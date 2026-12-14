@@ -4,35 +4,47 @@
 mod issues_support;
 
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use issues_support::{run_script, script_command};
 
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[test]
 fn issue_26_check_parens_is_not_quadratic() {
+    let _serial = serial();
     run_script("lisp/tests/issues/26-check-parens-quadratic.scm");
 }
 
 #[test]
 fn issue_27_large_file_edit_is_fast() {
+    let _serial = serial();
     run_script("lisp/tests/issues/27-large-file-edit-reparses.scm");
 }
 
 #[test]
 fn issue_37_language_ranges_use_display_space() {
+    let _serial = serial();
     run_script("lisp/tests/issues/37-language-ranges-use-display-space.scm");
 }
 
 #[test]
 fn issue_54_syntax_tree_memory_tracks_the_viewport() {
+    let _serial = serial();
     let baseline = peak_working_set(1_000);
     let large = peak_working_set(21_739);
     let retained = large.saturating_sub(baseline);
     assert!(
         retained < 24 * 1024 * 1024,
-        "a 500000-char buffer peaked at {retained} bytes over a 23000-char baseline \
-         (baseline {baseline}, large {large}); a tree query must track the viewport"
+        "a 500000-char buffer's point query peaked at {retained} bytes over a 23000-char \
+         baseline (baseline {baseline}, large {large}); point queries and highlighting \
+         must track the viewport (whole-buffer queries parse transiently)"
     );
 }
 

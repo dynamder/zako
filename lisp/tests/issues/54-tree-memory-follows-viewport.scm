@@ -1,6 +1,9 @@
 ;;; Regression for #54: syntax trees retain ~80x the text instead of tracking the viewport
 ;;; 500000 chars is the largest buffer the language layer still parses on refresh
 ;;; (MAX_HIGHLIGHT_CHARS); scaled down from the issue's 20 MB case.
+;;; %tree-node-kind exercises the bounded point-query window. Whole-buffer
+;;; consumers such as check-parens parse a transient full tree, whose peak is
+;;; proportional to the buffer and outside this viewport memory bound.
 
 (define (repeat-text text count)
   (if (= count 0)

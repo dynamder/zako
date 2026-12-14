@@ -5,8 +5,9 @@
 //! buffer text is small and `zako-lang` only reads a snapshot.
 //!
 //! Point queries on a large buffer parse a bounded window around the position
-//! instead of retaining a tree for the whole file; whole-buffer queries parse a
-//! transient tree so cost and memory do not grow with the buffer.
+//! anchored to a safe top-level boundary instead of retaining a tree for the
+//! whole file. Whole-buffer queries parse a transient tree whose peak memory
+//! grows with the buffer, but it is not retained.
 //!
 //! Language policy lives in `LanguageProfile` values. This module only keeps
 //! runtime state: registered profiles, one parser per buffer, compiled queries
@@ -202,7 +203,7 @@ impl LangState {
             return Ok(None);
         };
         let (window, text) = source_text_for(buffer, focus);
-        if focus.is_none() && text.len() > FULL_TREE_CHARS {
+        if focus.is_none() && window.len() > FULL_TREE_CHARS {
             self.documents.remove(&id);
             let mut document = Document::new(profile.grammar.language(), profile.id.clone())?;
             document.reparse_window(&text, window, buffer.source_version)?;
@@ -878,6 +879,7 @@ fn document_for<'a>(
 ///
 /// A full tree above [`FULL_TREE_CHARS`] is parsed without being retained: it
 /// would grow with the file and the next point query would replace it anyway.
+/// Its peak memory still scales with `text` for the duration of the parse.
 fn with_full_document<T>(
     documents: &mut HashMap<BufferId, Document>,
     id: BufferId,
@@ -886,8 +888,9 @@ fn with_full_document<T>(
     version: u64,
     f: impl FnOnce(&Document) -> T,
 ) -> Result<T, LanguageError> {
-    let window = CharRange::new(CharPos::ZERO, CharPos::new(text.chars().count()));
-    if text.len() > FULL_TREE_CHARS {
+    let len = text.chars().count();
+    let window = CharRange::new(CharPos::ZERO, CharPos::new(len));
+    if len > FULL_TREE_CHARS {
         documents.remove(&id);
         let mut document = Document::new(profile.grammar.language(), profile.id.clone())?;
         document.reparse_window(text, window, version)?;
@@ -921,32 +924,450 @@ fn source_window(buffer: &Buffer, focus: CharPos, len: usize) -> CharRange {
     CharRange::new(CharPos::new(start), CharPos::new(end))
 }
 
-/// Best line start at or before `target`: a column-zero opening delimiter when
-/// one is close enough, otherwise the line containing `target`.
+/// Safe window start at or before `target`: the last top-level form opener
+/// within the lookback, otherwise the last line start outside strings,
+/// comments and datum comments. The prefix scan is literal-aware so a window
+/// never starts inside a multi-line literal or comment.
 fn anchor_start(buffer: &Buffer, target: usize) -> usize {
     if target == 0 {
         return 0;
     }
-    let probe_start = target.saturating_sub(TREE_ANCHOR_LOOKBACK);
-    let probe = buffer.source_range_text(CharRange::new(
-        CharPos::new(probe_start),
-        CharPos::new(target),
-    ));
-    let mut anchor = None;
-    let mut fallback = 0;
-    let mut line_start = 0;
-    for line in probe.split_inclusive('\n') {
-        if line.starts_with('(') || line.starts_with('[') {
-            anchor = Some(line_start);
+    let prefix = buffer.source_range_text(CharRange::new(CharPos::ZERO, CharPos::new(target)));
+    let bytes = prefix.as_bytes();
+    let mut mode = ScanMode::Normal;
+    let mut depth = 0usize;
+    let mut last_top_level = None;
+    let mut last_safe_line_start = 0usize;
+    let mut prefix_start = None;
+    let mut index = 0usize;
+    let mut char_index = 0usize;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match mode {
+            ScanMode::Normal => match byte {
+                b'"' => {
+                    if depth == 0 {
+                        prefix_start = None;
+                    }
+                    mode = ScanMode::String;
+                    index += 1;
+                    char_index += 1;
+                }
+                b';' => {
+                    mode = ScanMode::LineComment;
+                    index += 1;
+                    char_index += 1;
+                }
+                b'|' => {
+                    if depth == 0 {
+                        prefix_start = None;
+                    }
+                    mode = ScanMode::Pipe;
+                    index += 1;
+                    char_index += 1;
+                }
+                b'\'' | b'`' => {
+                    if depth == 0 && prefix_start.is_none() {
+                        prefix_start = Some(char_index);
+                    }
+                    index += 1;
+                    char_index += 1;
+                }
+                b',' => {
+                    if depth == 0 && prefix_start.is_none() {
+                        prefix_start = Some(char_index);
+                    }
+                    let extra = usize::from(bytes.get(index + 1) == Some(&b'@'));
+                    index += 1 + extra;
+                    char_index += 1 + extra;
+                }
+                b'(' | b'[' => {
+                    if depth == 0 {
+                        last_top_level = Some(prefix_start.take().unwrap_or(char_index));
+                    }
+                    depth += 1;
+                    index += 1;
+                    char_index += 1;
+                }
+                b')' | b']' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        prefix_start = None;
+                    }
+                    index += 1;
+                    char_index += 1;
+                }
+                b'\n' => {
+                    index += 1;
+                    char_index += 1;
+                    last_safe_line_start = char_index;
+                }
+                b'#' => match bytes.get(index + 1).copied() {
+                    Some(b'|') => {
+                        mode = ScanMode::BlockComment { nesting: 1 };
+                        index += 2;
+                        char_index += 2;
+                    }
+                    Some(b';') => {
+                        let end = skip_datum_comment(bytes, index);
+                        char_index += prefix[index..end].chars().count();
+                        index = end;
+                    }
+                    Some(b'\\') => {
+                        if depth == 0 {
+                            prefix_start = None;
+                        }
+                        index += 2;
+                        char_index += 2;
+                        if let Some(&next) = bytes.get(index) {
+                            index += utf8_len(next);
+                            char_index += 1;
+                        }
+                    }
+                    Some(b'(') => {
+                        if depth == 0 {
+                            last_top_level = Some(prefix_start.take().unwrap_or(char_index));
+                        }
+                        depth += 1;
+                        index += 2;
+                        char_index += 2;
+                    }
+                    Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
+                        if depth == 0 {
+                            last_top_level = Some(prefix_start.take().unwrap_or(char_index));
+                        }
+                        depth += 1;
+                        index += 4;
+                        char_index += 4;
+                    }
+                    Some(b'\'') | Some(b'`') => {
+                        if depth == 0 && prefix_start.is_none() {
+                            prefix_start = Some(char_index);
+                        }
+                        index += 2;
+                        char_index += 2;
+                    }
+                    Some(b',') => {
+                        if depth == 0 && prefix_start.is_none() {
+                            prefix_start = Some(char_index);
+                        }
+                        let extra = usize::from(bytes.get(index + 2) == Some(&b'@'));
+                        index += 2 + extra;
+                        char_index += 2 + extra;
+                    }
+                    _ => {
+                        if depth == 0 {
+                            prefix_start = None;
+                        }
+                        index += 1;
+                        char_index += 1;
+                    }
+                },
+                _ if byte < 0x80 => {
+                    if depth == 0 && !byte.is_ascii_whitespace() {
+                        prefix_start = None;
+                    }
+                    index += 1;
+                    char_index += 1;
+                }
+                _ => {
+                    if depth == 0 {
+                        prefix_start = None;
+                    }
+                    index += utf8_len(byte);
+                    char_index += 1;
+                }
+            },
+            ScanMode::String => match byte {
+                b'\\' => {
+                    index += 1;
+                    char_index += 1;
+                    if let Some(&next) = bytes.get(index) {
+                        index += utf8_len(next);
+                        char_index += 1;
+                    }
+                }
+                b'"' => {
+                    mode = ScanMode::Normal;
+                    index += 1;
+                    char_index += 1;
+                }
+                _ if byte < 0x80 => {
+                    index += 1;
+                    char_index += 1;
+                }
+                _ => {
+                    index += utf8_len(byte);
+                    char_index += 1;
+                }
+            },
+            ScanMode::LineComment => match byte {
+                b'\n' => {
+                    mode = ScanMode::Normal;
+                    index += 1;
+                    char_index += 1;
+                    last_safe_line_start = char_index;
+                }
+                _ if byte < 0x80 => {
+                    index += 1;
+                    char_index += 1;
+                }
+                _ => {
+                    index += utf8_len(byte);
+                    char_index += 1;
+                }
+            },
+            ScanMode::Pipe => match byte {
+                b'\\' => {
+                    index += 1;
+                    char_index += 1;
+                    if let Some(&next) = bytes.get(index) {
+                        index += utf8_len(next);
+                        char_index += 1;
+                    }
+                }
+                b'|' => {
+                    mode = ScanMode::Normal;
+                    index += 1;
+                    char_index += 1;
+                }
+                _ if byte < 0x80 => {
+                    index += 1;
+                    char_index += 1;
+                }
+                _ => {
+                    index += utf8_len(byte);
+                    char_index += 1;
+                }
+            },
+            ScanMode::BlockComment { nesting } => {
+                if byte == b'#' && bytes.get(index + 1) == Some(&b'|') {
+                    mode = ScanMode::BlockComment {
+                        nesting: nesting + 1,
+                    };
+                    index += 2;
+                    char_index += 2;
+                } else if byte == b'|' && bytes.get(index + 1) == Some(&b'#') {
+                    mode = if nesting == 1 {
+                        ScanMode::Normal
+                    } else {
+                        ScanMode::BlockComment {
+                            nesting: nesting - 1,
+                        }
+                    };
+                    index += 2;
+                    char_index += 2;
+                } else if byte < 0x80 {
+                    index += 1;
+                    char_index += 1;
+                } else {
+                    index += utf8_len(byte);
+                    char_index += 1;
+                }
+            }
         }
-        fallback = if line.ends_with('\n') {
-            line_start + line.chars().count()
-        } else {
-            line_start
-        };
-        line_start += line.chars().count();
     }
-    probe_start + anchor.unwrap_or(fallback)
+    let lookback_floor = target.saturating_sub(TREE_ANCHOR_LOOKBACK);
+    match last_top_level {
+        Some(start) if start >= lookback_floor => start,
+        _ => last_safe_line_start,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScanMode {
+    Normal,
+    String,
+    LineComment,
+    Pipe,
+    BlockComment { nesting: usize },
+}
+
+fn utf8_len(byte: u8) -> usize {
+    match byte {
+        0x00..=0x7f => 1,
+        0xc0..=0xdf => 2,
+        0xe0..=0xef => 3,
+        _ => 4,
+    }
+}
+
+fn skip_char_literal(bytes: &[u8], start: usize) -> usize {
+    let index = start + 2;
+    match bytes.get(index) {
+        Some(&next) => index + utf8_len(next),
+        None => bytes.len(),
+    }
+}
+
+fn skip_string(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+                if let Some(&next) = bytes.get(index) {
+                    index += utf8_len(next);
+                }
+            }
+            b'"' => return index + 1,
+            byte => index += utf8_len(byte),
+        }
+    }
+    bytes.len()
+}
+
+fn skip_pipe(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+                if let Some(&next) = bytes.get(index) {
+                    index += utf8_len(next);
+                }
+            }
+            b'|' => return index + 1,
+            byte => index += utf8_len(byte),
+        }
+    }
+    bytes.len()
+}
+
+fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 1;
+    while index < bytes.len() && bytes[index] != b'\n' {
+        index += utf8_len(bytes[index]);
+    }
+    index
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
+    let mut index = start + 2;
+    let mut nesting = 1usize;
+    while index < bytes.len() {
+        if bytes[index] == b'#' && bytes.get(index + 1) == Some(&b'|') {
+            nesting += 1;
+            index += 2;
+        } else if bytes[index] == b'|' && bytes.get(index + 1) == Some(&b'#') {
+            nesting -= 1;
+            index += 2;
+            if nesting == 0 {
+                return index;
+            }
+        } else {
+            index += utf8_len(bytes[index]);
+        }
+    }
+    bytes.len()
+}
+
+fn skip_atom(bytes: &[u8], mut index: usize) -> usize {
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_whitespace()
+            || matches!(
+                byte,
+                b'(' | b')' | b'[' | b']' | b'"' | b';' | b'\'' | b'`' | b',' | b'|' | b'#'
+            )
+        {
+            break;
+        }
+        index += utf8_len(byte);
+    }
+    index
+}
+
+fn skip_space_and_comments(bytes: &[u8], mut index: usize) -> usize {
+    loop {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            return index;
+        }
+        match bytes[index] {
+            b';' => index = skip_line_comment(bytes, index),
+            b'#' if bytes.get(index + 1) == Some(&b'|') => {
+                index = skip_block_comment(bytes, index);
+            }
+            b'#' if bytes.get(index + 1) == Some(&b';') => {
+                index = skip_datum_comment(bytes, index);
+            }
+            _ => return index,
+        }
+    }
+}
+
+fn skip_datum_comment(bytes: &[u8], start: usize) -> usize {
+    let after_marker = skip_space_and_comments(bytes, start + 2);
+    skip_datum(bytes, after_marker)
+}
+
+fn skip_datum(bytes: &[u8], index: usize) -> usize {
+    let index = skip_space_and_comments(bytes, index);
+    if index >= bytes.len() {
+        return bytes.len();
+    }
+    match bytes[index] {
+        b'\'' | b'`' => skip_datum(bytes, index + 1),
+        b',' => {
+            let next = if bytes.get(index + 1) == Some(&b'@') {
+                index + 2
+            } else {
+                index + 1
+            };
+            skip_datum(bytes, next)
+        }
+        b'"' => skip_string(bytes, index),
+        b'|' => skip_pipe(bytes, index),
+        b'(' | b'[' => skip_container(bytes, index + 1, 1),
+        b')' | b']' => index + 1,
+        b'#' => match bytes.get(index + 1).copied() {
+            Some(b'(') => skip_container(bytes, index + 2, 1),
+            Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
+                skip_container(bytes, index + 4, 1)
+            }
+            Some(b'\\') => skip_char_literal(bytes, index),
+            _ => skip_atom(bytes, index + 1),
+        },
+        _ => skip_atom(bytes, index),
+    }
+}
+
+fn skip_container(bytes: &[u8], mut index: usize, mut depth: usize) -> usize {
+    while index < bytes.len() && depth > 0 {
+        match bytes[index] {
+            b'"' => index = skip_string(bytes, index),
+            b'|' => index = skip_pipe(bytes, index),
+            b';' => index = skip_line_comment(bytes, index),
+            b'#' => match bytes.get(index + 1).copied() {
+                Some(b'|') => index = skip_block_comment(bytes, index),
+                Some(b';') => index = skip_datum_comment(bytes, index),
+                Some(b'\\') => index = skip_char_literal(bytes, index),
+                Some(b'(') => {
+                    depth += 1;
+                    index += 2;
+                }
+                Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
+                    depth += 1;
+                    index += 4;
+                }
+                _ => index += 1,
+            },
+            b'(' | b'[' => {
+                depth += 1;
+                index += 1;
+            }
+            b')' | b']' => {
+                depth -= 1;
+                index += 1;
+            }
+            byte if byte < 0x80 => index += 1,
+            byte => index += utf8_len(byte),
+        }
+    }
+    index
 }
 
 fn rebase_runs(runs: Vec<HighlightRun>, base: CharPos) -> Vec<HighlightRun> {
@@ -999,14 +1420,178 @@ mod tests {
         let (window, text) = source_text_for(&buffer, Some(focus));
         assert!(window.start < focus);
         assert!(window.end > focus);
-        assert!(window.len() < 2 * TREE_WINDOW_CHARS);
+        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
         assert_eq!(text.chars().count(), window.len());
         assert!(
-            text.starts_with('(') || text.starts_with('['),
-            "window starts mid-form: {:?}",
+            text.starts_with(unit),
+            "window does not start at a top-level form: {:?}",
             text.chars().take(20).collect::<String>()
         );
         assert_eq!(buffer.source_range_text(window), text);
+    }
+
+    fn large_literal_buffer(open: &str, filler: &str, close: &str) -> Buffer {
+        const TOTAL_CHARS: usize = 321_006;
+        const FOCUS: usize = 20_000;
+        let unit = "(define (f x) (+ x 1))\n";
+        let mut text = String::new();
+        while text.chars().count() < 3_000 {
+            text.push_str(unit);
+        }
+        text.push_str(open);
+        text.push('\n');
+        while text.chars().count() < 31_000 {
+            text.push_str(filler);
+            text.push('\n');
+        }
+        text.push_str(close);
+        text.push('\n');
+        while text.chars().count() + unit.chars().count() <= TOTAL_CHARS {
+            text.push_str(unit);
+        }
+        while text.chars().count() < TOTAL_CHARS {
+            text.push(' ');
+        }
+        assert_eq!(text.chars().count(), TOTAL_CHARS);
+        assert!(FOCUS > open.len() + 3_000);
+        buffer(&text)
+    }
+
+    #[test]
+    fn large_buffer_block_comment_anchor_stays_outside_the_comment() {
+        let buffer = large_literal_buffer("#|", "(commented form here)", "|#");
+        let focus = CharPos::new(20_000);
+        let state = LangState::new()
+            .with_tree(
+                zako_core::ids::buffer_from_u64(10),
+                &buffer,
+                Some(focus),
+                |tree, source| {
+                    let local = source.to_local(focus);
+                    (
+                        zako_lang::sexp::parse_state(tree, source.text(), local).in_comment,
+                        zako_lang::nav::kind_at(tree, source.text(), local).unwrap_or_default(),
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(
+            state.0,
+            "focus inside a block comment must report in_comment"
+        );
+        assert_eq!(state.1, "block_comment");
+    }
+
+    #[test]
+    fn large_buffer_string_anchor_stays_outside_the_string() {
+        let buffer = large_literal_buffer("\"", "(commented form here)", "\"");
+        let focus = CharPos::new(20_000);
+        let state = LangState::new()
+            .with_tree(
+                zako_core::ids::buffer_from_u64(11),
+                &buffer,
+                Some(focus),
+                |tree, source| {
+                    let local = source.to_local(focus);
+                    let state = zako_lang::sexp::parse_state(tree, source.text(), local);
+                    (
+                        state.in_string,
+                        zako_lang::nav::kind_at(tree, source.text(), local).unwrap_or_default(),
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(state.0, "focus inside a string must report in_string");
+        assert_eq!(state.1, "string");
+    }
+
+    #[test]
+    fn large_buffer_quoted_form_anchor_includes_the_prefix() {
+        let unit = "'(define (f x) (+ x 1))\n";
+        let buffer = buffer(&unit.repeat(20_000));
+        let focus = CharPos::new(buffer.source_len() / 2);
+        let (window, text) = source_text_for(&buffer, Some(focus));
+        assert!(window.start < focus);
+        assert!(window.end > focus);
+        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
+        assert!(text.starts_with(unit));
+    }
+
+    #[test]
+    fn large_form_windows_stay_bounded_and_clip_the_form() {
+        let body = "  (define (f x) (+ x 1))\n".repeat(20_000);
+        let text = format!("(begin\n{body})\n");
+        let buffer = buffer(&text);
+        let focus = CharPos::new(buffer.source_len() / 2);
+        let (window, window_text) = source_text_for(&buffer, Some(focus));
+        assert!(window.start < focus);
+        assert!(window.end > focus);
+        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
+        assert!(window.start > CharPos::ZERO);
+        assert!(!window_text.starts_with("(begin"));
+    }
+
+    #[test]
+    fn windowed_refresh_skips_injection_children() {
+        let mut state = LangState::new();
+        let mut host = zako_lang::scheme::profile();
+        host.id = "host".to_string();
+        host.queries
+            .insert("highlights".to_string(), "(number) @number".to_string());
+        host.queries.insert(
+            "injections".to_string(),
+            "((quote (list) @injection.content) (#set! injection.language \"scheme\"))".to_string(),
+        );
+        state.register_language(host).unwrap();
+
+        let mut editor = Editor::new((80, 24));
+        let id = editor.create_buffer("large-host.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            let mut text = String::from("'(+ 1 2)\n");
+            while text.chars().count() <= FULL_TREE_CHARS {
+                text.push_str("(display 1)\n");
+            }
+            buffer.set_text(&text);
+            buffer.language = Some("host".to_string());
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        editor.faces.define("number", Face::default());
+
+        state.refresh(&mut editor);
+
+        assert!(
+            state.children.get(&id).is_none_or(Vec::is_empty),
+            "windowed refresh must skip injections"
+        );
+        assert!(editor.buffer(id).unwrap().highlight.is_some());
+    }
+
+    #[test]
+    fn full_tree_threshold_counts_chars_not_bytes() {
+        let text = "; 中\n".repeat(50_000);
+        assert_eq!(text.chars().count(), 200_000);
+        assert!(text.len() > FULL_TREE_CHARS);
+        let mut buffer = buffer(&text);
+        buffer.source_version = 1;
+        let id = zako_core::ids::buffer_from_u64(12);
+        let mut state = LangState::new();
+        state.with_tree(id, &buffer, None, |_, _| ()).unwrap();
+        assert!(
+            state.documents.contains_key(&id),
+            "buffer under FULL_TREE_CHARS (chars) must keep its tree"
+        );
+        state
+            .run_query(id, &buffer, "highlights", None, None)
+            .unwrap();
+        assert!(
+            state.documents.contains_key(&id),
+            "whole-buffer query under FULL_TREE_CHARS (chars) must keep its tree"
+        );
     }
 
     #[test]

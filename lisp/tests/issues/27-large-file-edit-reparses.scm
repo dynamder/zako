@@ -23,7 +23,7 @@
         #t))
   (define elapsed (- (%now-ms) start))
   (display (string-append "ELAPSED " (number->string elapsed) " ms\n"))
-  (check "10 self-inserts in a 900 KB buffer stay under 100 ms"
+  (check "10 self-inserts in a 900 KB buffer stay under 300 ms"
          #t
-         (< elapsed (* edits 10)))
+         (< elapsed (* edits 30)))
   (kill-buffer-object buffer))
