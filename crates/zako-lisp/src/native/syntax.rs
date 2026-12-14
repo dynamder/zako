@@ -28,6 +28,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     state.open.map(|pos| display_position(handle, pos)),
                     state.in_string,
                     state.in_comment,
+                    state.unterminated_comment,
                     state.arg_index,
                     state.first_arg.map(|pos| display_position(handle, pos)),
                     state.head.unwrap_or_default(),
@@ -35,8 +36,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 ))
             })?
             .transpose()?;
-            let (depth, open, in_string, in_comment, arg_index, first_arg, head, head_is_list) =
-                state.unwrap_or((0, None, false, false, 0, None, String::new(), false));
+            let (
+                depth,
+                open,
+                in_string,
+                in_comment,
+                unterminated_comment,
+                arg_index,
+                first_arg,
+                head,
+                head_is_list,
+            ) = state.unwrap_or((0, None, false, false, false, 0, None, String::new(), false));
             Ok(vector(vec![
                 n(depth),
                 open.map(n).unwrap_or_else(|| i(-1)),
@@ -46,6 +56,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 first_arg.map(n).unwrap_or_else(|| i(-1)),
                 s(head),
                 b(head_is_list),
+                b(unterminated_comment),
             ]))
         }
     });
@@ -62,6 +73,22 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             .flatten();
             Ok(match position {
                 Some(pos) => n(pos),
+                None => i(-1),
+            })
+        }
+    });
+    prim(engine, &rt, "%source-scan-sexps", |rt| {
+        move |id: usize, from: usize, count: isize| -> Result<SteelVal, SteelErr> {
+            let position = with_tree(&rt, id, |tree, text, _, _| {
+                if from > text.chars().count() {
+                    return Err(super::err("position is out of range"));
+                }
+                Ok::<_, SteelErr>(sexp::scan_sexps(tree, text, CharPos::new(from), count))
+            })?
+            .transpose()?
+            .flatten();
+            Ok(match position {
+                Some(pos) => n(pos.get()),
                 None => i(-1),
             })
         }
@@ -98,6 +125,20 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 Some((start, end)) => vector(vec![n(start), n(end)]),
                 None => vector(Vec::new()),
             })
+        }
+    });
+    prim(engine, &rt, "%defun-source-bounds", |rt| {
+        move |id: usize, position: usize| -> Result<SteelVal, SteelErr> {
+            let bounds = with_tree(&rt, id, |tree, text, _, handle| {
+                let position = source_position(handle, position)?;
+                Ok::<_, SteelErr>(
+                    sexp::defun_bounds(tree, text, position)
+                        .map(|(start, end)| vector(vec![n(start.get()), n(end.get())])),
+                )
+            })?
+            .transpose()?
+            .flatten();
+            Ok(bounds.unwrap_or_else(|| vector(Vec::new())))
         }
     });
     prim(engine, &rt, "%buffer-sexp-before", |rt| {

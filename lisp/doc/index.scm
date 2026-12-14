@@ -34,7 +34,7 @@
   (chapter "scheme-mode" "scm-mode：编辑 Scheme" "scheme-mode.md" 1
     (node "scheme-mode" "scm-mode：编辑 Scheme" 1)
     (node "scheme-mode/1-编辑行为" "1. 编辑行为" 9)
-    (node "scheme-mode/2-求值" "2. 求值" 63)
+    (node "scheme-mode/2-求值" "2. 求值" 65)
   )
   (chapter "design" "zako 的设计" "design.md" 1
     (node "design" "zako 的设计" 1)
@@ -44,10 +44,10 @@
     (node "design/2-线程与事件" "2. 线程与事件" 91)
     (node "design/3-steel-集成" "3. Steel 集成" 137)
     (node "design/4-对象模型" "4. 对象模型" 170)
-    (node "design/5-tui-前端" "5. TUI 前端" 217)
-    (node "design/6-scheme-用户态" "6. Scheme 用户态" 386)
-    (node "design/7-crate-布局" "7. Crate 布局" 453)
-    (node "design/8-非目标v1" "8. 非目标（v1）" 478)
+    (node "design/5-tui-前端" "5. TUI 前端" 219)
+    (node "design/6-scheme-用户态" "6. Scheme 用户态" 388)
+    (node "design/7-crate-布局" "7. Crate 布局" 455)
+    (node "design/8-非目标v1" "8. 非目标（v1）" 480)
   )
   (chapter "architecture" "zako 架构：边界、Model/View 与客户端" "architecture.md" 1
     (node "architecture" "zako 架构：边界、Model/View 与客户端" 1)
@@ -143,7 +143,7 @@
     (node "scm-mode-internals" "scm-mode 实现" 1)
     (node "scm-mode-internals/1-编译单元约束" "1. 编译单元约束" 6)
     (node "scm-mode-internals/2-分层与文件" "2. 分层与文件" 32)
-    (node "scm-mode-internals/3-通用原语" "3. 通用原语" 53)
-    (node "scm-mode-internals/4-测试" "4. 测试" 72)
+    (node "scm-mode-internals/3-通用原语" "3. 通用原语" 54)
+    (node "scm-mode-internals/4-测试" "4. 测试" 76)
   )
 )

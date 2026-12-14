@@ -755,9 +755,11 @@
                (string-append "Eval error at line "
                               (number->string (line-number-at-pos start))
                               ": "
-                              (value->string error))))
-            (let ((value (eval (read (open-input-string text)))))
-              (message (string-append "=> " (value->string value))))))
+                              (value->string error)))
+              #f)
+            (let ((value (eval-string text)))
+              (message (string-append "=> " (value->string value)))
+              (list value))))
         (message "No sexp before point"))))
 
 (define (execute-extended-command name)

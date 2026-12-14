@@ -22,6 +22,8 @@ pub struct ParseState {
     pub in_string: bool,
     /// Point is inside a line/block/datum comment.
     pub in_comment: bool,
+    /// Point is inside a block comment that never closes.
+    pub unterminated_comment: bool,
     /// Complete datums after the head of the innermost list.
     pub arg_index: usize,
     /// Char position of the first argument after the head, if any.
@@ -39,7 +41,7 @@ pub fn parse_state(tree: &Tree, text: &str, char_pos: CharPos) -> ParseState {
         return ParseState::default();
     };
 
-    let (in_string, in_comment) = literal_context(node, byte);
+    let (in_string, in_comment, unterminated_comment) = literal_context(text, node, byte);
     let containers: Vec<Node> = ancestors_from(node)
         .into_iter()
         .filter(|node| {
@@ -54,6 +56,7 @@ pub fn parse_state(tree: &Tree, text: &str, char_pos: CharPos) -> ParseState {
             .map(|node| char_of(text, BytePos::new(node.start_byte()))),
         in_string,
         in_comment,
+        unterminated_comment,
         ..ParseState::default()
     };
 
@@ -107,7 +110,7 @@ pub fn matching_paren(tree: &Tree, text: &str, char_pos: CharPos) -> Option<Char
     let root = tree.root_node();
     let byte = byte_of(text, char_pos).min(BytePos::new(root.end_byte()));
     let node = deepest_named(root, byte)?;
-    let (in_string, in_comment) = literal_context(node, byte);
+    let (in_string, in_comment, _) = literal_context(text, node, byte);
     if in_string || in_comment {
         return None;
     }
@@ -224,21 +227,24 @@ fn ancestors_from(node: Node<'_>) -> Vec<Node<'_>> {
     ancestors
 }
 
-fn literal_context(node: Node<'_>, byte: BytePos) -> (bool, bool) {
+fn literal_context(text: &str, node: Node<'_>, byte: BytePos) -> (bool, bool, bool) {
     for ancestor in ancestors_from(node) {
         match ancestor.kind() {
             "string" if ancestor.start_byte() < byte.get() && byte.get() < ancestor.end_byte() => {
-                return (true, false);
+                return (true, false, false);
             }
             "comment"
                 if ancestor.start_byte() < byte.get() && byte.get() <= ancestor.end_byte() =>
             {
-                return (false, true);
+                return (false, true, false);
             }
             "block_comment" | "sexp_comment" | "directive"
-                if ancestor.start_byte() < byte.get() && byte.get() < ancestor.end_byte() =>
+                if ancestor.start_byte() < byte.get() && byte.get() <= ancestor.end_byte() =>
             {
-                return (false, true);
+                let closed = block_comment_closed(ancestor, text);
+                if byte.get() < ancestor.end_byte() || !closed {
+                    return (false, true, !closed);
+                }
             }
             _ => {}
         }
@@ -250,16 +256,39 @@ fn literal_context(node: Node<'_>, byte: BytePos) -> (bool, bool) {
             let mut block_closes = Vec::new();
             collect_error_tokens(ancestor, &mut quotes, &mut block_opens, &mut block_closes);
             if quotes.iter().filter(|start| **start < byte).count() % 2 == 1 {
-                return (true, false);
+                return (true, false, false);
             }
             let opened = block_opens.iter().filter(|start| **start < byte).count();
             let closed = block_closes.iter().filter(|start| **start < byte).count();
             if opened > closed {
-                return (false, true);
+                return (false, true, true);
             }
         }
     }
-    (false, false)
+    (false, false, false)
+}
+
+fn block_comment_closed(node: Node<'_>, text: &str) -> bool {
+    let Some(fragment) = text.get(node.byte_range()) else {
+        return false;
+    };
+    let bytes = fragment.as_bytes();
+    let mut depth: usize = 0;
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        match &bytes[index..index + 2] {
+            b"#|" => {
+                depth += 1;
+                index += 2;
+            }
+            b"|#" => {
+                depth = depth.saturating_sub(1);
+                index += 2;
+            }
+            _ => index += 1,
+        }
+    }
+    depth == 0
 }
 
 fn collect_error_tokens(
@@ -452,6 +481,20 @@ mod tests {
         let text = "(foo ; abc";
         let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
         assert!(state.in_comment);
+        assert!(!state.unterminated_comment);
+    }
+
+    #[test]
+    fn detects_unterminated_block_comment_at_eof() {
+        let text = "#| unfinished";
+        let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
+        assert!(state.in_comment);
+        assert!(state.unterminated_comment);
+
+        let text = "#| closed |#";
+        let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
+        assert!(!state.in_comment);
+        assert!(!state.unterminated_comment);
     }
 
     #[test]

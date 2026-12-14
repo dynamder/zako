@@ -182,18 +182,52 @@
           (goto-char end)
           (message "Mark set")))))
 
+(define (span-overlaps? row start end)
+  (let ((span-start (vector-ref row 1))
+        (span-end (vector-ref row 2)))
+    (if (= span-start span-end)
+        (and (< start span-start) (< span-start end))
+        (and (< span-start end) (< start span-end)))))
+
+(define (span-contained? row start end)
+  (and (<= start (vector-ref row 1))
+       (<= (vector-ref row 2) end)))
+
 (define (kill-sexp)
-  (let ((start (point))
-        (end (%scan-sexps (current-buffer) (point) 1)))
-    (if (< end 0)
-        (message "No sexp")
-        (let ((text (source-substring start end)))
-          (if text
-              (begin
-                (kill-text text 'forward)
-                (delete-region start end)
-                (message "Killed sexp"))
-              (message "Cannot kill virtual text"))))))
+  (let* ((buffer (current-buffer))
+         (start (point))
+         (end (%scan-sexps buffer start 1)))
+    (cond
+      ((< end 0) (message "No sexp"))
+      ((not (buffer-source-writable? buffer))
+       (message (buffer-protection-message buffer)))
+      (else
+       (let ((source-start (source-pos buffer start))
+             (source-end (source-pos buffer end)))
+         (if (or (not (number? source-start))
+                 (not (number? source-end))
+                 (> source-start source-end))
+             (message "Cannot kill virtual text")
+             (let* ((source (source-text buffer))
+                    (spans (filter (lambda (row) (span-overlaps? row start end))
+                                   (vector->list (virtual-spans buffer))))
+                    (partial (find-first (lambda (row)
+                                           (not (span-contained? row start end)))
+                                         spans)))
+               (if partial
+                   (message "Cannot kill partially hidden sexp")
+                   (begin
+                     (for-each (lambda (row)
+                                 (virtual-remove buffer (vector-ref row 0)))
+                               spans)
+                     (let ((new-end (display-pos buffer source-end)))
+                       (if (number? new-end)
+                           (begin
+                             (kill-text (substring source source-start source-end)
+                                        'forward)
+                             (delete-region-in buffer start new-end #f)
+                             (message "Killed sexp"))
+                           (message "Cannot kill virtual text"))))))))))))
 
 (define (defun-bounds-at-point)
   (let ((bounds (%defun-bounds (current-buffer) (point))))
@@ -320,22 +354,49 @@
 
 ;; --- evaluation ----------------------------------------------------------
 
-(define (source-slice source start end)
-  (let ((source-start (source-pos (current-buffer) start))
-        (source-end (source-pos (current-buffer) end)))
-    (if (and (number? source-start) (number? source-end))
-        (substring source source-start source-end)
+(define (source-range start end)
+  (let* ((buffer (current-buffer))
+         (source-start (source-pos buffer start))
+         (source-end (source-pos buffer end)))
+    (if (and (number? source-start)
+             (number? source-end)
+             (<= source-start source-end))
+        (cons source-start source-end)
         #f)))
 
-(define (source-substring start end)
-  (source-slice (source-text (current-buffer)) start end))
+(define (source-line-number source position)
+  (let loop ((index 0) (line 1))
+    (if (or (>= index position) (>= index (string-length source)))
+        line
+        (loop (+ index 1)
+              (if (char=? (string-ref source index) #\newline)
+                  (+ line 1)
+                  line)))))
 
-(define (scm-eval-text text position)
+(define (source-whitespace-at? source position)
+  (let ((character (string-ref source position)))
+    (or (char=? character #\space)
+        (char=? character #\tab)
+        (char=? character #\newline)
+        (char=? character #\return))))
+
+(define (source-form-line source start end)
+  (let loop ((position start)
+             (line (source-line-number source start)))
+    (if (or (>= position end)
+            (not (source-whitespace-at? source position)))
+        line
+        (loop (+ position 1)
+              (if (char=? (string-ref source position) #\newline)
+                  (+ line 1)
+                  line)))))
+
+(define (scm-eval-text text line)
   (with-handler
     (lambda (error)
       (error-message
        (string-append "Eval error at line "
-                      (number->string (line-number-at-pos position))
+                      (number->string line)
                       ": "
                       (value->string error)))
       #f)
@@ -344,55 +405,61 @@
       (list value))))
 
 (define (scm-eval-source source start end)
-  (let ((text (source-slice source start end)))
-    (if text
-        (scm-eval-text text start)
-        (begin
-          (error-message "Cannot evaluate virtual text")
-          #f))))
+  (if (and (number? start)
+           (number? end)
+           (<= 0 start end (string-length source)))
+      (scm-eval-text (substring source start end)
+                     (source-form-line source start end))
+      (begin
+        (error-message "Cannot evaluate virtual text")
+        #f)))
 
 (define (incomplete-form-at-end?)
   (let ((state (syntax-state-at (point-max))))
     (or (> (vector-ref state 0) 0)
-        (vector-ref state 2))))
+        (vector-ref state 2)
+        (vector-ref state 8))))
 
 (define (eval-defun)
-  (let ((bounds (defun-bounds-at-point)))
-    (if bounds
+  (let ((bounds (%defun-source-bounds (current-buffer) (point))))
+    (if (< (vector-length bounds) 2)
+        (message "No defun at point")
         (scm-eval-source
          (source-text (current-buffer))
          (vector-ref bounds 0)
-         (vector-ref bounds 1))
-        (message "No defun at point"))))
+         (vector-ref bounds 1)))))
 
 (define (eval-region)
   (let ((bounds (region)))
     (if (not bounds)
         (message "No region")
-        (let* ((start (car bounds))
-               (end (car (cdr bounds)))
-               (source (source-text (current-buffer))))
-          (let loop ((position start) (count 0))
-            (let ((next (%scan-sexps (current-buffer) position 1)))
-              (if (or (< next 0) (> next end))
-                  (message (string-append "Evaluated "
-                                          (number->string count)
-                                          " form(s)"))
-                  (if (scm-eval-source source position next)
-                      (loop next (+ count 1))
-                      #f))))))))
+        (let ((range (source-range (car bounds) (car (cdr bounds)))))
+          (if (not range)
+              (error-message "Cannot evaluate virtual text")
+              (let ((source (source-text (current-buffer)))
+                    (start (car range))
+                    (end (cdr range)))
+                (let loop ((position start) (count 0))
+                  (let ((next (%source-scan-sexps (current-buffer) position 1)))
+                    (if (or (< next 0) (> next end))
+                        (message (string-append "Evaluated "
+                                                (number->string count)
+                                                " form(s)"))
+                        (if (scm-eval-source source position next)
+                            (loop next (+ count 1))
+                            #f))))))))))
 
 (define (eval-buffer)
   (let ((source (source-text (current-buffer))))
     (let loop ((position 0) (count 0))
-      (let ((next (%scan-sexps (current-buffer) position 1)))
+      (let ((next (%source-scan-sexps (current-buffer) position 1)))
         (cond
           ((>= next 0)
            (if (scm-eval-source source position next)
                (loop next (+ count 1))
                #f))
           ((incomplete-form-at-end?)
-           (scm-eval-source source position (point-max)))
+           (scm-eval-source source position (string-length source)))
           (else
            (message (string-append "Evaluated "
                                    (number->string count)

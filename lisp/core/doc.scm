@@ -162,7 +162,7 @@
       #t
       (let ((path (doc-file-path (string-append id ".scm"))))
         (if (not path)
-            (error "Manual is not installed")
+            (error (string-append "Manual chapter is missing: " id))
             (begin
               (doc-register-chapter (doc-read-datum path))
               #t)))))
@@ -301,7 +301,8 @@
        (set-buffer (car return))
        (goto-char (cdr return)))
       (return
-       (set-buffer (get-buffer-create "*scratch*")))
+       (set-buffer (or (find-buffer "*scratch*")
+                       (get-buffer-create "*scratch*"))))
       (else #f))
     (message "Quit")))
 

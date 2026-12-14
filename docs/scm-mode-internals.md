@@ -36,6 +36,7 @@ crates/zako-lang/src/sexp.rs            tree-sitter 之上的 sexp 原语：位�
 crates/zako-lang/src/tree.rs            共享的 byte/char 换算与节点查找
 crates/zako-lisp/src/native/syntax.rs   %parse-partial-sexp / %scan-sexps / %matching-paren
                                         %defun-bounds / %check-parens
+                                        %source-scan-sexps / %defun-source-bounds
 lisp/core/keymap.scm                    global + buffer-local keymap
 lisp/core/modes.scm                     major/minor mode、electric-pair/indent
 lisp/core/scm.scm                       缩进、sexp 导航、注释、求值命令、scm-mode-map
@@ -56,18 +57,21 @@ lisp/core/scm.scm                       缩进、sexp 导航、注释、求值�
 
 ```
 [depth, innermost-open, in-string, in-comment,
- arg-index, first-arg, head, head-is-list]
+ arg-index, first-arg, head, head-is-list, unterminated-comment]
 ```
 
 - `arg-index`：innermost list 中 head 之后已经完成的 datum 数。
 - `first-arg`：head 之后第一个参数的 char 位置，没有则为 -1。
 - `head`：开括号后的 symbol；头部是列表/字符串时为空。
+- `unterminated-comment`：point 位于未闭合的块注释中；行注释不算。
 - 所有构造（`;`、嵌套 `#| |#`、`#;`、字符串转义、`#(...)`、`#u8(...)`、
   `'`/`` ` ``/`,`/`,@`、`[]`、`#\`、`|...|`）由 tree-sitter grammar 识别；
   native 只把树上的位置换算成 char index，不再维护第二套扫描器。
 
 `%scan-sexps` 前后移动，`%matching-paren` 匹配括号，`%defun-bounds` 取 point 所在
-顶层 form，`%check-parens` 返回第一个不平衡位置。所有位置都是 char index。
+顶层 form，`%check-parens` 返回第一个不平衡位置；这些边界都是 display char
+index。`%source-scan-sexps` / `%defun-source-bounds` 直接返回 source 空间位置，供
+求值命令切片 source 投影。
 
 ## 4. 测试
 
