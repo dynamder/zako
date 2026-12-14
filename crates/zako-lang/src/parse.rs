@@ -134,11 +134,21 @@ impl Document {
 pub struct TreeSource<'a> {
     text: &'a str,
     base: CharPos,
+    column_offset: usize,
 }
 
 impl<'a> TreeSource<'a> {
     pub fn new(text: &'a str, base: CharPos) -> Self {
-        Self { text, base }
+        Self {
+            text,
+            base,
+            column_offset: 0,
+        }
+    }
+
+    pub fn with_column_offset(mut self, column_offset: usize) -> Self {
+        self.column_offset = column_offset;
+        self
     }
 
     pub fn text(&self) -> &'a str {
@@ -147,6 +157,11 @@ impl<'a> TreeSource<'a> {
 
     pub fn base(&self) -> CharPos {
         self.base
+    }
+
+    /// Display column of the window's first character on its source line.
+    pub fn column_offset(&self) -> usize {
+        self.column_offset
     }
 
     pub fn to_local(&self, pos: CharPos) -> CharPos {

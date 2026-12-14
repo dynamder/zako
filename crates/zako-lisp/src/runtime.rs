@@ -595,9 +595,9 @@ impl Runtime {
     }
 
     fn finalize_locked(&self, editor: &mut Editor) {
-        self.lang.lock().refresh(editor);
         let selected = editor.selected_window_id();
         editor.ensure_point_visible(selected);
+        self.lang.lock().refresh(editor);
     }
 
     /// Drain extension I/O and publish a frame. This is an event-pump concern,

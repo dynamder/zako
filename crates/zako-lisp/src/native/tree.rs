@@ -53,7 +53,7 @@ pub(crate) fn with_tree<T>(
     });
     rt.lang
         .lock()
-        .with_tree(id, handle, focus, |tree, source| {
+        .with_tree(id, handle, focus, tab_width, |tree, source| {
             f(tree, &source, tab_width, handle)
         })
         .map_err(|error| err(error.to_string()))
@@ -118,6 +118,13 @@ fn display_range(source: &TreeSource<'_>, buffer: &Buffer, range: NodeRange) -> 
     ])
 }
 
+fn display_full_range(buffer: &Buffer) -> SteelVal {
+    vector(vec![
+        n(display_start(buffer, CharPos::ZERO)),
+        n(display_end(buffer, CharPos::new(buffer.source_len()))),
+    ])
+}
+
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%tree-indent-context", |rt| {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
@@ -126,8 +133,15 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 buffer,
                 Some(position),
                 |tree, source, tab_width, handle| {
-                    tree_position(source, handle, position)
-                        .map(|position| indent::context(tree, source.text(), position, tab_width))
+                    tree_position(source, handle, position).map(|position| {
+                        indent::context_with_column_offset(
+                            tree,
+                            source.text(),
+                            position,
+                            tab_width,
+                            source.column_offset(),
+                        )
+                    })
                 },
             )?
             .transpose()?;
@@ -168,10 +182,15 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let range = with_tree(&rt, buffer, Some(position), |tree, source, _, handle| {
                 let position = tree_position(source, handle, position)?;
-                Ok::<_, SteelErr>(
-                    nav::parent(tree, source.text(), position)
-                        .map(|range| display_range(source, handle, range)),
-                )
+                Ok::<_, SteelErr>(nav::parent_with_root(tree, source.text(), position).map(
+                    |(range, is_root)| {
+                        if is_root {
+                            display_full_range(handle)
+                        } else {
+                            display_range(source, handle, range)
+                        }
+                    },
+                ))
             })?
             .transpose()?
             .flatten();

@@ -49,3 +49,11 @@
     (check "large multi-line string node kind" "string"
            (%tree-node-kind buffer 20000)))
   (kill-buffer-object buffer))
+
+(let ((buffer (get-buffer-create "large-window-parent.scm")))
+  (set-buffer buffer)
+  (insert comment-source)
+  (scm-mode)
+  (check "windowed parent covers the full document" (vector 0 target-chars)
+         (%tree-node-parent buffer 20000))
+  (kill-buffer-object buffer))

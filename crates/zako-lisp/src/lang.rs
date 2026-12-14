@@ -14,9 +14,13 @@
 //! and the highlight consumer. A language switch rebuilds the parser rather
 //! than reusing a tree from another grammar.
 
+mod window;
+
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use unicode_width::UnicodeWidthChar;
+use window::{CachedWindow, choose_window, signature};
 use zako_core::highlight::{HighlightLayer, HighlightRun};
 use zako_core::ids::BufferId;
 use zako_core::pos::{CharPos, CharRange, SourcePos, SourceRange};
@@ -32,11 +36,6 @@ const MAX_HIGHLIGHT_CHARS: usize = 500_000;
 /// Buffers above this size parse a bounded window for point queries instead of
 /// retaining a tree for the whole file.
 const FULL_TREE_CHARS: usize = 1 << 18;
-/// Source chars a point query parses around its position.
-const TREE_WINDOW_CHARS: usize = 1 << 14;
-/// How far behind a query a window start may move back to find a top-level
-/// form boundary.
-const TREE_ANCHOR_LOOKBACK: usize = 1 << 13;
 /// Bound on injection ranges per buffer. A broken grammar can otherwise ask
 /// for an unbounded number of child parsers.
 const MAX_INJECTIONS: usize = 64;
@@ -53,11 +52,13 @@ struct ChildDocument {
 struct ParsedText {
     text: String,
     window: CharRange,
+    column_offset: usize,
 }
 
 pub struct LangState {
     registry: LanguageRegistry,
     documents: HashMap<BufferId, Document>,
+    windows: HashMap<BufferId, CachedWindow>,
     /// Child parsers for embedded languages, rebuilt from the injection query.
     children: HashMap<BufferId, Vec<ChildDocument>>,
     query: QueryEngine,
@@ -72,6 +73,7 @@ impl Default for LangState {
         Self {
             registry: LanguageRegistry::with_builtins(),
             documents: HashMap::new(),
+            windows: HashMap::new(),
             children: HashMap::new(),
             query: QueryEngine::default(),
             highlighters: HashMap::new(),
@@ -94,6 +96,7 @@ impl LangState {
         // Drop parsers/trees while the old profile (and, for dynamic grammars,
         // its library handle) is still alive.
         self.documents.clear();
+        self.windows.clear();
         self.children.clear();
         self.query.clear();
         self.highlighters.clear();
@@ -151,11 +154,12 @@ impl LangState {
         // Highlighting is viewport-scoped: only what is on screen is queried
         // again, so cost tracks the window instead of the file size.
         let mut visible: HashMap<BufferId, CharRange> = HashMap::new();
+        let tab_width = editor.options.tab_width;
         for (_, window) in editor.windows() {
             let Some(buffer) = editor.buffer(window.buffer()).ok() else {
                 continue;
             };
-            let range = visible_range(buffer, window);
+            let range = visible_range(buffer, window, tab_width);
             let entry = visible.get_mut(&window.buffer());
             match entry {
                 Some(current) => {
@@ -170,6 +174,7 @@ impl LangState {
 
         let live: Vec<BufferId> = editor.buffer_ids().collect();
         self.documents.retain(|id, _| live.contains(id));
+        self.windows.retain(|id, _| live.contains(id));
         self.children.retain(|id, _| live.contains(id));
         for id in live {
             match visible.get(&id) {
@@ -197,18 +202,36 @@ impl LangState {
         id: BufferId,
         buffer: &Buffer,
         focus: Option<CharPos>,
+        tab_width: usize,
         f: impl FnOnce(&Tree, TreeSource<'_>) -> T,
     ) -> Result<Option<T>, LanguageError> {
         let Some(profile) = self.profile_for_buffer(buffer) else {
             return Ok(None);
         };
-        let (window, text) = source_text_for(buffer, focus);
+        let (window, text, column_offset) = match focus {
+            Some(focus) => {
+                let len = buffer.source_len();
+                let focus = focus.min(CharPos::new(len));
+                let required_end = CharPos::new((focus.get() + 1).min(len));
+                let parsed =
+                    self.source_for(id, buffer, &profile.id, focus, required_end, tab_width);
+                (parsed.window, parsed.text, parsed.column_offset)
+            }
+            None => (
+                CharRange::new(CharPos::ZERO, CharPos::new(buffer.source_len())),
+                buffer.source_text(),
+                0,
+            ),
+        };
         if focus.is_none() && window.len() > FULL_TREE_CHARS {
             self.documents.remove(&id);
             let mut document = Document::new(profile.grammar.language(), profile.id.clone())?;
             document.reparse_window(&text, window, buffer.source_version)?;
             let tree = tree_of(&document)?;
-            return Ok(Some(f(tree, TreeSource::new(&text, window.start))));
+            return Ok(Some(f(
+                tree,
+                TreeSource::new(&text, window.start).with_column_offset(column_offset),
+            )));
         }
         let document = document_for(
             &mut self.documents,
@@ -219,7 +242,65 @@ impl LangState {
             buffer.source_version,
         )?;
         let tree = tree_of(document)?;
-        Ok(Some(f(tree, TreeSource::new(&text, window.start))))
+        Ok(Some(f(
+            tree,
+            TreeSource::new(&text, window.start).with_column_offset(column_offset),
+        )))
+    }
+
+    fn source_for(
+        &mut self,
+        id: BufferId,
+        buffer: &Buffer,
+        language_id: &str,
+        focus: CharPos,
+        required_end: CharPos,
+        tab_width: usize,
+    ) -> ParsedText {
+        let len = buffer.source_len();
+        let focus = focus.min(CharPos::new(len));
+        let required_end = required_end.min(CharPos::new(len)).max(focus);
+        if len <= FULL_TREE_CHARS {
+            return ParsedText {
+                text: buffer.source_text(),
+                window: CharRange::new(CharPos::ZERO, CharPos::new(len)),
+                column_offset: 0,
+            };
+        }
+        if let Some(choice) = self.windows.get_mut(&id).and_then(|cache| {
+            cache.try_reuse(
+                buffer,
+                language_id,
+                buffer.source_version,
+                focus,
+                required_end,
+                tab_width,
+            )
+        }) {
+            return ParsedText {
+                text: buffer.source_range_text(choice.range),
+                window: choice.range,
+                column_offset: choice.column_offset,
+            };
+        }
+        let choice = choose_window(buffer, focus, required_end, tab_width);
+        let text = buffer.source_range_text(choice.range);
+        let start_signature = signature(&text);
+        self.windows.insert(
+            id,
+            CachedWindow::new(
+                language_id.to_string(),
+                buffer.source_version,
+                len,
+                choice,
+                start_signature,
+            ),
+        );
+        ParsedText {
+            text,
+            window: choice.range,
+            column_offset: choice.column_offset,
+        }
     }
 
     /// Run a named query, or ad-hoc query text when `name` is not in the
@@ -482,37 +563,45 @@ impl LangState {
 
         let windowed = source_len > FULL_TREE_CHARS;
         let source = match editor.buffer(id) {
-            Ok(buffer) if windowed => {
-                let mut window = source_window(buffer, char_range.start, source_len);
-                window.end = window.end.max(char_range.end).min(CharPos::new(source_len));
-                ParsedText {
-                    text: buffer.source_range_text(window),
-                    window,
-                }
-            }
+            Ok(buffer) if windowed => self.source_for(
+                id,
+                buffer,
+                &profile.id,
+                char_range.start,
+                char_range.end,
+                editor.options.tab_width,
+            ),
             Ok(buffer) => ParsedText {
                 text: buffer.source_text(),
                 window: CharRange::new(CharPos::ZERO, CharPos::new(source_len)),
+                column_offset: 0,
             },
             Err(_) => {
                 self.children.remove(&id);
                 return;
             }
         };
-        let local = CharRange::new(
-            CharPos::new(
-                char_range
-                    .start
-                    .get()
-                    .saturating_sub(source.window.start.get()),
-            ),
-            CharPos::new(
-                char_range
-                    .end
-                    .get()
-                    .saturating_sub(source.window.start.get()),
-            ),
-        );
+        let window_len = source.window.len();
+        let local_start = char_range
+            .start
+            .get()
+            .saturating_sub(source.window.start.get())
+            .min(window_len);
+        let local_end = char_range
+            .end
+            .get()
+            .saturating_sub(source.window.start.get())
+            .min(window_len)
+            .max(local_start);
+        let local = CharRange::new(CharPos::new(local_start), CharPos::new(local_end));
+        let covered_range = if windowed {
+            SourceRange::new(
+                SourcePos::new(source.window.start.get() + local.start.get()),
+                SourcePos::new(source.window.start.get() + local.end.get()),
+            )
+        } else {
+            source_range
+        };
         let mut runs =
             match self.highlight_primary(id, &profile, &source, version, local, &editor.faces) {
                 Ok(runs) if windowed => rebase_runs(runs, source.window.start),
@@ -542,7 +631,7 @@ impl LangState {
             buffer.highlight = Some(HighlightLayer {
                 runs,
                 version,
-                covered: source_range,
+                covered: covered_range,
             });
         }
     }
@@ -900,476 +989,6 @@ fn with_full_document<T>(
     Ok(f(document))
 }
 
-/// Text a point query parses: the full buffer when it is small, otherwise a
-/// window around `focus`.
-fn source_text_for(buffer: &Buffer, focus: Option<CharPos>) -> (CharRange, String) {
-    let len = buffer.source_len();
-    let full = CharRange::new(CharPos::ZERO, CharPos::new(len));
-    match focus {
-        Some(focus) if len > FULL_TREE_CHARS => {
-            let window = source_window(buffer, focus, len);
-            (window, buffer.source_range_text(window))
-        }
-        _ => (full, buffer.source_text()),
-    }
-}
-
-/// Window around `focus`, widened backwards to a top-level form boundary so
-/// the parsed tree keeps the nesting depth the point actually has.
-fn source_window(buffer: &Buffer, focus: CharPos, len: usize) -> CharRange {
-    let focus = focus.min(CharPos::new(len));
-    let target = focus.get().saturating_sub(TREE_WINDOW_CHARS / 2);
-    let start = anchor_start(buffer, target);
-    let end = (start + TREE_WINDOW_CHARS).max(focus.get() + 1).min(len);
-    CharRange::new(CharPos::new(start), CharPos::new(end))
-}
-
-/// Safe window start at or before `target`: the last top-level form opener
-/// within the lookback, otherwise the last line start outside strings,
-/// comments and datum comments. The prefix scan is literal-aware so a window
-/// never starts inside a multi-line literal or comment.
-fn anchor_start(buffer: &Buffer, target: usize) -> usize {
-    if target == 0 {
-        return 0;
-    }
-    let prefix = buffer.source_range_text(CharRange::new(CharPos::ZERO, CharPos::new(target)));
-    let bytes = prefix.as_bytes();
-    let mut mode = ScanMode::Normal;
-    let mut depth = 0usize;
-    let mut last_top_level = None;
-    let mut last_safe_line_start = 0usize;
-    let mut prefix_start = None;
-    let mut index = 0usize;
-    let mut char_index = 0usize;
-    while index < bytes.len() {
-        let byte = bytes[index];
-        match mode {
-            ScanMode::Normal => match byte {
-                b'"' => {
-                    if depth == 0 {
-                        prefix_start = None;
-                    }
-                    mode = ScanMode::String;
-                    index += 1;
-                    char_index += 1;
-                }
-                b';' => {
-                    mode = ScanMode::LineComment;
-                    index += 1;
-                    char_index += 1;
-                }
-                b'|' => {
-                    if depth == 0 {
-                        prefix_start = None;
-                    }
-                    mode = ScanMode::Pipe;
-                    index += 1;
-                    char_index += 1;
-                }
-                b'\'' | b'`' => {
-                    if depth == 0 && prefix_start.is_none() {
-                        prefix_start = Some(char_index);
-                    }
-                    index += 1;
-                    char_index += 1;
-                }
-                b',' => {
-                    if depth == 0 && prefix_start.is_none() {
-                        prefix_start = Some(char_index);
-                    }
-                    let extra = usize::from(bytes.get(index + 1) == Some(&b'@'));
-                    index += 1 + extra;
-                    char_index += 1 + extra;
-                }
-                b'(' | b'[' => {
-                    if depth == 0 {
-                        last_top_level = Some(prefix_start.take().unwrap_or(char_index));
-                    }
-                    depth += 1;
-                    index += 1;
-                    char_index += 1;
-                }
-                b')' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        prefix_start = None;
-                    }
-                    index += 1;
-                    char_index += 1;
-                }
-                b'\n' => {
-                    index += 1;
-                    char_index += 1;
-                    last_safe_line_start = char_index;
-                }
-                b'#' => match bytes.get(index + 1).copied() {
-                    Some(b'|') => {
-                        mode = ScanMode::BlockComment { nesting: 1 };
-                        index += 2;
-                        char_index += 2;
-                    }
-                    Some(b';') => {
-                        let end = skip_datum_comment(bytes, index);
-                        char_index += prefix[index..end].chars().count();
-                        index = end;
-                    }
-                    Some(b'\\') => {
-                        if depth == 0 {
-                            prefix_start = None;
-                        }
-                        index += 2;
-                        char_index += 2;
-                        if let Some(&next) = bytes.get(index) {
-                            index += utf8_len(next);
-                            char_index += 1;
-                        }
-                    }
-                    Some(b'(') => {
-                        if depth == 0 {
-                            last_top_level = Some(prefix_start.take().unwrap_or(char_index));
-                        }
-                        depth += 1;
-                        index += 2;
-                        char_index += 2;
-                    }
-                    Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
-                        if depth == 0 {
-                            last_top_level = Some(prefix_start.take().unwrap_or(char_index));
-                        }
-                        depth += 1;
-                        index += 4;
-                        char_index += 4;
-                    }
-                    Some(b'\'') | Some(b'`') => {
-                        if depth == 0 && prefix_start.is_none() {
-                            prefix_start = Some(char_index);
-                        }
-                        index += 2;
-                        char_index += 2;
-                    }
-                    Some(b',') => {
-                        if depth == 0 && prefix_start.is_none() {
-                            prefix_start = Some(char_index);
-                        }
-                        let extra = usize::from(bytes.get(index + 2) == Some(&b'@'));
-                        index += 2 + extra;
-                        char_index += 2 + extra;
-                    }
-                    _ => {
-                        if depth == 0 {
-                            prefix_start = None;
-                        }
-                        index += 1;
-                        char_index += 1;
-                    }
-                },
-                _ if byte < 0x80 => {
-                    if depth == 0 && !byte.is_ascii_whitespace() {
-                        prefix_start = None;
-                    }
-                    index += 1;
-                    char_index += 1;
-                }
-                _ => {
-                    if depth == 0 {
-                        prefix_start = None;
-                    }
-                    index += utf8_len(byte);
-                    char_index += 1;
-                }
-            },
-            ScanMode::String => match byte {
-                b'\\' => {
-                    index += 1;
-                    char_index += 1;
-                    if let Some(&next) = bytes.get(index) {
-                        index += utf8_len(next);
-                        char_index += 1;
-                    }
-                }
-                b'"' => {
-                    mode = ScanMode::Normal;
-                    index += 1;
-                    char_index += 1;
-                }
-                _ if byte < 0x80 => {
-                    index += 1;
-                    char_index += 1;
-                }
-                _ => {
-                    index += utf8_len(byte);
-                    char_index += 1;
-                }
-            },
-            ScanMode::LineComment => match byte {
-                b'\n' => {
-                    mode = ScanMode::Normal;
-                    index += 1;
-                    char_index += 1;
-                    last_safe_line_start = char_index;
-                }
-                _ if byte < 0x80 => {
-                    index += 1;
-                    char_index += 1;
-                }
-                _ => {
-                    index += utf8_len(byte);
-                    char_index += 1;
-                }
-            },
-            ScanMode::Pipe => match byte {
-                b'\\' => {
-                    index += 1;
-                    char_index += 1;
-                    if let Some(&next) = bytes.get(index) {
-                        index += utf8_len(next);
-                        char_index += 1;
-                    }
-                }
-                b'|' => {
-                    mode = ScanMode::Normal;
-                    index += 1;
-                    char_index += 1;
-                }
-                _ if byte < 0x80 => {
-                    index += 1;
-                    char_index += 1;
-                }
-                _ => {
-                    index += utf8_len(byte);
-                    char_index += 1;
-                }
-            },
-            ScanMode::BlockComment { nesting } => {
-                if byte == b'#' && bytes.get(index + 1) == Some(&b'|') {
-                    mode = ScanMode::BlockComment {
-                        nesting: nesting + 1,
-                    };
-                    index += 2;
-                    char_index += 2;
-                } else if byte == b'|' && bytes.get(index + 1) == Some(&b'#') {
-                    mode = if nesting == 1 {
-                        ScanMode::Normal
-                    } else {
-                        ScanMode::BlockComment {
-                            nesting: nesting - 1,
-                        }
-                    };
-                    index += 2;
-                    char_index += 2;
-                } else if byte < 0x80 {
-                    index += 1;
-                    char_index += 1;
-                } else {
-                    index += utf8_len(byte);
-                    char_index += 1;
-                }
-            }
-        }
-    }
-    let lookback_floor = target.saturating_sub(TREE_ANCHOR_LOOKBACK);
-    match last_top_level {
-        Some(start) if start >= lookback_floor => start,
-        _ => last_safe_line_start,
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ScanMode {
-    Normal,
-    String,
-    LineComment,
-    Pipe,
-    BlockComment { nesting: usize },
-}
-
-fn utf8_len(byte: u8) -> usize {
-    match byte {
-        0x00..=0x7f => 1,
-        0xc0..=0xdf => 2,
-        0xe0..=0xef => 3,
-        _ => 4,
-    }
-}
-
-fn skip_char_literal(bytes: &[u8], start: usize) -> usize {
-    let index = start + 2;
-    match bytes.get(index) {
-        Some(&next) => index + utf8_len(next),
-        None => bytes.len(),
-    }
-}
-
-fn skip_string(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => {
-                index += 1;
-                if let Some(&next) = bytes.get(index) {
-                    index += utf8_len(next);
-                }
-            }
-            b'"' => return index + 1,
-            byte => index += utf8_len(byte),
-        }
-    }
-    bytes.len()
-}
-
-fn skip_pipe(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 1;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => {
-                index += 1;
-                if let Some(&next) = bytes.get(index) {
-                    index += utf8_len(next);
-                }
-            }
-            b'|' => return index + 1,
-            byte => index += utf8_len(byte),
-        }
-    }
-    bytes.len()
-}
-
-fn skip_line_comment(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 1;
-    while index < bytes.len() && bytes[index] != b'\n' {
-        index += utf8_len(bytes[index]);
-    }
-    index
-}
-
-fn skip_block_comment(bytes: &[u8], start: usize) -> usize {
-    let mut index = start + 2;
-    let mut nesting = 1usize;
-    while index < bytes.len() {
-        if bytes[index] == b'#' && bytes.get(index + 1) == Some(&b'|') {
-            nesting += 1;
-            index += 2;
-        } else if bytes[index] == b'|' && bytes.get(index + 1) == Some(&b'#') {
-            nesting -= 1;
-            index += 2;
-            if nesting == 0 {
-                return index;
-            }
-        } else {
-            index += utf8_len(bytes[index]);
-        }
-    }
-    bytes.len()
-}
-
-fn skip_atom(bytes: &[u8], mut index: usize) -> usize {
-    while index < bytes.len() {
-        let byte = bytes[index];
-        if byte.is_ascii_whitespace()
-            || matches!(
-                byte,
-                b'(' | b')' | b'[' | b']' | b'"' | b';' | b'\'' | b'`' | b',' | b'|' | b'#'
-            )
-        {
-            break;
-        }
-        index += utf8_len(byte);
-    }
-    index
-}
-
-fn skip_space_and_comments(bytes: &[u8], mut index: usize) -> usize {
-    loop {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
-        }
-        if index >= bytes.len() {
-            return index;
-        }
-        match bytes[index] {
-            b';' => index = skip_line_comment(bytes, index),
-            b'#' if bytes.get(index + 1) == Some(&b'|') => {
-                index = skip_block_comment(bytes, index);
-            }
-            b'#' if bytes.get(index + 1) == Some(&b';') => {
-                index = skip_datum_comment(bytes, index);
-            }
-            _ => return index,
-        }
-    }
-}
-
-fn skip_datum_comment(bytes: &[u8], start: usize) -> usize {
-    let after_marker = skip_space_and_comments(bytes, start + 2);
-    skip_datum(bytes, after_marker)
-}
-
-fn skip_datum(bytes: &[u8], index: usize) -> usize {
-    let index = skip_space_and_comments(bytes, index);
-    if index >= bytes.len() {
-        return bytes.len();
-    }
-    match bytes[index] {
-        b'\'' | b'`' => skip_datum(bytes, index + 1),
-        b',' => {
-            let next = if bytes.get(index + 1) == Some(&b'@') {
-                index + 2
-            } else {
-                index + 1
-            };
-            skip_datum(bytes, next)
-        }
-        b'"' => skip_string(bytes, index),
-        b'|' => skip_pipe(bytes, index),
-        b'(' | b'[' => skip_container(bytes, index + 1, 1),
-        b')' | b']' => index + 1,
-        b'#' => match bytes.get(index + 1).copied() {
-            Some(b'(') => skip_container(bytes, index + 2, 1),
-            Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
-                skip_container(bytes, index + 4, 1)
-            }
-            Some(b'\\') => skip_char_literal(bytes, index),
-            _ => skip_atom(bytes, index + 1),
-        },
-        _ => skip_atom(bytes, index),
-    }
-}
-
-fn skip_container(bytes: &[u8], mut index: usize, mut depth: usize) -> usize {
-    while index < bytes.len() && depth > 0 {
-        match bytes[index] {
-            b'"' => index = skip_string(bytes, index),
-            b'|' => index = skip_pipe(bytes, index),
-            b';' => index = skip_line_comment(bytes, index),
-            b'#' => match bytes.get(index + 1).copied() {
-                Some(b'|') => index = skip_block_comment(bytes, index),
-                Some(b';') => index = skip_datum_comment(bytes, index),
-                Some(b'\\') => index = skip_char_literal(bytes, index),
-                Some(b'(') => {
-                    depth += 1;
-                    index += 2;
-                }
-                Some(b'u') if bytes[index..].starts_with(b"#u8(") => {
-                    depth += 1;
-                    index += 4;
-                }
-                _ => index += 1,
-            },
-            b'(' | b'[' => {
-                depth += 1;
-                index += 1;
-            }
-            b')' | b']' => {
-                depth -= 1;
-                index += 1;
-            }
-            byte if byte < 0x80 => index += 1,
-            byte => index += utf8_len(byte),
-        }
-    }
-    index
-}
-
 fn rebase_runs(runs: Vec<HighlightRun>, base: CharPos) -> Vec<HighlightRun> {
     runs.into_iter()
         .map(|run| HighlightRun {
@@ -1380,19 +999,92 @@ fn rebase_runs(runs: Vec<HighlightRun>, base: CharPos) -> Vec<HighlightRun> {
         .collect()
 }
 
-/// Char range of the lines the window shows, plus one line of margin so
+/// Char range of the visible lines and columns, plus one line of margin so
 /// scrolling by a line does not always trigger a re-query.
-fn visible_range(buffer: &Buffer, window: &zako_core::Window) -> CharRange {
+fn visible_range(buffer: &Buffer, window: &zako_core::Window, tab_width: usize) -> CharRange {
     let start_line = buffer.char_line(window.start());
     let rows = window.text_rows() + 1;
     let end_line = (start_line + rows).min(buffer.line_count().saturating_sub(1));
-    let (from, _) = buffer.line_bounds(start_line);
-    let (_, to) = buffer.line_bounds(end_line);
+    let hscroll = window.hscroll().get();
+    let width = window.rect().w as usize;
+    let (from, _) = visible_line_bounds(buffer, start_line, hscroll, width, tab_width);
+    let (_, to) = visible_line_bounds(buffer, end_line, hscroll, width, tab_width);
     CharRange::new(from, to.max(from))
+}
+
+fn visible_line_bounds(
+    buffer: &Buffer,
+    line: usize,
+    hscroll: usize,
+    width: usize,
+    tab_width: usize,
+) -> (CharPos, CharPos) {
+    let (start, end) = buffer.line_bounds(line);
+    if start >= end || width == 0 {
+        return (start, end);
+    }
+    if end.get() - start.get() > 8192 {
+        let margin = width.saturating_mul(2).max(512);
+        let point = buffer.point().get();
+        if point >= start.get() && point <= end.get() {
+            let from = point.saturating_sub(margin).max(start.get());
+            let to = point.saturating_add(margin).min(end.get());
+            return (CharPos::new(from), CharPos::new(to));
+        }
+        let from = start
+            .get()
+            .saturating_add(hscroll.saturating_sub(margin))
+            .min(end.get())
+            .max(start.get());
+        let to = start
+            .get()
+            .saturating_add(hscroll)
+            .saturating_add(width)
+            .saturating_add(margin)
+            .min(end.get())
+            .max(from);
+        return (CharPos::new(from), CharPos::new(to));
+    }
+    let tab_width = tab_width.max(1);
+    let mut column = 0usize;
+    let mut visible_start = None;
+    let mut visible_end = start;
+    let mut position = start.get();
+    for ch in buffer.rope().slice(start.get()..end.get()).chars() {
+        let advance = if ch == '\t' {
+            tab_width - (column % tab_width)
+        } else {
+            UnicodeWidthChar::width(ch).unwrap_or(0)
+        };
+        let char_pos = position;
+        position += 1;
+        if column + advance <= hscroll {
+            column += advance;
+            continue;
+        }
+        if column < hscroll {
+            column += advance;
+            continue;
+        }
+        if column + advance > hscroll + width {
+            break;
+        }
+        if visible_start.is_none() {
+            visible_start = Some(CharPos::new(char_pos));
+        }
+        visible_end = CharPos::new(position);
+        column += advance;
+    }
+    match visible_start {
+        Some(start) => (start, visible_end),
+        None if hscroll == 0 => (start, end),
+        None => (CharPos::new(end.get()), CharPos::new(end.get())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::window::TREE_WINDOW_CHARS;
     use super::*;
     use zako_core::Buffer;
     use zako_core::face::Face;
@@ -1403,24 +1095,39 @@ mod tests {
         buffer
     }
 
+    fn point_window(buffer: &Buffer, focus: usize) -> ParsedText {
+        let mut state = LangState::new();
+        let required_end = CharPos::new((focus + 1).min(buffer.source_len()));
+        state.source_for(
+            zako_core::ids::buffer_from_u64(1),
+            buffer,
+            "scheme",
+            CharPos::new(focus),
+            required_end,
+            8,
+        )
+    }
+
     #[test]
     fn small_buffers_keep_the_whole_tree() {
         let buffer = buffer("(define x 1)\n");
-        let (window, text) = source_text_for(&buffer, Some(CharPos::new(5)));
-        assert_eq!(window.start, CharPos::ZERO);
-        assert_eq!(window.end, CharPos::new(buffer.source_len()));
-        assert_eq!(text, buffer.source_text());
+        let parsed = point_window(&buffer, 5);
+        assert_eq!(parsed.window.start, CharPos::ZERO);
+        assert_eq!(parsed.window.end, CharPos::new(buffer.source_len()));
+        assert_eq!(parsed.text, buffer.source_text());
     }
 
     #[test]
     fn large_buffers_parse_a_bounded_window_around_the_focus() {
         let unit = "(define (f x) (+ x 1))\n";
         let buffer = buffer(&unit.repeat(20_000));
-        let focus = CharPos::new(buffer.source_len() / 2);
-        let (window, text) = source_text_for(&buffer, Some(focus));
-        assert!(window.start < focus);
-        assert!(window.end > focus);
-        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
+        let focus = buffer.source_len() / 2 + 5;
+        let parsed = point_window(&buffer, focus);
+        let window = parsed.window;
+        let text = parsed.text;
+        assert!(window.start < CharPos::new(focus));
+        assert!(window.end > CharPos::new(focus));
+        assert!(window.len() <= TREE_WINDOW_CHARS);
         assert_eq!(text.chars().count(), window.len());
         assert!(
             text.starts_with(unit),
@@ -1466,6 +1173,7 @@ mod tests {
                 zako_core::ids::buffer_from_u64(10),
                 &buffer,
                 Some(focus),
+                8,
                 |tree, source| {
                     let local = source.to_local(focus);
                     (
@@ -1492,6 +1200,7 @@ mod tests {
                 zako_core::ids::buffer_from_u64(11),
                 &buffer,
                 Some(focus),
+                8,
                 |tree, source| {
                     let local = source.to_local(focus);
                     let state = zako_lang::sexp::parse_state(tree, source.text(), local);
@@ -1511,12 +1220,12 @@ mod tests {
     fn large_buffer_quoted_form_anchor_includes_the_prefix() {
         let unit = "'(define (f x) (+ x 1))\n";
         let buffer = buffer(&unit.repeat(20_000));
-        let focus = CharPos::new(buffer.source_len() / 2);
-        let (window, text) = source_text_for(&buffer, Some(focus));
-        assert!(window.start < focus);
-        assert!(window.end > focus);
-        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
-        assert!(text.starts_with(unit));
+        let focus = buffer.source_len() / 2 + 5;
+        let parsed = point_window(&buffer, focus);
+        assert!(parsed.window.start < CharPos::new(focus));
+        assert!(parsed.window.end > CharPos::new(focus));
+        assert!(parsed.window.len() <= TREE_WINDOW_CHARS);
+        assert!(parsed.text.starts_with(unit));
     }
 
     #[test]
@@ -1524,13 +1233,14 @@ mod tests {
         let body = "  (define (f x) (+ x 1))\n".repeat(20_000);
         let text = format!("(begin\n{body})\n");
         let buffer = buffer(&text);
-        let focus = CharPos::new(buffer.source_len() / 2);
-        let (window, window_text) = source_text_for(&buffer, Some(focus));
-        assert!(window.start < focus);
-        assert!(window.end > focus);
-        assert!(window.len() <= TREE_WINDOW_CHARS + 1);
+        let focus = buffer.source_len() / 2;
+        let parsed = point_window(&buffer, focus);
+        let window = parsed.window;
+        assert!(window.start < CharPos::new(focus));
+        assert!(window.end > CharPos::new(focus));
+        assert!(window.len() <= TREE_WINDOW_CHARS);
         assert!(window.start > CharPos::ZERO);
-        assert!(!window_text.starts_with("(begin"));
+        assert!(!parsed.text.starts_with("(begin"));
     }
 
     #[test]
@@ -1580,7 +1290,7 @@ mod tests {
         buffer.source_version = 1;
         let id = zako_core::ids::buffer_from_u64(12);
         let mut state = LangState::new();
-        state.with_tree(id, &buffer, None, |_, _| ()).unwrap();
+        state.with_tree(id, &buffer, None, 8, |_, _| ()).unwrap();
         assert!(
             state.documents.contains_key(&id),
             "buffer under FULL_TREE_CHARS (chars) must keep its tree"
@@ -1604,6 +1314,7 @@ mod tests {
                 zako_core::ids::buffer_from_u64(1),
                 &buffer,
                 None,
+                8,
                 |tree, _| tree.root_node().kind().to_string(),
             )
             .unwrap()
@@ -1613,7 +1324,13 @@ mod tests {
         buffer.language = Some("missing".to_string());
         assert!(
             state
-                .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, None, |_, _| ())
+                .with_tree(
+                    zako_core::ids::buffer_from_u64(1),
+                    &buffer,
+                    None,
+                    8,
+                    |_, _| ()
+                )
                 .unwrap()
                 .is_none()
         );
@@ -1854,6 +1571,333 @@ mod tests {
         assert!(
             state.children.get(&id).is_none_or(Vec::is_empty),
             "injection children should be cleared"
+        );
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Snapshot {
+        state: zako_lang::sexp::ParseState,
+        kind: String,
+        range: Option<zako_lang::nav::NodeRange>,
+        defun: Option<(CharPos, CharPos)>,
+        matching: Option<CharPos>,
+        scan: Option<CharPos>,
+        indent: zako_lang::indent::IndentContext,
+    }
+
+    fn snapshot(state: &mut LangState, id: BufferId, buffer: &Buffer, focus: CharPos) -> Snapshot {
+        state
+            .with_tree(id, buffer, Some(focus), 8, |tree, source| {
+                let local = source.to_local(focus);
+                let mut parse = zako_lang::sexp::parse_state(tree, source.text(), local);
+                parse.open = parse.open.map(|position| source.to_source(position));
+                parse.first_arg = parse.first_arg.map(|position| source.to_source(position));
+                let defun = zako_lang::sexp::defun_bounds(tree, source.text(), local)
+                    .map(|(start, end)| (source.to_source(start), source.to_source(end)));
+                let matching = zako_lang::sexp::matching_paren(tree, source.text(), local)
+                    .map(|position| source.to_source(position));
+                let scan = zako_lang::sexp::scan_sexps(tree, source.text(), local, 1)
+                    .map(|position| source.to_source(position));
+                let range = zako_lang::nav::node_at(tree, source.text(), local).map(|range| {
+                    zako_lang::nav::NodeRange {
+                        start: source.to_source(range.start),
+                        end: source.to_source(range.end),
+                    }
+                });
+                Snapshot {
+                    state: parse,
+                    kind: zako_lang::nav::kind_at(tree, source.text(), local).unwrap_or_default(),
+                    range,
+                    defun,
+                    matching,
+                    scan,
+                    indent: zako_lang::indent::context_with_column_offset(
+                        tree,
+                        source.text(),
+                        local,
+                        8,
+                        source.column_offset(),
+                    ),
+                }
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    fn shifted(position: CharPos, offset: usize) -> CharPos {
+        CharPos::new(position.get() + offset)
+    }
+
+    fn assert_shifted_snapshot(small: &Snapshot, large: &Snapshot, offset: usize) {
+        assert_eq!(small.state.depth, large.state.depth);
+        assert_eq!(small.state.in_string, large.state.in_string);
+        assert_eq!(small.state.in_comment, large.state.in_comment);
+        assert_eq!(small.state.arg_index, large.state.arg_index);
+        assert_eq!(
+            small.state.open.map(|p| shifted(p, offset)),
+            large.state.open
+        );
+        assert_eq!(
+            small.state.first_arg.map(|p| shifted(p, offset)),
+            large.state.first_arg
+        );
+        assert_eq!(small.state.head, large.state.head);
+        assert_eq!(small.state.head_is_list, large.state.head_is_list);
+        assert_eq!(small.kind, large.kind);
+        assert_eq!(
+            small.range.map(|range| zako_lang::nav::NodeRange {
+                start: shifted(range.start, offset),
+                end: shifted(range.end, offset),
+            }),
+            large.range
+        );
+        assert_eq!(
+            small
+                .defun
+                .map(|(start, end)| (shifted(start, offset), shifted(end, offset))),
+            large.defun
+        );
+        assert_eq!(small.matching.map(|p| shifted(p, offset)), large.matching);
+        assert_eq!(small.scan.map(|p| shifted(p, offset)), large.scan);
+        assert_eq!(small.indent, large.indent);
+    }
+
+    fn compare_large_window(small_text: &str, pad: &str, trap: &str, local_focus: usize) {
+        let large_text = format!("{pad}{trap}{small_text}");
+        let offset = pad.chars().count() + trap.chars().count();
+        let small_buffer = buffer(small_text);
+        let large_buffer = buffer(&large_text);
+        let small = snapshot(
+            &mut LangState::new(),
+            zako_core::ids::buffer_from_u64(20),
+            &small_buffer,
+            CharPos::new(local_focus),
+        );
+        let large = snapshot(
+            &mut LangState::new(),
+            zako_core::ids::buffer_from_u64(21),
+            &large_buffer,
+            CharPos::new(offset + local_focus),
+        );
+        assert_shifted_snapshot(&small, &large, offset);
+    }
+
+    #[test]
+    fn window_covers_a_small_top_level_form_past_256k() {
+        let mut target = String::from("(begin\n");
+        for index in 0..2000 {
+            target.push_str(&format!("  a{index}\n"));
+        }
+        target.push_str("  end)\n");
+        let pad = "(define (pad i) i)\n".repeat(14_000);
+        let large_text = format!("{pad}{target}");
+        let offset = pad.chars().count();
+        let small_buffer = buffer(&target);
+        let large_buffer = buffer(&large_text);
+        for local in [0usize, 100] {
+            let small = snapshot(
+                &mut LangState::new(),
+                zako_core::ids::buffer_from_u64(30),
+                &small_buffer,
+                CharPos::new(local),
+            );
+            let large = snapshot(
+                &mut LangState::new(),
+                zako_core::ids::buffer_from_u64(31),
+                &large_buffer,
+                CharPos::new(offset + local),
+            );
+            assert_eq!(small.state.depth, 1);
+            assert_eq!(large.state.depth, 1);
+            if local == 100 {
+                assert_eq!(large.state.head.as_deref(), Some("begin"));
+            }
+            assert_eq!(large.kind, "list");
+            assert_shifted_snapshot(&small, &large, offset);
+        }
+    }
+
+    #[test]
+    fn window_scanner_matches_grammar_on_tricky_prefixes() {
+        let mut lines = vec!["(define (target x)".to_string(), "  (list)".to_string()];
+        for index in 0..1250 {
+            lines.push(format!("    a{index}"));
+        }
+        lines.push("    x))".to_string());
+        let target = lines.join("\n") + "\n";
+        let local_focus = target.find("a1200").unwrap();
+        let filler = "(define (g x) (+ x 1))\n".repeat(600);
+        let pad = "(define (pad i) i)\n".repeat(14_211);
+        let prefix = format!("{pad}{filler}");
+        for trap in [
+            "(trap ;c\r)\n",
+            "(trap ;c\u{2028})\n",
+            "(trap ;c\u{85})\n",
+            "(trap ;c\u{2029})\n",
+            "(trap sym\\x3b;x)\n",
+            "(trap #;#'(a) 1)\n",
+            "(trap #;#vu8(1 2))\n",
+        ] {
+            compare_large_window(&target, &prefix, trap, local_focus);
+        }
+    }
+
+    #[test]
+    fn window_scanner_recognizes_byte_vector_and_datum_label_prefixes() {
+        let pad = "(define (pad i) i)\n".repeat(15_000);
+        let numbers: Vec<String> = (0..3000).map(|index| (index % 256).to_string()).collect();
+        let byte_vector = format!("#vu8({})\n", numbers.join(" "));
+        let local_focus = byte_vector[10..]
+            .find(|ch: char| ch.is_ascii_digit())
+            .map(|offset| 10 + offset)
+            .unwrap();
+        for focus in [local_focus, 0] {
+            compare_large_window(&byte_vector, &pad, "", focus);
+        }
+
+        let label = format!("#1=({})\n", "(a b) ".repeat(2400));
+        let label_focus = label.rfind("(a b)").unwrap();
+        for focus in [label_focus, 0] {
+            compare_large_window(&label, &pad, "", focus);
+        }
+    }
+
+    #[test]
+    fn window_indent_keeps_the_source_line_column() {
+        let pad = "(define (pad i) i)\n".repeat(14_000);
+        let mut lines = vec!["  (begin".to_string()];
+        for index in 0..1400 {
+            lines.push(format!("    a{index}"));
+        }
+        lines.push("    end)".to_string());
+        let plain = lines.join("\n") + "\n";
+        let plain_focus = plain.find("a1200").unwrap();
+        let inline = format!("  (a) (begin\n{}\n", {
+            let mut rest = lines[1..].join("\n");
+            rest.push('\n');
+            rest
+        });
+        let inline_focus = inline.find("a1200").unwrap();
+        for (text, focus, column) in [(plain, plain_focus, 2usize), (inline, inline_focus, 6usize)]
+        {
+            let large_text = format!("{pad}{text}");
+            let offset = pad.chars().count();
+            let small_buffer = buffer(&text);
+            let large_buffer = buffer(&large_text);
+            let small = snapshot(
+                &mut LangState::new(),
+                zako_core::ids::buffer_from_u64(40),
+                &small_buffer,
+                CharPos::new(focus),
+            );
+            let large = snapshot(
+                &mut LangState::new(),
+                zako_core::ids::buffer_from_u64(41),
+                &large_buffer,
+                CharPos::new(offset + focus),
+            );
+            assert_eq!(small.indent.open_column, Some(column));
+            assert_eq!(large.indent.open_column, Some(column));
+            assert_shifted_snapshot(&small, &large, offset);
+        }
+    }
+
+    #[test]
+    fn deep_datum_comment_chain_falls_back_to_a_bounded_window() {
+        let mut valid = "#;".repeat(70_000);
+        valid.push_str(&"a ".repeat(70_000));
+        valid.push_str("(define (f) 1)\n");
+        let mut bare = "#;".repeat(140_000);
+        bare.push_str("(define (f) 1)\n");
+        for text in [valid, bare] {
+            let text_buffer = buffer(&text);
+            let focus = CharPos::new(text.chars().count());
+            let mut state = LangState::new();
+            let id = zako_core::ids::buffer_from_u64(50);
+            let length = state
+                .with_tree(id, &text_buffer, Some(focus), 8, |_, source| {
+                    source.text().chars().count()
+                })
+                .unwrap()
+                .unwrap();
+            assert!(length <= super::window::TREE_WINDOW_HARD_CHARS);
+            assert!(
+                state.documents[&id].text().chars().count()
+                    <= super::window::TREE_WINDOW_HARD_CHARS
+            );
+        }
+    }
+
+    #[test]
+    fn single_line_and_long_literal_windows_stay_bounded() {
+        let mut single = String::from("(begin ");
+        single.push_str(&"a ".repeat(150_000));
+        single.push(')');
+        let single_buffer = buffer(&single);
+        let mut state = LangState::new();
+        let id = zako_core::ids::buffer_from_u64(60);
+        let focus = CharPos::new(single.chars().count() - 2);
+        state
+            .with_tree(id, &single_buffer, Some(focus), 8, |_, _| ())
+            .unwrap();
+        assert!(
+            state.documents[&id].text().chars().count() <= super::window::TREE_WINDOW_HARD_CHARS
+        );
+        let parsed = point_window(&single_buffer, focus.get());
+        assert!(parsed.text.chars().count() <= 2048);
+
+        let comment = format!("(a\n#|{}|#\n(b)\n", "x ".repeat(150_000));
+        let comment_buffer = buffer(&comment);
+        let mut state = LangState::new();
+        let id = zako_core::ids::buffer_from_u64(61);
+        state
+            .with_tree(
+                id,
+                &comment_buffer,
+                Some(CharPos::new(comment.chars().count() / 2)),
+                8,
+                |_, _| (),
+            )
+            .unwrap();
+        assert!(
+            state.documents[&id].text().chars().count() <= super::window::TREE_WINDOW_HARD_CHARS
+        );
+    }
+
+    #[test]
+    fn single_line_highlight_stays_within_the_viewport() {
+        let mut editor = Editor::new((80, 24));
+        let id = editor.create_buffer("single-line-highlight.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            let mut text = String::from("(begin ");
+            text.push_str(&"a ".repeat(150_000));
+            text.push(')');
+            buffer.set_text(&text);
+            buffer.language = Some("scheme".to_string());
+            buffer.set_point(CharPos::new(text.chars().count() - 10));
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        {
+            let window = editor.window_mut(editor.selected_window_id()).unwrap();
+            window.set_hscroll(zako_core::pos::CellPos::new(299_900));
+        }
+        let buffer = editor.buffer(id).unwrap();
+        let window = editor.window(editor.selected_window_id()).unwrap();
+        let range = visible_range(buffer, window, 8);
+        assert!(range.len() <= 1024, "visible range was {}", range.len());
+        assert!(range.start.get() > 299_000);
+
+        let mut state = LangState::new();
+        state.refresh(&mut editor);
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let covered = layer.covered.end.get() - layer.covered.start.get();
+        assert!(covered <= 2048, "highlight covered {covered} chars");
+        assert!(
+            state.documents[&id].text().chars().count() <= super::window::TREE_WINDOW_HARD_CHARS
         );
     }
 }
