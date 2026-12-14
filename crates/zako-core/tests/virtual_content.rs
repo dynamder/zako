@@ -194,3 +194,47 @@ fn failed_replace_does_not_lose_an_absorbed_insert_span() {
     );
     assert!(buffer.spans.get(hint).is_some(), "hint must survive");
 }
+
+#[test]
+fn growing_one_of_two_collapsed_replaces_keeps_spans_sorted() {
+    let mut buffer = Buffer::from_text("t", "abcdefg");
+    let first = buffer
+        .add_replace_span(
+            SourcePos::new(3),
+            SourcePos::new(3),
+            "X",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("first replace");
+    buffer
+        .add_replace_span(
+            SourcePos::new(2),
+            SourcePos::new(2),
+            "X",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("second replace");
+    buffer
+        .delete(CharPos::new(2), CharPos::new(7))
+        .expect("delete between spans");
+    assert_eq!(
+        buffer.set_point_region(CharPos::new(2), Region::Virtual(first)),
+        CharPos::new(2)
+    );
+
+    buffer
+        .insert_region(CharPos::new(2), "Z", Region::Virtual(first))
+        .expect("grow empty replace");
+
+    assert_eq!(buffer.text(), "abZfg");
+    assert_eq!(buffer.source_text(), "abfg");
+    assert!(buffer.spans.first_overlap().is_none());
+    let spans: Vec<_> = buffer.spans.iter().collect();
+    assert!(
+        spans
+            .windows(2)
+            .all(|pair| pair[0].range.start <= pair[1].range.start)
+    );
+}

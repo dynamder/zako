@@ -1,9 +1,8 @@
 //! Range overlays: face runs layered over syntax highlighting. Modes add
 //! overlays; the paint order is insertion order.
 
-use std::cell::RefCell;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::pos::CharPos;
 
@@ -22,7 +21,7 @@ const INDEX_THRESHOLD: usize = 64;
 pub struct OverlaySet {
     items: Vec<Overlay>,
     next_id: u32,
-    index: RefCell<Option<Arc<OverlayIndex>>>,
+    index: OnceLock<Arc<OverlayIndex>>,
 }
 
 impl fmt::Debug for OverlaySet {
@@ -139,27 +138,19 @@ impl OverlaySet {
                 .filter(|overlay| overlay.start < end && overlay.end > start)
                 .collect();
         }
-        self.ensure_index();
-        let index = self.index.borrow();
-        let mut found =
-            index
-                .as_ref()
-                .expect("index built above")
-                .overlapping(&self.items, start, end);
+        let index = self.ensure_index();
+        let mut found = index.overlapping(&self.items, start, end);
         found.sort_unstable_by_key(|overlay| overlay.id);
         found
     }
 
-    fn ensure_index(&self) {
-        let missing = self.index.borrow().is_none();
-        if missing {
-            let index = Arc::new(OverlayIndex::build(&self.items));
-            *self.index.borrow_mut() = Some(index);
-        }
+    fn ensure_index(&self) -> &OverlayIndex {
+        self.index
+            .get_or_init(|| Arc::new(OverlayIndex::build(&self.items)))
     }
 
     fn invalidate_index(&mut self) {
-        self.index.get_mut().take();
+        self.index = OnceLock::new();
     }
 
     pub fn after_insert(&mut self, pos: CharPos, len: usize) {
@@ -276,5 +267,51 @@ mod tests {
         let overlay = set.items().iter().find(|o| o.id == id).unwrap();
         assert_eq!(overlay.start, CharPos::new(1));
         assert_eq!(overlay.end, CharPos::new(6));
+    }
+
+    #[test]
+    fn cold_and_warm_queries_after_mutation_match_linear_scan() {
+        let mut set = indexed_set(400);
+        let start = CharPos::new(10);
+        let end = CharPos::new(30);
+        let ids = |overlays: Vec<Overlay>| -> Vec<u32> {
+            overlays.into_iter().map(|overlay| overlay.id).collect()
+        };
+        let cold = ids(set.overlapping(start, end));
+        let warm = ids(set.overlapping(start, end));
+        assert_eq!(cold, warm);
+
+        set.add(CharPos::new(12), CharPos::new(25), 5);
+        let removed = set.items()[0].id;
+        set.remove(removed);
+        let mut seed = 0xBEEF;
+        for _ in 0..32 {
+            let start = CharPos::new((next(&mut seed) % 400) as usize);
+            let end = CharPos::new(start.get() + (next(&mut seed) % 80) as usize);
+            let expected: Vec<u32> = set
+                .items()
+                .iter()
+                .filter(|overlay| overlay.start < end && overlay.end > start)
+                .map(|overlay| overlay.id)
+                .collect();
+            let cold: Vec<u32> = set
+                .overlapping(start, end)
+                .iter()
+                .map(|overlay| overlay.id)
+                .collect();
+            let warm: Vec<u32> = set
+                .overlapping(start, end)
+                .iter()
+                .map(|overlay| overlay.id)
+                .collect();
+            assert_eq!(cold, expected);
+            assert_eq!(warm, expected);
+        }
+    }
+
+    #[test]
+    fn overlay_set_is_sync() {
+        fn assert_sync<T: Sync>() {}
+        assert_sync::<OverlaySet>();
     }
 }

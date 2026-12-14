@@ -280,7 +280,7 @@ impl Buffer {
     }
 
     pub fn source_len(&self) -> usize {
-        self.projection().source_len()
+        self.spans.source_len_for(self.len())
     }
 
     pub fn source_of_display(&self, pos: CharPos) -> Option<SourcePos> {
@@ -995,38 +995,43 @@ impl Buffer {
         access: VirtualAccess,
     ) -> Result<SpanId> {
         self.ensure_virtual_writable()?;
-        if source_start > source_end || source_end.get() > self.source_len() {
+        let display_len = self.len();
+        let source_len = self.spans.source_len_for(display_len);
+        if source_start > source_end || source_end.get() > source_len {
             return Err(CoreError::RegionMismatch);
         }
-        let projection = self.projection();
-        let start = projection
-            .display_of_source_biased(source_start, Bias::Before)
+        let start = self
+            .spans
+            .display_of_source_biased_for(source_start, Bias::Before, display_len)
             .ok_or(CoreError::RegionMismatch)?;
-        let end = projection
-            .display_of_source_biased(source_end, Bias::Before)
+        let end = self
+            .spans
+            .display_of_source_biased_for(source_end, Bias::Before, display_len)
             .ok_or(CoreError::RegionMismatch)?;
         if start > end {
             return Err(CoreError::RegionMismatch);
         }
-        if self.spans.iter().any(|span| {
-            span.range.is_empty() && start <= span.range.start && span.range.start <= end
-        }) {
+        if self.spans.has_empty_span_in(start, end) {
             return Err(VirtualError::Overlap { start: start.get() }.into());
         }
         let mut absorbed = Vec::new();
+        let mut hidden = String::with_capacity(source_end.get() - source_start.get());
+        let mut cursor = start;
         for span in self.spans.overlapping(start, end) {
             if span.is_insert() && start <= span.range.start && span.range.end <= end {
+                hidden.push_str(
+                    &self
+                        .rope
+                        .slice(cursor.get()..span.range.start.get())
+                        .to_string(),
+                );
+                cursor = span.range.end;
                 absorbed.push(span.id);
             } else {
                 return Err(CoreError::RegionMismatch);
             }
         }
-        let hidden: String = projection
-            .source_text()
-            .chars()
-            .skip(source_start.get())
-            .take(source_end.get() - source_start.get())
-            .collect();
+        hidden.push_str(&self.rope.slice(cursor.get()..end.get()).to_string());
         let inserted = text.chars().count();
         let spec = SpanSpec::replace(
             CharRange::new(start, start + inserted),
@@ -1035,11 +1040,8 @@ impl Buffer {
             access,
         );
         let new_len = self.len() - (end - start) + inserted;
-        let mut probe = self.spans.clone();
-        for id in &absorbed {
-            probe.remove(*id);
-        }
-        probe.validate_add(&spec, new_len)?;
+        self.spans
+            .validate_add_ignoring(&spec, new_len, &absorbed)?;
         let id = self.spans.reserve_id()?;
         for id in absorbed {
             self.spans.remove(id);
