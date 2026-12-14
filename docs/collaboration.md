@@ -243,7 +243,13 @@ per-client writer thread
 - 协议 `Eval`、动态 `eval`/`eval-string`、`%raw-eval-string`/`%raw-load`、
   `load`/`load-scheme-file` 以及可静态解析的 `require` 目标文件在编译前检查嵌套
   深度；括号/方括号与读取器前缀（`'`、`` ` ``、`,`、`,@`、`#'`、`#;`）均计入，
-  超过 1024 层返回普通错误，不会因栈溢出中断 owner。
+  超过 1024 层返回普通错误，不会因栈溢出中断 owner。构造出来的深层 Scheme 值
+  在 `eval`/`expand!` 等入口也用深度守卫拒绝。
+- 所有内置模块（含 `steel/base`、`steel/meta`）里的 `eval`/`eval-string`/`load`/
+  `eval!`/`read!`/`run!`/`expand!`/`emit-expanded`/`load-expanded`/
+  `Engine::add-module` 以及对应的全局绑定都替换为带守卫的包装；
+  `#%private/steel/reader` 不再导出解析函数，全局 `read`/`read-syntax-object`
+  在解析前检查输入字符串深度。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。
