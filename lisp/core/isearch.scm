@@ -147,7 +147,8 @@
              (cond
                ((eq? (car wrapped) 'invalid) wrapped)
                ((isearch-no-match? (car (cdr wrapped))) (list 'ok #f #f))
-               ((isearch-same-empty-match? previous-match (car (cdr wrapped)))
+               ((and advance?
+                     (isearch-same-empty-match? previous-match (car (cdr wrapped))))
                 (list 'ok #f #f))
                (else (list 'ok (car (cdr wrapped)) #t)))))))))
 
