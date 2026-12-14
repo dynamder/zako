@@ -34,6 +34,7 @@ fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     // These replace Steel built-ins, so they have to be in scope before any
     // module that uses the replacements is loaded.
     load_module(engine, dir, "handler.scm")?;
+    load_module(engine, dir, "eval-raw.scm")?;
     load_module(engine, dir, "eval.scm")?;
     let entry = dir.join("init.scm");
     if !entry.is_file() {
@@ -59,10 +60,10 @@ fn capture_raw_eval_primitives(engine: &mut Engine) -> Result<(), String> {
         .builtin_modules()
         .get("steel/base")
         .ok_or_else(|| "missing steel/base module".to_string())?;
-    for (raw, name) in [("%raw-eval-string", "eval-string"), ("%raw-load", "load")] {
-        if engine.global_exists(raw) {
-            continue;
-        }
+    for (raw, name) in [
+        ("%raw-eval-string-primitive", "eval-string"),
+        ("%raw-load-primitive", "load"),
+    ] {
         let value = base
             .try_get_ref(name)
             .ok_or_else(|| format!("missing steel/base primitive: {name}"))?;
@@ -285,67 +286,111 @@ fn read_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> String {
     text
 }
 
-/// Deepest list/vector nesting in `source`, ignoring strings, comments and
-/// character literals. An over-estimate is safe: it only rejects more eagerly.
+/// Deepest reader recursion in `source`, counting both delimiters and reader
+/// prefixes, ignoring strings, comments and character literals. An
+/// over-estimate is safe: it only rejects more eagerly.
 fn nesting_depth(source: &str) -> usize {
-    let mut depth = 0usize;
+    #[derive(Clone, Copy)]
+    enum Frame {
+        List,
+        Prefix,
+    }
+
+    fn is_delimiter(ch: char) -> bool {
+        ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | '"' | ';' | '\'' | '`' | ',')
+    }
+
+    fn consume_atom(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        while chars.peek().is_some_and(|next| !is_delimiter(*next)) {
+            chars.next();
+        }
+    }
+
+    fn finish_datum(stack: &mut Vec<Frame>) {
+        while matches!(stack.last(), Some(Frame::Prefix)) {
+            stack.pop();
+        }
+    }
+
+    let mut stack = Vec::new();
     let mut deepest = 0usize;
     let mut chars = source.chars().peekable();
-    let mut line_comment = false;
-    let mut block_comment = 0usize;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut char_literal = false;
 
     while let Some(ch) = chars.next() {
-        if line_comment {
-            line_comment = ch != '\n';
-            continue;
-        }
-        if block_comment > 0 {
-            if ch == '#' && chars.peek() == Some(&'|') {
-                chars.next();
-                block_comment += 1;
-            } else if ch == '|' && chars.peek() == Some(&'#') {
-                chars.next();
-                block_comment -= 1;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        if char_literal {
-            char_literal = false;
-            continue;
-        }
         match ch {
-            ';' => line_comment = true,
-            '"' => in_string = true,
-            '#' => match chars.peek() {
+            ';' => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                let mut escaped = false;
+                for next in chars.by_ref() {
+                    if escaped {
+                        escaped = false;
+                    } else if next == '\\' {
+                        escaped = true;
+                    } else if next == '"' {
+                        break;
+                    }
+                }
+                finish_datum(&mut stack);
+            }
+            '#' => match chars.peek().copied() {
                 Some('|') => {
                     chars.next();
-                    block_comment = 1;
+                    skip_block_comment(&mut chars);
                 }
                 Some('\\') => {
                     chars.next();
-                    char_literal = true;
+                    if chars.next().is_some_and(|first| !is_delimiter(first)) {
+                        consume_atom(&mut chars);
+                    }
+                    finish_datum(&mut stack);
                 }
-                _ => {}
+                Some('\'') | Some(';') => {
+                    chars.next();
+                    stack.push(Frame::Prefix);
+                    deepest = deepest.max(stack.len());
+                }
+                Some('(') | Some('[') => {
+                    chars.next();
+                    stack.push(Frame::List);
+                    deepest = deepest.max(stack.len());
+                }
+                _ => {
+                    consume_atom(&mut chars);
+                    finish_datum(&mut stack);
+                }
             },
-            '(' | '[' => {
-                depth += 1;
-                deepest = deepest.max(depth);
+            '\'' | '`' => {
+                stack.push(Frame::Prefix);
+                deepest = deepest.max(stack.len());
             }
-            ')' | ']' => depth = depth.saturating_sub(1),
-            _ => {}
+            ',' => {
+                if chars.peek() == Some(&'@') {
+                    chars.next();
+                }
+                stack.push(Frame::Prefix);
+                deepest = deepest.max(stack.len());
+            }
+            '(' | '[' => {
+                stack.push(Frame::List);
+                deepest = deepest.max(stack.len());
+            }
+            ')' | ']' => {
+                if matches!(stack.last(), Some(Frame::List)) {
+                    stack.pop();
+                }
+                finish_datum(&mut stack);
+            }
+            ch if ch.is_whitespace() => {}
+            _ => {
+                consume_atom(&mut chars);
+                finish_datum(&mut stack);
+            }
         }
     }
     deepest
@@ -411,7 +456,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use parking_lot::Mutex;
     use zako_core::Editor;
@@ -636,6 +681,22 @@ mod tests {
     }
 
     #[test]
+    fn sleep_ms_honours_interrupt() {
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        runtime.request_interrupt();
+        let started = Instant::now();
+        let error = engine
+            .run("(%sleep-ms 5000)".to_string())
+            .expect_err("interrupted sleep must fail");
+        assert!(
+            error.to_string().contains("Interrupted by user"),
+            "unexpected error: {error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
     fn core_loads_and_interrupts() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
         let (runtime, _tx, _replies) = test_runtime();
@@ -671,6 +732,23 @@ mod tests {
         assert_eq!(super::nesting_depth("(insert #\\()"), 1);
         assert_eq!(super::nesting_depth("#| (( #| (( |# |# (+ 1 2)"), 1);
         assert_eq!(super::nesting_depth("; (((\n(+ 1 2)"), 1);
+        assert_eq!(super::nesting_depth("(insert \"'''''\")"), 1);
+        assert_eq!(super::nesting_depth("; '''''\n(+ 1 2)"), 1);
+        assert_eq!(super::nesting_depth("(insert #\\')"), 1);
+    }
+
+    #[test]
+    fn eval_depth_counts_reader_prefixes() {
+        assert_eq!(super::nesting_depth("'x"), 1);
+        assert_eq!(super::nesting_depth("''x"), 2);
+        assert_eq!(super::nesting_depth("'a 'b"), 1);
+        assert_eq!(super::nesting_depth("'(a)"), 2);
+        assert_eq!(super::nesting_depth("'((1))"), 3);
+        assert_eq!(super::nesting_depth("`(a ,b ,@c)"), 3);
+        assert_eq!(super::nesting_depth("#'(a)"), 2);
+        assert_eq!(super::nesting_depth("#;((1)) (+ 1 2)"), 3);
+        assert_eq!(super::nesting_depth("'#(1 2)"), 2);
+        assert_eq!(super::nesting_depth("#\\space 'x"), 1);
     }
 
     #[test]
@@ -688,6 +766,55 @@ mod tests {
         );
         assert!(super::ensure_eval_depth(&rejected).is_err());
         assert!(super::ensure_eval_depth("(+ 1 2)").is_ok());
+    }
+
+    #[test]
+    fn eval_depth_rejects_deep_reader_prefixes() {
+        for prefix in ["'", "`", ",", ",@", "#'", "#;"] {
+            let allowed = format!("{}1", prefix.repeat(super::MAX_EVAL_DEPTH));
+            assert!(
+                super::ensure_eval_depth(&allowed).is_ok(),
+                "prefix {prefix:?} rejected at the limit"
+            );
+            let rejected = format!("{}1", prefix.repeat(super::MAX_EVAL_DEPTH + 1));
+            assert!(
+                super::ensure_eval_depth(&rejected).is_err(),
+                "prefix {prefix:?} accepted past the limit"
+            );
+        }
+        let quotes = format!("{}1", "'".repeat(100_000));
+        let error = super::ensure_eval_depth(&quotes).expect_err("deep quotes must be rejected");
+        assert!(error.contains("source nests 100000 levels deep"), "{error}");
+    }
+
+    #[test]
+    fn raw_eval_primitives_are_guarded() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+        let deep = format!(
+            "{}1{}",
+            "(".repeat(super::MAX_EVAL_DEPTH + 1),
+            ")".repeat(super::MAX_EVAL_DEPTH + 1)
+        );
+        let error = engine
+            .run(format!("(%raw-eval-string \"{deep}\")"))
+            .expect_err("raw eval-string must reject deep input");
+        assert!(
+            error.to_string().contains("source nests 1025 levels deep"),
+            "unexpected error: {error}"
+        );
+        let error = engine
+            .run("(eval-string (string-append (make-string 100000 #\\') \"1\"))".to_string())
+            .expect_err("eval-string must reject deep quote prefixes");
+        assert!(
+            error
+                .to_string()
+                .contains("source nests 100000 levels deep"),
+            "unexpected error: {error}"
+        );
+        assert!(engine.run("(eval-string \"(+ 1 2)\")".to_string()).is_ok());
     }
 
     #[test]
