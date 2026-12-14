@@ -137,7 +137,7 @@
     (node "virtual-content-internals/7-渲染" "7. 渲染" 272)
     (node "virtual-content-internals/8-语言层" "8. 语言层" 288)
     (node "virtual-content-internals/9-原语命令与键位" "9. 原语、命令与键位" 321)
-    (node "virtual-content-internals/10-非法状态与错误" "10. 非法状态与错误" 454)
+    (node "virtual-content-internals/10-非法状态与错误" "10. 非法状态与错误" 455)
   )
   (chapter "scm-mode-internals" "scm-mode 实现" "scm-mode-internals.md" 1
     (node "scm-mode-internals" "scm-mode 实现" 1)

@@ -126,8 +126,8 @@ pub enum VirtualAccess {
 - **Real 删除**：Real 文本不含任何 span 字符。删一个 grapheme 是单个 display
   区间；kill-word / kill-line / region 删除可能跨过 span，要拆成多段 display 删除
   分别执行。被删的是 source 文本，span 内容不变，后续 span 左移；例外是删除区间
-  跨过纯 fold 的 gap（含端点）时，纯 fold 的 span 和 hidden 原文会一起删除，避免
-  留下零宽 hidden span。
+  覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖），纯 fold
+  的 span 和 hidden 原文会一起删除，避免留下零宽 hidden span。
 - **Virtual(s) 删除**：只收缩 span 文本；Insert 变空后保留空壳供 undo，provider
   负责回收。
 - **Replace**：Real 文本里没有替身字符，所以 Real 编辑不会删掉非空 Replace span；
@@ -368,8 +368,9 @@ struct RoutedEdit {
 
 - `start` / `end` 是 display 位置；`%region-substring` / `%delete-region!` 只取
   这两个位置之间属于该 region 的文本：Real 跳过其他 span，Virtual 限定在 span 内。
-  Real 删除跨过纯 fold 的 gap（含端点）时会连同该 fold 及 hidden 原文一起删除。
-  两端必须同属该 region，否则报 `RegionMismatch`。
+  Real 删除覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖）
+  会连同该 fold 及 hidden 原文一起删除。两端必须同属该 region，否则报
+  `RegionMismatch`。
 - `%buffer-insert!` / `%buffer-delete!` 保留为 display 空间的 raw 操作，供 LSP、
   provider 和 undo 使用；交互命令（self-insert、Backspace、C-d、C-k、C-w、
   delete-region、yank）改用 `%insert-region!` / `%delete-region!`，从原语层面
