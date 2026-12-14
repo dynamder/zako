@@ -56,8 +56,9 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 
 - `C-M-f/b` forward/backward-sexp，`C-M-k` kill-sexp，`C-M-a/e` defun 首尾，
   `C-M-h` mark-defun，`C-M-SPC` mark-sexp。
-- `kill-sexp` 把 sexp 的 source 投影放进 kill ring，并连同范围内完整的 span 一起
-  删除，折叠的 hidden 原文不会残留；只部分覆盖 span 时拒绝。
+- `kill-sexp` 在 source 坐标上扫描 sexp 和 span 区间，把 source 投影放进 kill
+  ring，并连同范围内完整的 span 一起删除，折叠（包括纯 fold）的 hidden 原文不会
+  残留；只部分覆盖 span 时拒绝。
 - `M-;` comment-dwim：单行或 region，全部已注释则取消，否则加 `comment-start`。
 - `C-c C-k` check-parens，报第一个不平衡位置并跳过去；`C-c C-p` 跳到匹配括号；
   `C-c C-i` 缩进 region。
@@ -77,7 +78,7 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 `Replace` span 的 hidden 原文完整参与求值，不会把 display 切片当源码。选区
 端点落在虚拟文本内部时报 `Cannot evaluate virtual text`。未闭合的 form、字符串
 或 `#|` 报 `Unexpected EOF`，且不会污染 Steel reader。错误行号取实际 form
-的起始行。
+的起始行，跳过空白和 `;` / `#|` / `#;` 注释。
 
 命令表存 `(symbol doc function)`，`run-command` 通过 `command-lookup` 取函数，
 闭包缺失时才 `(eval symbol)`。因此：

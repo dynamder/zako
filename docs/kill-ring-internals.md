@@ -35,9 +35,9 @@
 - `lisp/core/kill-ring.scm`：ring 数据与 API，只依赖 `util.scm`。
 - `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令。
 - `buffer.scm`：新增 `(mark)` 包装 `%buffer-mark`（无 mark 返回 `#f`），用于判断 kill 方向。
-- `scm.scm`：`kill-sexp` 取 sexp 的 source 投影调用 `kill-text`，删除前先移除
-  范围内完整的 span，使折叠的 hidden 和 display 一起删除；部分覆盖 span 时拒绝。
-  与其他 kill 命令共用合并规则。
+- `scm.scm`：`kill-sexp` 在 source 坐标上取 sexp 的 source 投影与 span 的 source
+  区间，调用 `kill-text` 前先移除范围内完整的 span，使折叠（含纯 fold）的 hidden
+  和 display 一起删除；部分覆盖 span 时拒绝。与其他 kill 命令共用合并规则。
 - `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d` / `M-Backspace` / `C-M-w`。
 
 加载顺序：`minibuffer → kill-ring → commands → … → scm`。

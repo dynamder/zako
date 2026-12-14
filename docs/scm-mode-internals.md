@@ -37,6 +37,7 @@ crates/zako-lang/src/tree.rs            共享的 byte/char 换算与节点查�
 crates/zako-lisp/src/native/syntax.rs   %parse-partial-sexp / %scan-sexps / %matching-paren
                                         %defun-bounds / %check-parens
                                         %source-scan-sexps / %defun-source-bounds
+                                        %source-form-start / %source-incomplete
 lisp/core/keymap.scm                    global + buffer-local keymap
 lisp/core/modes.scm                     major/minor mode、electric-pair/indent
 lisp/core/scm.scm                       缩进、sexp 导航、注释、求值命令、scm-mode-map
@@ -70,8 +71,9 @@ lisp/core/scm.scm                       缩进、sexp 导航、注释、求值�
 
 `%scan-sexps` 前后移动，`%matching-paren` 匹配括号，`%defun-bounds` 取 point 所在
 顶层 form，`%check-parens` 返回第一个不平衡位置；这些边界都是 display char
-index。`%source-scan-sexps` / `%defun-source-bounds` 直接返回 source 空间位置，供
-求值命令切片 source 投影。
+index。`%source-scan-sexps` / `%defun-source-bounds` / `%source-form-start` 直接
+返回 source 空间位置，`%source-incomplete` 判断 source 片段是否以未闭合的
+form/字符串/块注释结尾，供求值、行号和 kill-sexp 使用 source 投影。
 
 ## 4. 测试
 
