@@ -1,9 +1,7 @@
 //! A single text buffer: rope, point, markers, overlays, undo and the file
 //! metadata needed to round-trip bytes.
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -57,46 +55,32 @@ impl BufferEditMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiskStamp {
     pub modified: Option<SystemTime>,
-    /// Metadata change time where the platform exposes one; it moves on writes
-    /// even when the mtime is restored.
-    pub changed: Option<SystemTime>,
     pub len: u64,
     /// Content hash, so a same-size rewrite with a restored mtime is visible.
     pub fingerprint: u64,
 }
 
 impl DiskStamp {
-    fn read(path: &Path) -> Result<Self> {
+    fn capture(path: &Path, fingerprint: u64) -> Result<Self> {
         let metadata = fs::metadata(path)?;
-        let bytes = fs::read(path)?;
         Ok(Self {
             modified: metadata.modified().ok(),
-            changed: changed_time(&metadata),
             len: metadata.len(),
-            fingerprint: fingerprint(&bytes),
+            fingerprint,
         })
     }
-}
 
-fn fingerprint(bytes: &[u8]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
-}
-
-#[cfg(unix)]
-fn changed_time(metadata: &fs::Metadata) -> Option<SystemTime> {
-    use std::os::unix::fs::MetadataExt;
-    use std::time::Duration;
-    Some(
-        SystemTime::UNIX_EPOCH
-            + Duration::new(metadata.ctime() as u64, metadata.ctime_nsec() as u32),
-    )
-}
-
-#[cfg(not(unix))]
-fn changed_time(_: &fs::Metadata) -> Option<SystemTime> {
-    None
+    fn matches_file(&self, path: &Path) -> Result<bool> {
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        if self.modified != metadata.modified().ok() || self.len != metadata.len() {
+            return Ok(false);
+        }
+        Ok(self.fingerprint == encoding::fingerprint_file(path)?)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -205,7 +189,7 @@ impl Buffer {
         if data.binary {
             buffer.set_read_only(true);
         }
-        buffer.disk = Some(DiskStamp::read(path)?);
+        buffer.disk = Some(DiskStamp::capture(path, data.fingerprint)?);
         Ok(buffer)
     }
 
@@ -284,14 +268,9 @@ impl Buffer {
     /// `Insert` spans, with each `Replace` stand-in swapped for its hidden text.
     ///
     /// The projection assumes spans are sorted and disjoint; an overlapping set
-    /// is an internal bug, caught by a debug assertion here and refused by
-    /// [`Buffer::save`].
+    /// is an internal bug, caught by a debug assertion in the projection and
+    /// refused by [`Buffer::save`].
     pub fn source_text(&self) -> String {
-        debug_assert!(
-            self.spans.first_overlap().is_none(),
-            "virtual spans overlap at {:?}",
-            self.spans.first_overlap()
-        );
         self.projection().source_text()
     }
 
@@ -1313,20 +1292,16 @@ impl Buffer {
             self.undo.restore_redo(group);
             return Err(error);
         }
-        let inverse = match self.apply_group_transactional(&group, true) {
-            Ok(inverse) => inverse,
-            Err(error) => {
-                self.undo.restore_redo(group);
-                return Err(error);
-            }
-        };
-        self.undo.set_undo_edits(inverse);
+        if let Err(error) = self.apply_group_transactional(&group, true) {
+            self.undo.restore_redo(group);
+            return Err(error);
+        }
         Ok(Some(self.point))
     }
 
     /// Apply a group to a detached copy, then adopt it. A mapping failure
     /// leaves the buffer and both undo stacks untouched. Returns the recipe
-    /// that replays the applied direction.
+    /// that reverses the applied direction.
     fn apply_group_transactional(&mut self, group: &UndoGroup, forward: bool) -> Result<Vec<Edit>> {
         let log = std::mem::take(&mut self.undo);
         let mut probe = self.clone();
@@ -1862,8 +1837,9 @@ impl Buffer {
         if !self.modified && self.disk.is_some() {
             return Ok(0);
         }
-        let written = encoding::write_file(&path, &self.source_text(), self.eol, self.encoding)?;
-        self.disk = Some(DiskStamp::read(&path)?);
+        let (written, fingerprint) =
+            encoding::write_file_hashed(&path, &self.source_text(), self.eol, self.encoding)?;
+        self.disk = Some(DiskStamp::capture(&path, fingerprint)?);
         self.modified = false;
         self.version = self.version.wrapping_add(1);
         Ok(written)
@@ -1880,14 +1856,7 @@ impl Buffer {
         let Some(recorded) = self.disk else {
             return Ok(());
         };
-        let current = match DiskStamp::read(path) {
-            Ok(current) => current,
-            Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Err(CoreError::StaleFile(path.to_path_buf()));
-            }
-            Err(error) => return Err(error),
-        };
-        if current != recorded {
+        if !recorded.matches_file(path)? {
             return Err(CoreError::StaleFile(path.to_path_buf()));
         }
         Ok(())
@@ -1898,22 +1867,19 @@ impl Buffer {
         let (Some(path), Some(recorded)) = (self.file.as_deref(), self.disk) else {
             return Ok(false);
         };
-        match DiskStamp::read(path) {
-            Ok(current) => Ok(current != recorded),
-            Err(CoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error),
-        }
+        Ok(!recorded.matches_file(path)?)
     }
 
     pub fn save_as(&mut self, path: &Path) -> Result<usize> {
         self.ensure_projection_disjoint()?;
-        let written = encoding::write_file(path, &self.source_text(), self.eol, self.encoding)?;
+        let (written, fingerprint) =
+            encoding::write_file_hashed(path, &self.source_text(), self.eol, self.encoding)?;
         self.file = Some(path.to_path_buf());
         self.name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        self.disk = Some(DiskStamp::read(path)?);
+        self.disk = Some(DiskStamp::capture(path, fingerprint)?);
         self.modified = false;
         self.version = self.version.wrapping_add(1);
         Ok(written)
@@ -2038,7 +2004,7 @@ fn word_offset(text: &str, offset: usize, direction: isize) -> usize {
 mod tests {
     use super::*;
     use crate::pos::CharRange;
-    use crate::virtuals::{SpanSpec, VirtualAccess};
+    use crate::virtuals::{SpanSpec, VirtualAccess, VirtualError};
 
     fn p(n: usize) -> CharPos {
         CharPos::new(n)
@@ -2962,5 +2928,287 @@ mod tests {
         assert!(matches!(buffer.insert(p(0), "x"), Err(CoreError::Locked)));
         assert!(matches!(buffer.delete(p(0), p(1)), Err(CoreError::Locked)));
         assert_eq!(buffer.source_text(), "abc");
+    }
+
+    #[test]
+    fn undo_redo_undo_replays_insert_and_delete_once() {
+        let mut buffer = Buffer::new("t");
+        buffer.insert(p(0), "abc").unwrap();
+        assert!(buffer.undo().unwrap().is_some());
+        assert_eq!(buffer.text(), "");
+        assert!(buffer.redo().unwrap().is_some());
+        assert_eq!(buffer.text(), "abc");
+        assert!(buffer.undo().unwrap().is_some());
+        assert_eq!(buffer.text(), "");
+
+        let mut buffer = Buffer::from_text("t", "ab");
+        buffer.delete(p(0), p(1)).unwrap();
+        assert_eq!(buffer.text(), "b");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "ab");
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "b");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "ab");
+    }
+
+    #[test]
+    fn undo_redo_undo_replays_insert_region_once() {
+        let mut buffer = Buffer::from_text("t", "ab");
+        buffer.insert_region(p(1), "X", Region::Real).unwrap();
+        assert_eq!(buffer.text(), "aXb");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "ab");
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "aXb");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "ab");
+
+        let span = buffer
+            .add_insert_span(p(0), "XX", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer
+            .insert_region(p(1), "Q", Region::Virtual(span))
+            .unwrap();
+        assert_eq!(buffer.text(), "XQXab");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "XXab");
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "XQXab");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "XXab");
+        assert_eq!(buffer.source_text(), "ab");
+    }
+
+    #[test]
+    fn editing_inside_insert_span_shifts_later_spans_and_keeps_saved_source() {
+        let dir = crate::test_support::dir("buffer-virtual-save");
+        let path = dir.join("doc.txt");
+        fs::write(&path, "ab").unwrap();
+        let mut buffer = Buffer::open(&path).unwrap();
+        let insert = buffer
+            .add_insert_span(p(0), "XX", None, VirtualAccess::Editable)
+            .unwrap();
+        let replace = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(2),
+                "Z",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "XXaZ");
+        assert_eq!(buffer.source_text(), "ab");
+
+        buffer
+            .insert_region(p(1), "Q", Region::Virtual(insert))
+            .unwrap();
+        assert_eq!(buffer.text(), "XQXaZ");
+        assert_eq!(buffer.source_text(), "ab");
+        assert_eq!(
+            buffer.spans.get(replace).unwrap().range,
+            CharRange::new(p(4), p(5))
+        );
+
+        buffer.modified = true;
+        buffer.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+    }
+
+    #[test]
+    fn undoing_deleted_insert_span_shifts_the_following_span() {
+        let mut buffer = Buffer::from_text("t", "ab");
+        let first = buffer
+            .add_insert_span(p(0), "XX", None, VirtualAccess::Editable)
+            .unwrap();
+        let second = buffer
+            .add_insert_span(p(2), "Y", None, VirtualAccess::Editable)
+            .unwrap();
+        assert_eq!(buffer.text(), "XXYab");
+        assert_eq!(buffer.source_text(), "ab");
+
+        assert_eq!(
+            buffer
+                .delete_region(p(0), p(2), Region::Virtual(first))
+                .unwrap(),
+            "XX"
+        );
+        assert_eq!(buffer.text(), "Yab");
+        assert_eq!(
+            buffer.spans.get(first).unwrap().range,
+            CharRange::new(p(0), p(0))
+        );
+        assert_eq!(
+            buffer.spans.get(second).unwrap().range,
+            CharRange::new(p(0), p(1))
+        );
+
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "XXYab");
+        assert_eq!(buffer.source_text(), "ab");
+        assert_eq!(
+            buffer.spans.get(first).unwrap().range,
+            CharRange::new(p(0), p(2))
+        );
+        assert_eq!(
+            buffer.spans.get(second).unwrap().range,
+            CharRange::new(p(2), p(3))
+        );
+    }
+
+    #[test]
+    fn failed_undo_leaves_point_version_markers_and_stacks_unchanged() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let marker = buffer.add_marker(p(4), InsertionType::Before);
+        let span = buffer
+            .add_insert_span(p(1), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.set_point_region(p(2), Region::Virtual(span));
+        buffer
+            .insert_region(p(2), "Q", Region::Virtual(span))
+            .unwrap();
+        buffer.remove_span(span).unwrap();
+
+        let before = (
+            buffer.text(),
+            buffer.point(),
+            buffer.point_region(),
+            buffer.version,
+            buffer.source_version,
+            buffer.markers.get(marker),
+            buffer.modified,
+            buffer.can_undo(),
+            buffer.can_redo(),
+        );
+        assert!(matches!(buffer.undo(), Err(CoreError::StaleUndoTarget)));
+        assert_eq!(
+            (
+                buffer.text(),
+                buffer.point(),
+                buffer.point_region(),
+                buffer.version,
+                buffer.source_version,
+                buffer.markers.get(marker),
+                buffer.modified,
+                buffer.can_undo(),
+                buffer.can_redo(),
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn failed_redo_leaves_point_version_markers_and_stacks_unchanged() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let marker = buffer.add_marker(p(4), InsertionType::Before);
+        let span = buffer
+            .add_insert_span(p(1), "XY", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.set_point_region(p(2), Region::Virtual(span));
+        buffer
+            .insert_region(p(2), "Q", Region::Virtual(span))
+            .unwrap();
+        buffer.undo().unwrap().unwrap();
+        buffer.remove_span(span).unwrap();
+
+        let before = (
+            buffer.text(),
+            buffer.point(),
+            buffer.point_region(),
+            buffer.version,
+            buffer.source_version,
+            buffer.markers.get(marker),
+            buffer.modified,
+            buffer.can_undo(),
+            buffer.can_redo(),
+        );
+        assert!(matches!(buffer.redo(), Err(CoreError::StaleUndoTarget)));
+        assert_eq!(
+            (
+                buffer.text(),
+                buffer.point(),
+                buffer.point_region(),
+                buffer.version,
+                buffer.source_version,
+                buffer.markers.get(marker),
+                buffer.modified,
+                buffer.can_undo(),
+                buffer.can_redo(),
+            ),
+            before
+        );
+    }
+
+    #[test]
+    fn save_refuses_an_overlapping_projection() {
+        let dir = crate::test_support::dir("buffer-corrupt-projection");
+        let mut buffer = Buffer::from_text("t", "abcd");
+        buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(1), p(2)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        let second = buffer
+            .spans
+            .add(
+                SpanSpec::insert(
+                    CharRange::new(p(2), p(3)),
+                    None,
+                    VirtualAccess::ReadOnly { enterable: false },
+                ),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer
+            .spans
+            .set_range_for_test(second, CharRange::new(p(1), p(2)));
+        buffer.file = Some(dir.join("doc.txt"));
+        buffer.modified = true;
+
+        assert!(matches!(
+            buffer.save(),
+            Err(CoreError::Virtual(VirtualError::Overlap { .. }))
+        ));
+        assert!(!dir.join("doc.txt").exists());
+        let other = dir.join("other.txt");
+        assert!(matches!(
+            buffer.save_as(&other),
+            Err(CoreError::Virtual(VirtualError::Overlap { .. }))
+        ));
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn streamed_fingerprint_matches_in_memory_fingerprint_across_chunks() {
+        let dir = crate::test_support::dir("buffer-fingerprint-chunks");
+        let path = dir.join("large.bin");
+        let bytes: Vec<u8> = (0..200_000usize).map(|index| (index % 251) as u8).collect();
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            encoding::fingerprint_file(&path).unwrap(),
+            encoding::fingerprint_bytes(&bytes)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permission_change_does_not_mark_file_stale() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::test_support::dir("buffer-permission-stale");
+        let path = dir.join("doc.txt");
+        fs::write(&path, "data").unwrap();
+        let buffer = Buffer::open(&path).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_mode(permissions.mode() | 0o100);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(!buffer.is_stale().unwrap());
     }
 }

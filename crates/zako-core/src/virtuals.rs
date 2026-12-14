@@ -272,6 +272,13 @@ impl VirtualSet {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_range_for_test(&mut self, id: SpanId, range: CharRange) {
+        if let Some(span) = self.spans.iter_mut().find(|span| span.id == id) {
+            span.range = range;
+        }
+    }
+
     /// Visible spans. An emptied `Insert` span is kept in the set as an undo
     /// tombstone, but it no longer participates in projection, navigation or
     /// provider conflict checks.
@@ -301,6 +308,16 @@ impl VirtualSet {
         }
         None
     }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn debug_assert_disjoint(&self) {
+        if let Some(start) = self.first_overlap() {
+            panic!("virtual spans overlap at {start:?}");
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    pub(crate) fn debug_assert_disjoint(&self) {}
 
     /// Half-open containment; a boundary belongs to the span starting there.
     pub fn span_at(&self, pos: CharPos) -> Option<&VirtualSpan> {
@@ -393,30 +410,37 @@ impl VirtualSet {
         }
     }
 
-    /// Insertion into a span's own text; the span grows at its end. Rejected
-    /// when the grown range would cross the following span.
+    /// Insertion into a span's own text grows the span at its end and shifts
+    /// every span starting at or after its old end, including tombstones.
     pub fn after_insert_virtual(&mut self, id: SpanId, len: usize) -> Result<(), VirtualError> {
-        let (start, end) = {
+        if len == 0 {
+            return Ok(());
+        }
+        let (start, old_end) = {
             let span = self
                 .spans
                 .iter()
                 .find(|span| span.id == id)
                 .ok_or(VirtualError::UnknownSpan(id.get()))?;
-            (span.range.start, span.range.end + len)
+            (span.range.start, span.range.end)
         };
-        let grown = CharRange::new(start, end);
-        if self
-            .iter()
-            .any(|span| span.id != id && ranges_conflict(span.range, grown))
-        {
-            return Err(VirtualError::Overlap { start: start.get() });
+        let new_end = old_end + len;
+        let grown = CharRange::new(start, new_end);
+        if let Some(conflict) = self.iter().find(|span| {
+            span.id != id && span.range.start < old_end && ranges_conflict(span.range, grown)
+        }) {
+            return Err(VirtualError::Overlap {
+                start: conflict.range.start.get(),
+            });
         }
-        self.spans
-            .iter_mut()
-            .find(|span| span.id == id)
-            .expect("checked above")
-            .range
-            .end = end;
+        for span in &mut self.spans {
+            if span.id == id {
+                span.range.end = new_end;
+            } else if span.range.start >= old_end {
+                span.range.start += len;
+                span.range.end += len;
+            }
+        }
         Ok(())
     }
 
@@ -475,10 +499,7 @@ pub struct TextProjection<'a> {
 
 impl<'a> TextProjection<'a> {
     pub fn new(display: &'a Rope, spans: &'a VirtualSet) -> Self {
-        debug_assert!(
-            spans.first_overlap().is_none(),
-            "virtual spans overlap at {spans:?}"
-        );
+        spans.debug_assert_disjoint();
         Self { display, spans }
     }
 
@@ -955,15 +976,38 @@ mod tests {
     }
 
     #[test]
-    fn rejects_growing_into_a_neighbouring_span() {
+    fn growing_a_span_shifts_later_spans() {
         let mut spans = VirtualSet::default();
-        let first = insert(&mut spans, 1, 2, 5);
-        let second = insert(&mut spans, 2, 3, 5);
+        let first = insert(&mut spans, 1, 2, 4);
+        let second = insert(&mut spans, 2, 3, 4);
 
+        spans.after_insert_virtual(first, 1).unwrap();
         assert_eq!(
-            spans.after_insert_virtual(first, 1),
-            Err(VirtualError::Overlap { start: 1 })
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(3))
         );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(3), CharPos::new(4))
+        );
+    }
+
+    #[test]
+    fn resurrecting_a_tombstone_shifts_later_spans() {
+        let mut spans = VirtualSet::default();
+        let first = insert(&mut spans, 1, 2, 4);
+        let second = insert(&mut spans, 2, 3, 4);
+        spans.after_delete(CharPos::new(1), CharPos::new(2));
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(1))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(2))
+        );
+
+        spans.after_insert_virtual(first, 1).unwrap();
         assert_eq!(
             spans.get(first).unwrap().range,
             CharRange::new(CharPos::new(1), CharPos::new(2))
@@ -1005,6 +1049,10 @@ mod tests {
             spans.get(first).unwrap().range,
             CharRange::new(CharPos::new(4), CharPos::new(8))
         );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(10), CharPos::new(12))
+        );
 
         spans.after_delete(CharPos::new(0), CharPos::new(2));
         assert_eq!(
@@ -1013,7 +1061,7 @@ mod tests {
         );
         assert_eq!(
             spans.get(second).unwrap().range,
-            CharRange::new(CharPos::new(7), CharPos::new(9))
+            CharRange::new(CharPos::new(8), CharPos::new(10))
         );
     }
 

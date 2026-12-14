@@ -46,6 +46,12 @@
     (check "virtual edit undo" #t (%buffer-undo! buffer))
     (check "undo restores display" "abXYcd" (%buffer-text buffer))
     (check "undo keeps source" "abcd" (%source-text buffer))
+    (check "virtual edit redo" #t (%buffer-redo! buffer))
+    (check "redo restores virtual edit" "abXQYcd" (%buffer-text buffer))
+    (check "redo keeps source" "abcd" (%source-text buffer))
+    (check "virtual edit undo after redo" #t (%buffer-undo! buffer))
+    (check "second undo restores display" "abXYcd" (%buffer-text buffer))
+    (check "second undo keeps source" "abcd" (%source-text buffer))
 
     (check "remove span" #t (%virtual-remove buffer span))
     (check "remove restores display" "abcd" (%buffer-text buffer))
