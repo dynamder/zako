@@ -6,6 +6,9 @@
 //! above it.
 
 use std::io::{self, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -19,6 +22,87 @@ const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// arrive, so a peer that sends only a length header costs one chunk.
 const READ_CHUNK: usize = 8 * 1024;
 const FRAME_TOO_LARGE: &str = "frame too large";
+const FRAME_BUDGET_EXCEEDED: &str = "in-flight frame byte budget exceeded";
+
+pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(2);
+pub const DEFAULT_MAX_CONNECTIONS: usize = 32;
+pub const DEFAULT_INFLIGHT_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct FrameBudget {
+    limit: usize,
+    used: Arc<AtomicUsize>,
+}
+
+impl FrameBudget {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::SeqCst)
+    }
+
+    fn try_reserve(&self, bytes: usize) -> bool {
+        let mut current = self.used.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = current.checked_add(bytes) else {
+                return false;
+            };
+            if next > self.limit {
+                return false;
+            }
+            match self
+                .used
+                .compare_exchange_weak(current, next, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    fn release(&self, bytes: usize) {
+        self.used.fetch_sub(bytes, Ordering::SeqCst);
+    }
+}
+
+struct BudgetReservation<'a> {
+    budget: Option<&'a FrameBudget>,
+    bytes: usize,
+}
+
+impl<'a> BudgetReservation<'a> {
+    fn new(budget: Option<&'a FrameBudget>) -> Self {
+        Self { budget, bytes: 0 }
+    }
+
+    fn reserve(&mut self, bytes: usize) -> io::Result<()> {
+        let Some(budget) = self.budget else {
+            return Ok(());
+        };
+        if !budget.try_reserve(bytes) {
+            return Err(io::Error::other(FRAME_BUDGET_EXCEEDED));
+        }
+        self.bytes += bytes;
+        Ok(())
+    }
+}
+
+impl Drop for BudgetReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(budget) = self.budget {
+            budget.release(self.bytes);
+        }
+    }
+}
 
 #[derive(Debug)]
 struct FrameTooLarge;
@@ -90,15 +174,49 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Res
 pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T> {
     let mut header = [0u8; 4];
     reader.read_exact(&mut header)?;
+    read_frame_body(reader, header, None)
+}
+
+pub trait FrameRead: Read {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+/// Read one frame with a partial-frame read timeout and shared body budget.
+///
+/// Waiting for the first byte of a new frame is an idle connection and may
+/// block indefinitely; once a frame starts, every read must make progress
+/// within `timeout` or the connection is closed.
+pub fn read_frame_with_timeout<R: FrameRead, T: DeserializeOwned>(
+    reader: &mut R,
+    timeout: Option<Duration>,
+    budget: Option<&FrameBudget>,
+) -> io::Result<T> {
+    reader.set_read_timeout(None)?;
+    let mut first = [0u8; 1];
+    reader.read_exact(&mut first)?;
+    reader.set_read_timeout(timeout)?;
+    let mut header = [0u8; 4];
+    header[0] = first[0];
+    reader.read_exact(&mut header[1..])?;
+    read_frame_body(reader, header, budget)
+}
+
+fn read_frame_body<R: Read, T: DeserializeOwned>(
+    reader: &mut R,
+    header: [u8; 4],
+    budget: Option<&FrameBudget>,
+) -> io::Result<T> {
     let length = u32::from_le_bytes(header) as usize;
     if length > MAX_FRAME {
         return Err(frame_too_large());
     }
+    let mut reservation = BudgetReservation::new(budget);
     let mut bytes = Vec::with_capacity(length.min(READ_CHUNK));
     let mut remaining = length;
     let mut chunk = [0u8; READ_CHUNK];
     while remaining > 0 {
         let take = remaining.min(READ_CHUNK);
+        reservation.reserve(take)?;
         reader.read_exact(&mut chunk[..take])?;
         bytes.extend_from_slice(&chunk[..take]);
         remaining -= take;
@@ -269,6 +387,25 @@ impl Connection {
             Self::Pipe(pipe) => pipe.disconnect(),
         }
     }
+
+    pub fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        match self {
+            Self::Tcp(stream) => stream.set_read_timeout(timeout),
+            #[cfg(unix)]
+            Self::Unix(stream) => stream.set_read_timeout(timeout),
+            #[cfg(windows)]
+            Self::Pipe(pipe) => {
+                pipe.set_read_timeout(timeout);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl FrameRead for Connection {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+        Self::set_read_timeout(self, timeout)
+    }
 }
 
 impl Read for Connection {
@@ -313,7 +450,10 @@ fn pipe_name(name: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-pub struct PipeHandle(windows_sys::Win32::Foundation::HANDLE);
+pub struct PipeHandle {
+    handle: windows_sys::Win32::Foundation::HANDLE,
+    read_timeout: Option<Duration>,
+}
 
 #[cfg(windows)]
 unsafe impl Send for PipeHandle {}
@@ -333,7 +473,7 @@ mod windows_pipe {
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe, WaitNamedPipeW,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -369,7 +509,10 @@ mod windows_pipe {
             if handle == INVALID_HANDLE_VALUE {
                 return Err(last_error());
             }
-            Ok(Self(handle))
+            Ok(Self {
+                handle,
+                read_timeout: None,
+            })
         }
 
         pub(super) fn create_exclusive(name: &[u16]) -> io::Result<Self> {
@@ -383,7 +526,7 @@ mod windows_pipe {
         }
 
         pub(super) fn wait_for_client(&self) -> io::Result<()> {
-            if unsafe { ConnectNamedPipe(self.0, ptr::null_mut()) } == 0 {
+            if unsafe { ConnectNamedPipe(self.handle, ptr::null_mut()) } == 0 {
                 let error = unsafe { GetLastError() };
                 if error != ERROR_PIPE_CONNECTED {
                     return Err(io::Error::from_raw_os_error(error as i32));
@@ -412,7 +555,10 @@ mod windows_pipe {
                     )
                 };
                 if handle != INVALID_HANDLE_VALUE {
-                    return Ok(Self(handle));
+                    return Ok(Self {
+                        handle,
+                        read_timeout: None,
+                    });
                 }
                 let error = unsafe { GetLastError() };
                 let now = Instant::now();
@@ -432,7 +578,7 @@ mod windows_pipe {
             let ok = unsafe {
                 DuplicateHandle(
                     process,
-                    self.0,
+                    self.handle,
                     process,
                     &mut duplicate,
                     0,
@@ -443,21 +589,58 @@ mod windows_pipe {
             if ok == 0 {
                 return Err(last_error());
             }
-            Ok(Self(duplicate))
+            Ok(Self {
+                handle: duplicate,
+                read_timeout: self.read_timeout,
+            })
         }
 
         /// Disconnect the client end of this pipe instance. A server-side
         /// `CloseHandle` alone leaves the other end connected, so shutdown
         /// must go through `DisconnectNamedPipe`.
         pub(super) fn disconnect(&self) {
-            unsafe { DisconnectNamedPipe(self.0) };
+            unsafe { DisconnectNamedPipe(self.handle) };
+        }
+
+        pub(super) fn set_read_timeout(&mut self, timeout: Option<std::time::Duration>) {
+            self.read_timeout = timeout;
         }
 
         pub(super) fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(timeout) = self.read_timeout {
+                let deadline = std::time::Instant::now() + timeout;
+                loop {
+                    let mut available = 0u32;
+                    let ok = unsafe {
+                        PeekNamedPipe(
+                            self.handle,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            &mut available,
+                            ptr::null_mut(),
+                        )
+                    };
+                    if ok == 0 {
+                        return Err(last_error());
+                    }
+                    if available > 0 {
+                        break;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "pipe read timed out",
+                        ));
+                    }
+                    std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(5)));
+                }
+            }
             let mut read = 0u32;
             let ok = unsafe {
                 ReadFile(
-                    self.0,
+                    self.handle,
                     buf.as_mut_ptr(),
                     buf.len() as u32,
                     &mut read,
@@ -474,7 +657,7 @@ mod windows_pipe {
             let mut written = 0u32;
             let ok = unsafe {
                 WriteFile(
-                    self.0,
+                    self.handle,
                     buf.as_ptr(),
                     buf.len() as u32,
                     &mut written,
@@ -488,7 +671,7 @@ mod windows_pipe {
         }
 
         pub(super) fn flush_handle(&mut self) -> io::Result<()> {
-            if unsafe { FlushFileBuffers(self.0) } == 0 {
+            if unsafe { FlushFileBuffers(self.handle) } == 0 {
                 return Err(last_error());
             }
             Ok(())
@@ -497,7 +680,7 @@ mod windows_pipe {
 
     impl Drop for PipeHandle {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
+            unsafe { CloseHandle(self.handle) };
         }
     }
 }
@@ -505,6 +688,49 @@ mod windows_pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CursorStream(std::io::Cursor<Vec<u8>>);
+
+    impl Read for CursorStream {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl FrameRead for CursorStream {
+        fn set_read_timeout(&mut self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn frame_budget_rejects_and_releases_inflight_bytes() {
+        let payload = "x".repeat(1024);
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).expect("write");
+
+        let tight = FrameBudget::new(512);
+        let mut reader = CursorStream(std::io::Cursor::new(bytes.clone()));
+        let error = read_frame_with_timeout::<_, String>(&mut reader, None, Some(&tight))
+            .expect_err("frame over budget must fail");
+        assert!(error.to_string().contains(FRAME_BUDGET_EXCEEDED), "{error}");
+        assert_eq!(tight.used(), 0);
+
+        let roomy = FrameBudget::new(4096);
+        let mut reader = CursorStream(std::io::Cursor::new(bytes));
+        let value: String =
+            read_frame_with_timeout(&mut reader, None, Some(&roomy)).expect("frame within budget");
+        assert_eq!(value, payload);
+        assert_eq!(roomy.used(), 0);
+
+        let truncated = FrameBudget::new(4096);
+        let mut partial = Vec::new();
+        write_frame(&mut partial, &payload).expect("write");
+        partial.truncate(4 + 10);
+        let mut reader = CursorStream(std::io::Cursor::new(partial));
+        assert!(read_frame_with_timeout::<_, String>(&mut reader, None, Some(&truncated)).is_err());
+        assert_eq!(truncated.used(), 0);
+    }
 
     #[test]
     fn frame_round_trip() {

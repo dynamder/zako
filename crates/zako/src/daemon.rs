@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 const QUIT_GRACE: Duration = Duration::from_secs(3);
@@ -13,7 +13,10 @@ use parking_lot::Mutex;
 use zako_core::ClientId;
 use zako_core::Editor;
 use zako_lisp::{OwnerOptions, OwnerSession};
-use zako_protocol::transport::{Connection, Listener, is_frame_too_large, read_frame, write_frame};
+use zako_protocol::transport::{
+    Connection, DEFAULT_INFLIGHT_BYTES, DEFAULT_MAX_CONNECTIONS, DEFAULT_READ_TIMEOUT, FrameBudget,
+    Listener, is_frame_too_large, read_frame_with_timeout, write_frame,
+};
 use zako_protocol::{
     ClientEnvelope, ClientMessage, ClientRole, QueryResult, ReplyRoutes, RoleClaim, RouteMessage,
     ServerEnvelope, ServerMessage, SessionId, probe_daemon,
@@ -63,6 +66,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
     spawn_frame_publisher(render, routes.clone());
     spawn_owner_watch(handle);
 
+    let limits = Limits::from_env();
     let clients = Clients {
         requests,
         routes,
@@ -70,6 +74,10 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
         quit,
         interrupt,
         quit_watchdog: Arc::new(AtomicBool::new(false)),
+        connections: ActiveConnections::default(),
+        max_connections: limits.max_connections,
+        read_timeout: limits.read_timeout,
+        budget: FrameBudget::new(limits.inflight_bytes),
     };
     let next_client = AtomicU64::new(1);
     loop {
@@ -81,8 +89,77 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
                 continue;
             }
         };
+        let Some(guard) = clients.connections.acquire(clients.max_connections) else {
+            connection.shutdown();
+            continue;
+        };
         let id = ClientId(next_client.fetch_add(1, Ordering::SeqCst));
-        clients.install(id, connection);
+        clients.install(id, connection, guard);
+    }
+}
+
+struct Limits {
+    read_timeout: Option<Duration>,
+    max_connections: usize,
+    inflight_bytes: usize,
+}
+
+impl Limits {
+    fn from_env() -> Self {
+        let read_timeout = match std::env::var("ZAKO_TRANSPORT_READ_TIMEOUT_MS") {
+            Ok(value) => match value.parse::<u64>() {
+                Ok(0) => None,
+                Ok(ms) => Some(Duration::from_millis(ms)),
+                Err(_) => Some(DEFAULT_READ_TIMEOUT),
+            },
+            Err(_) => Some(DEFAULT_READ_TIMEOUT),
+        };
+        let max_connections = env_positive("ZAKO_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS);
+        let inflight_bytes = env_positive("ZAKO_MAX_INFLIGHT_BYTES", DEFAULT_INFLIGHT_BYTES);
+        Self {
+            read_timeout,
+            max_connections,
+            inflight_bytes,
+        }
+    }
+}
+
+fn env_positive(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(default)
+}
+
+#[derive(Clone, Default)]
+struct ActiveConnections(Arc<AtomicUsize>);
+
+struct ConnectionGuard(Arc<AtomicUsize>);
+
+impl ActiveConnections {
+    fn acquire(&self, max: usize) -> Option<ConnectionGuard> {
+        let mut current = self.0.load(Ordering::SeqCst);
+        loop {
+            if current >= max {
+                return None;
+            }
+            match self.0.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Some(ConnectionGuard(self.0.clone())),
+                Err(actual) => current = actual,
+            }
+        }
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -105,10 +182,14 @@ struct Clients {
     quit: Arc<AtomicBool>,
     interrupt: zako_lisp::InterruptFn,
     quit_watchdog: Arc<AtomicBool>,
+    connections: ActiveConnections,
+    max_connections: usize,
+    read_timeout: Option<Duration>,
+    budget: FrameBudget,
 }
 
 impl Clients {
-    fn install(&self, id: ClientId, connection: Connection) {
+    fn install(&self, id: ClientId, connection: Connection, guard: ConnectionGuard) {
         let writer = match connection.try_clone() {
             Ok(writer) => writer,
             Err(error) => {
@@ -151,11 +232,18 @@ impl Clients {
         let quit = self.quit.clone();
         let interrupt = self.interrupt.clone();
         let quit_watchdog = self.quit_watchdog.clone();
+        let read_timeout = self.read_timeout;
+        let budget = self.budget.clone();
         std::thread::Builder::new()
             .name(format!("zako-reader-{}", id.0))
             .spawn(move || {
+                let _guard = guard;
                 let mut reader = connection;
-                while let Ok(envelope) = read_frame::<_, ClientEnvelope>(&mut reader) {
+                while let Ok(envelope) = read_frame_with_timeout::<_, ClientEnvelope>(
+                    &mut reader,
+                    read_timeout,
+                    Some(&budget),
+                ) {
                     // Answered here, not by the owner, so liveness still
                     // holds while a long command owns the session.
                     if matches!(&envelope.body, ClientMessage::Probe) {
