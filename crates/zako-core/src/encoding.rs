@@ -8,8 +8,10 @@
 //! converts back to the original encoding, EOL style and BOM.
 
 use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::hash::Hasher;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -111,6 +113,34 @@ pub struct FileData {
     /// The decoded text contains a NUL, so the file is not safely editable as
     /// text and its bytes must not be rewritten on a no-op save.
     pub binary: bool,
+    /// Fingerprint of the original file bytes.
+    pub fingerprint: u64,
+}
+
+const FINGERPRINT_CHUNK: usize = 64 * 1024;
+
+pub(crate) fn fingerprint_bytes(bytes: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    hasher.write_u64(bytes.len() as u64);
+    hasher.finish()
+}
+
+pub(crate) fn fingerprint_file(path: &Path) -> std::io::Result<u64> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = DefaultHasher::new();
+    let mut buffer = [0u8; FINGERPRINT_CHUNK];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.write(&buffer[..read]);
+        total += read as u64;
+    }
+    hasher.write_u64(total);
+    Ok(hasher.finish())
 }
 
 pub fn read_file(path: &Path) -> Result<FileData> {
@@ -227,6 +257,7 @@ pub fn decode(bytes: &[u8]) -> Result<FileData> {
         eol,
         encoding,
         binary,
+        fingerprint: fingerprint_bytes(bytes),
     })
 }
 
@@ -292,6 +323,15 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// and the original permissions are applied to the replacement before it takes
 /// over.
 pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> Result<usize> {
+    write_file_hashed(path, text, eol, encoding).map(|(written, _)| written)
+}
+
+pub(crate) fn write_file_hashed(
+    path: &Path,
+    text: &str,
+    eol: Eol,
+    encoding: TextEncoding,
+) -> Result<(usize, u64)> {
     let body = match eol {
         Eol::Lf => Cow::Borrowed(text),
         Eol::CrLf => Cow::Owned(text.replace('\n', "\r\n")),
@@ -324,8 +364,9 @@ pub fn write_file(path: &Path, text: &str, eol: Eol, encoding: TextEncoding) -> 
             bytes.extend_from_slice(&encoded);
         }
     }
+    let fingerprint = fingerprint_bytes(&bytes);
     write_atomic(path, &bytes)?;
-    Ok(bytes.len())
+    Ok((bytes.len(), fingerprint))
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

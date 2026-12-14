@@ -1,5 +1,5 @@
-;;; Regression for #17: an insert at an editable span boundary must not overlap
-;;; the next span or corrupt the saved source.
+;;; Regression for #17: an insert at an editable span boundary shifts the next
+;;; span and never changes the source projection.
 
 (let ((buffer (get-buffer-create "issue-17-overlap")))
   (set-buffer buffer)
@@ -10,11 +10,12 @@
     (check "two adjacent editable spans" "aXYbcd" (buffer-text buffer))
     (let ((outcome (with-handler (lambda (error) 'rejected)
                                  (%insert-region! buffer 2 "Q" first))))
-      (check "boundary insert is rejected and keeps the source"
-             (list 'rejected "abcd")
-             (list (if (eq? outcome 'rejected) 'rejected 'accepted)
-                   (source-text buffer))))
-    (check "the neighbouring span keeps its range"
-           (vector 2 3)
-           (virtual-range buffer second)))
+      (check "boundary insert shifts the neighbour and keeps the source"
+             (list "aXQYbcd" "abcd" (vector 3 4))
+             (list (if (eq? outcome 'rejected) 'rejected (buffer-text buffer))
+                   (source-text buffer)
+                   (virtual-range buffer second))))
+    (check "the inserted span grew"
+           (vector 1 3)
+           (virtual-range buffer first)))
   (kill-buffer-object buffer))

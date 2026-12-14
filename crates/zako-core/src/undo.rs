@@ -148,7 +148,7 @@ impl UndoLog {
     }
 
     /// Pop the group from the redo side and keep it on the undo side. Call
-    /// `restore_redo` if applying fails, or `set_undo_edits` if it succeeds.
+    /// `restore_redo` if applying fails.
     pub fn redo(&mut self) -> Option<UndoGroup> {
         let group = self.redo.pop()?;
         self.open = false;
@@ -176,14 +176,6 @@ impl UndoLog {
     /// actually replays the last undo. Point and region fields stay put.
     pub fn set_redo_edits(&mut self, edits: Vec<Edit>) {
         if let Some(group) = self.redo.last_mut() {
-            group.edits = edits;
-        }
-    }
-
-    /// Replace the edits of the group on the undo stack with the recipe that
-    /// actually replays the last redo.
-    pub fn set_undo_edits(&mut self, edits: Vec<Edit>) {
-        if let Some(group) = self.undo.last_mut() {
             group.edits = edits;
         }
     }
