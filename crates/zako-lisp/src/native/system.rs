@@ -42,6 +42,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(true)
         },
     );
+    engine.register_fn(
+        "%ensure-value-depth",
+        |value: SteelVal| -> Result<bool, steel::SteelErr> {
+            crate::engine::ensure_value_depth(&value).map_err(err)?;
+            Ok(true)
+        },
+    );
     engine.register_fn("%version", || -> String {
         zako_protocol::VERSION.to_string()
     });

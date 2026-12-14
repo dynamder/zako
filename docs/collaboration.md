@@ -258,7 +258,13 @@ per-client writer thread
 - 协议 `Eval`、动态 `eval`/`eval-string`、`%raw-eval-string`/`%raw-load`、
   `load`/`load-scheme-file` 以及可静态解析的 `require`/嵌套 `load` 目标文件在
   编译前检查嵌套深度；括号/方括号与读取器前缀（`'`、`` ` ``、`,`、`,@`、`#'`、
-  `#;`）均计入，超过 1024 层返回普通错误，不会因栈溢出中断 owner。
+  `#;`）均计入，超过 1024 层返回普通错误，不会因栈溢出中断 owner。构造出来的
+  深层 Scheme 值在 `eval`/`expand!` 等入口也用深度守卫拒绝。
+- 所有内置模块（含 `steel/base`、`steel/meta`）里的 `eval`/`eval-string`/`load`/
+  `eval!`/`read!`/`run!`/`expand!`/`emit-expanded`/`load-expanded`/
+  `Engine::add-module` 以及对应的全局绑定都替换为带守卫的包装；
+  `#%private/steel/reader` 不再导出解析函数，全局 `read`/`read-syntax-object`
+  在解析前检查输入字符串深度。
 - 客户端 `--load --connect` 在发送前按客户端文件目录递归校验嵌套 `require` 与
   `load`；Scheme `load` 相对当前加载文件目录解析，顶层交互 eval 的相对路径
   按当前 client cwd（无 viewer 时按 session cwd）解析，与客户端校验一致。
