@@ -10,7 +10,7 @@ use ropey::Rope;
 use thiserror::Error;
 
 use crate::face::FaceId;
-use crate::pos::{CharPos, CharRange, RealPos, SourcePos};
+use crate::pos::{CharPos, CharRange, RealPos, SourcePos, SourceRange};
 
 /// Stable handle for one virtual span. Ids are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -149,7 +149,8 @@ pub enum VirtualError {
     IdExhausted,
 }
 
-/// Sorted, non-overlapping spans. Adjacent ranges are allowed.
+/// Sorted, non-overlapping spans. Adjacent ranges are allowed; multiple
+/// zero-width `Replace` spans may share a gap, kept in source order.
 #[derive(Clone, Debug, Default)]
 pub struct VirtualSet {
     spans: Vec<VirtualSpan>,
@@ -206,8 +207,8 @@ impl VirtualSet {
     /// Insert a span that already passed [`Self::validate_add`]. Ids are not
     /// checked here so a caller can reserve one before mutating display text.
     pub(crate) fn insert_span(&mut self, id: SpanId, spec: SpanSpec) {
-        let order = (spec.range.start, u8::from(!spec.range.is_empty()));
-        let index = self.spans.partition_point(|span| span_order(span) < order);
+        let order = span_order_for(spec.range);
+        let index = self.spans.partition_point(|span| span_order(span) <= order);
         self.spans.insert(
             index,
             VirtualSpan {
@@ -266,12 +267,13 @@ impl VirtualSet {
     }
 
     /// First display position where the visible spans are no longer sorted and
-    /// disjoint. The projections assume this invariant.
+    /// disjoint. Ordered zero-width spans at the same gap are allowed.
     pub fn first_overlap(&self) -> Option<CharPos> {
         let mut previous: Option<&VirtualSpan> = None;
         for span in self.iter() {
             if let Some(previous) = previous
-                && previous.range.end > span.range.start
+                && (ranges_conflict(previous.range, span.range)
+                    || previous.range.end > span.range.start)
             {
                 return Some(span.range.start);
             }
@@ -282,6 +284,13 @@ impl VirtualSet {
 
     #[cfg(debug_assertions)]
     pub(crate) fn debug_assert_disjoint(&self) {
+        for pair in self.spans.windows(2) {
+            assert!(
+                span_order(&pair[0]) <= span_order(&pair[1]),
+                "virtual spans are out of order at {:?}",
+                pair[1].range.start
+            );
+        }
         if let Some(start) = self.first_overlap() {
             panic!("virtual spans overlap at {start:?}");
         }
@@ -377,6 +386,48 @@ impl VirtualSet {
                 span.range.end += len;
             }
         }
+        self.sort_spans();
+    }
+
+    /// Insertion at a display gap whose slot is known from a source offset.
+    /// Zero-width `Replace` spans before the source offset stay put; the chain
+    /// from the offset onward shifts right, so real text lands between hidden
+    /// strings.
+    pub(crate) fn after_insert_gap_split(
+        &mut self,
+        pos: CharPos,
+        len: usize,
+        source_at_pos: usize,
+        source_offset: usize,
+        bias: Bias,
+    ) {
+        if len == 0 {
+            return;
+        }
+        let mut source_cursor = source_at_pos;
+        for span in &mut self.spans {
+            if span.range.is_empty() {
+                if !span.is_insert() && span.range.start == pos {
+                    let shift = source_offset <= source_cursor;
+                    source_cursor += span.source_len();
+                    if shift {
+                        span.range.start += len;
+                        span.range.end += len;
+                    }
+                } else if span.range.start > pos
+                    || (span.range.start == pos && bias == Bias::Before)
+                {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+        self.sort_spans();
     }
 
     /// Insertion into a span's own text grows the span at its end and shifts
@@ -410,6 +461,7 @@ impl VirtualSet {
                 span.range.end += len;
             }
         }
+        self.sort_spans();
         Ok(())
     }
 
@@ -441,6 +493,11 @@ impl VirtualSet {
             };
             span.range = CharRange::new(new_start, new_end.max(new_start));
         }
+        self.sort_spans();
+    }
+
+    fn sort_spans(&mut self) {
+        self.spans.sort_by_key(span_order);
     }
 }
 
@@ -574,7 +631,8 @@ impl<'a> TextProjection<'a> {
         for span in self.spans.iter() {
             if span.range.start < pos && pos < span.range.end {
                 return self
-                    .source_of_display(span.range.start)
+                    .source_range_of_span(span.id)
+                    .map(|range| range.start)
                     .unwrap_or(SourcePos::ZERO);
             }
         }
@@ -623,15 +681,37 @@ impl<'a> TextProjection<'a> {
                     if pos.get() < hidden_end {
                         return None;
                     }
-                    if pos.get() == hidden_end {
-                        return Some(CharPos::new(end));
-                    }
                     source_cursor = hidden_end;
                     display_cursor = end;
                 }
             }
         }
         Some(CharPos::new(display_cursor + (pos.get() - source_cursor)))
+    }
+
+    /// Source range a visible span covers: `Replace` hidden text, or an empty
+    /// range at the span's source boundary for `Insert`.
+    pub fn source_range_of_span(&self, id: SpanId) -> Option<SourceRange> {
+        let mut display_cursor = 0;
+        let mut source_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            source_cursor += start - display_cursor;
+            let source_end = match &span.kind {
+                SpanKind::Insert => source_cursor,
+                SpanKind::Replace { hidden } => source_cursor + hidden.chars().count(),
+            };
+            if span.id == id {
+                return Some(SourceRange::new(
+                    SourcePos::new(source_cursor),
+                    SourcePos::new(source_end),
+                ));
+            }
+            source_cursor = source_end;
+            display_cursor = end;
+        }
+        None
     }
 
     /// Real offset for a display position; positions inside a span have none.
@@ -700,7 +780,11 @@ fn is_tombstone(span: &VirtualSpan) -> bool {
 }
 
 fn span_order(span: &VirtualSpan) -> (CharPos, u8) {
-    (span.range.start, u8::from(!span.range.is_empty()))
+    span_order_for(span.range)
+}
+
+fn span_order_for(range: CharRange) -> (CharPos, u8) {
+    (range.start, u8::from(!range.is_empty()))
 }
 
 fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
@@ -708,7 +792,7 @@ fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
         (false, false) => a.start < b.end && b.start < a.end,
         (true, false) => b.start < a.start && a.start < b.end,
         (false, true) => a.start < b.start && b.start < a.end,
-        (true, true) => a.start == b.start,
+        (true, true) => false,
     }
 }
 
@@ -1107,6 +1191,72 @@ mod tests {
         }
         source.push_str(&hidden_at[chars.len()]);
         (source, real)
+    }
+
+    #[test]
+    fn a_replace_end_bias_skips_following_insert_spans() {
+        let display = Rope::from_str("aRVVd");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 1, 2, "bc", display.len_chars());
+        insert(&mut spans, 2, 4, display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_text(), "abcd");
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(3), Bias::Before),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(3), Bias::After),
+            Some(CharPos::new(4))
+        );
+    }
+
+    #[test]
+    fn growing_an_insert_span_keeps_a_zero_width_replace_after_it() {
+        let mut spans = VirtualSet::default();
+        let insert = insert(&mut spans, 1, 2, 4);
+        spans.after_delete(CharPos::new(1), CharPos::new(2));
+        let replace = replace(&mut spans, 1, 1, "b", 4);
+
+        spans.after_insert_virtual(insert, 2).unwrap();
+
+        assert_eq!(
+            spans.get(insert).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(3))
+        );
+        assert_eq!(
+            spans.get(replace).unwrap().range,
+            CharRange::new(CharPos::new(3), CharPos::new(3))
+        );
+        assert_eq!(spans.first_overlap(), None);
+        let display = Rope::from_str("aXXcd");
+        assert_eq!(TextProjection::new(&display, &spans).source_text(), "abcd");
+    }
+
+    #[test]
+    fn zero_width_replaces_share_a_gap_in_source_order_and_split_on_insert() {
+        let mut spans = VirtualSet::default();
+        let first = replace(&mut spans, 1, 1, "b", 1);
+        let second = replace(&mut spans, 1, 1, "d", 1);
+        let folded = Rope::from_str("a");
+        let projection = TextProjection::new(&folded, &spans);
+        assert_eq!(spans.first_overlap(), None);
+        assert_eq!(projection.source_text(), "abd");
+        assert_eq!(projection.real_text(), "a");
+
+        spans.after_insert_gap_split(CharPos::new(1), 1, 1, 2, Bias::After);
+
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(1))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(2), CharPos::new(2))
+        );
+        let restored = Rope::from_str("ac");
+        assert_eq!(TextProjection::new(&restored, &spans).source_text(), "abcd");
     }
 
     #[test]

@@ -98,6 +98,7 @@ fn diagnostic_runs(
     segments: &[SourceSegment],
 ) -> Vec<DisplayRun> {
     let mut runs = Vec::new();
+    let projection = buffer.projection();
     for diagnostic in &buffer.diagnostics {
         let Some(face) = editor
             .options
@@ -115,14 +116,13 @@ fn diagnostic_runs(
             segments,
         ));
         for span in buffer.spans.overlapping(line_start, line_end) {
-            let Some(hidden) = span.kind.hidden() else {
+            if span.kind.hidden().is_none() {
+                continue;
+            }
+            let Some(hidden) = projection.source_range_of_span(span.id) else {
                 continue;
             };
-            let Some(hidden_start) = buffer.source_of_display(span.range.start) else {
-                continue;
-            };
-            let hidden_end = hidden_start + hidden.chars().count();
-            if diagnostic.start < hidden_end && diagnostic.end > hidden_start {
+            if diagnostic.start < hidden.end && diagnostic.end > hidden.start {
                 let start = span.range.start.max(line_start);
                 let end = span.range.end.min(line_end);
                 if start < end {
