@@ -1,0 +1,83 @@
+;;; kill-sexp removes hidden source of complete spans and rejects partial ones.
+
+(test-start "kill-sexp-spans")
+
+(with-handler
+  (lambda (error) (error (string-append "unexpected error: " (value->string error))))
+
+  (let ((buffer (get-buffer-create "kill-sexp-partial")))
+    (set-buffer buffer)
+    (%buffer-set-text! buffer "(a b) c")
+    (scm-mode)
+    (goto-char 3)
+    (set-mark-command)
+    (goto-char 6)
+    (virtualize-region)
+    (goto-char 0)
+    (kill-sexp)
+    (check "partial built-in replace reports rejection"
+           "Cannot kill partially hidden sexp"
+           (current-message))
+    (check "partial built-in replace keeps display" "(a b) c" (buffer-text buffer))
+    (check "partial built-in replace keeps source" "(a b) c" (source-text buffer))
+    (check "partial built-in replace keeps span" 1 (vector-length (virtual-spans buffer)))
+    (kill-buffer-object buffer))
+
+  (let ((buffer (get-buffer-create "kill-sexp-crossing")))
+    (set-buffer buffer)
+    (%buffer-set-text! buffer "(a b) c")
+    (scm-mode)
+    (%virtual-replace buffer 3 6 "…" "" #f #t)
+    (goto-char 0)
+    (kill-sexp)
+    (check "crossing replace reports rejection"
+           "Cannot kill partially hidden sexp"
+           (current-message))
+    (check "crossing replace keeps source" "(a b) c" (source-text buffer))
+    (check "crossing replace keeps span" 1 (vector-length (virtual-spans buffer)))
+    (kill-buffer-object buffer))
+
+  (let ((buffer (get-buffer-create "kill-sexp-pure-fold")))
+    (set-buffer buffer)
+    (%buffer-set-text! buffer "(a b)")
+    (scm-mode)
+    (%virtual-replace buffer 0 5 "" "fold" #f #t)
+    (goto-char 0)
+    (kill-sexp)
+    (check "whole pure fold is killed" "Killed sexp" (current-message))
+    (check "whole pure fold display is empty" "" (buffer-text buffer))
+    (check "whole pure fold source is empty" "" (source-text buffer))
+    (check "whole pure fold removes span" 0 (vector-length (virtual-spans buffer)))
+    (check "whole pure fold kill ring" "(a b)" (kill-ring-ref 0))
+    (kill-buffer-object buffer))
+
+  (let ((buffer (get-buffer-create "kill-sexp-nested-fold")))
+    (set-buffer buffer)
+    (%buffer-set-text! buffer "(a (b c) d)")
+    (scm-mode)
+    (%virtual-replace buffer 3 8 "" "fold" #f #t)
+    (goto-char 0)
+    (kill-sexp)
+    (check "nested pure fold kill ring" "(a (b c) d)" (kill-ring-ref 0))
+    (check "nested pure fold display is empty" "" (buffer-text buffer))
+    (check "nested pure fold source is empty" "" (source-text buffer))
+    (check "nested pure fold removes span" 0 (vector-length (virtual-spans buffer)))
+    (kill-buffer-object buffer))
+
+  (let ((buffer (get-buffer-create "kill-sexp-virtualized-forms")))
+    (set-buffer buffer)
+    (%buffer-set-text! buffer "(a) (b)")
+    (scm-mode)
+    (goto-char 0)
+    (set-mark-command)
+    (goto-char (point-max))
+    (virtualize-region)
+    (goto-char 0)
+    (kill-sexp)
+    (check "multi-form replace reports rejection"
+           "Cannot kill partially hidden sexp"
+           (current-message))
+    (check "multi-form replace keeps display" "(a) (b)" (buffer-text buffer))
+    (check "multi-form replace keeps source" "(a) (b)" (source-text buffer))
+    (check "multi-form replace keeps span" 1 (vector-length (virtual-spans buffer)))
+    (kill-buffer-object buffer)))

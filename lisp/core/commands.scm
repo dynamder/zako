@@ -760,7 +760,14 @@
             (let ((value (eval-string text)))
               (message (string-append "=> " (value->string value)))
               (list value))))
-        (message "No sexp before point"))))
+        (let ((state (with-handler (lambda (error) #f)
+                                   (%parse-partial-sexp buffer position))))
+          (if (and state (vector-ref state 8))
+              (error-message
+               (string-append "Eval error at line "
+                              (number->string (line-number-at-pos position))
+                              ": Unexpected EOF"))
+              (message "No sexp before point"))))))
 
 (define (execute-extended-command name)
   (let ((symbol (string->symbol name)))

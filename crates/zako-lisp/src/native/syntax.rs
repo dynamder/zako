@@ -93,6 +93,41 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             })
         }
     });
+    prim(engine, &rt, "%source-form-start", |rt| {
+        move |id: usize, from: usize| -> Result<SteelVal, SteelErr> {
+            let position = with_tree(&rt, id, |tree, text, _, _| {
+                if from > text.chars().count() {
+                    return Err(super::err("position is out of range"));
+                }
+                Ok::<_, SteelErr>(
+                    sexp::form_start(tree, text, CharPos::new(from)).map(|pos| pos.get()),
+                )
+            })?
+            .transpose()?
+            .flatten();
+            Ok(match position {
+                Some(pos) => n(pos),
+                None => i(-1),
+            })
+        }
+    });
+    prim(engine, &rt, "%source-incomplete", |rt| {
+        move |id: usize, start: usize, end: usize| -> Result<bool, SteelErr> {
+            let incomplete = with_tree(&rt, id, |_, text, _, _| {
+                let len = text.chars().count();
+                if start > end || end > len {
+                    return Err(super::err("range is out of bounds"));
+                }
+                Ok::<_, SteelErr>(sexp::text_incomplete(&char_slice(
+                    text,
+                    CharPos::new(start),
+                    CharPos::new(end),
+                )))
+            })?
+            .transpose()?;
+            Ok(incomplete.unwrap_or(false))
+        }
+    });
     prim(engine, &rt, "%matching-paren", |rt| {
         move |id: usize, position: usize| -> Result<SteelVal, SteelErr> {
             let matched = with_tree(&rt, id, |tree, text, _, handle| {
