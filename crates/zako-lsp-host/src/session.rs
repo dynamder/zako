@@ -580,10 +580,7 @@ pub fn apply_diagnostics(
         editor.chrome.echo = Some(format!("LSP: ignored diagnostics for unreadable URI {uri}"));
         return;
     };
-    let Some((id, _)) = editor
-        .buffers()
-        .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
-    else {
+    let Some(id) = find_buffer_for_file(editor, &path) else {
         let ignored = params
             .get("diagnostics")
             .and_then(Value::as_array)
@@ -925,6 +922,43 @@ mod tests {
         assert_eq!(diagnostics[0].severity, 1);
         assert_eq!(diagnostics[0].message, "boom");
         assert_eq!(diagnostics[0].source.as_deref(), Some("fake"));
+    }
+
+    #[test]
+    fn private_buffers_are_not_diagnostic_targets() {
+        let mut editor = Editor::new((80, 24));
+        let path = PathBuf::from("D:/tmp/private-diagnostics.scm");
+        let private = editor.create_client_buffer(zako_core::ClientId(1), " *client-1*");
+        {
+            let buffer = editor.buffer_mut(private).unwrap();
+            buffer.set_text("secret\n");
+            buffer.file = Some(path.clone());
+        }
+        let shared = editor.create_buffer("private-diagnostics.scm");
+        {
+            let buffer = editor.buffer_mut(shared).unwrap();
+            buffer.set_text("shared\n");
+            buffer.file = Some(path.clone());
+        }
+
+        apply_diagnostics(
+            &mut editor,
+            &json!({
+                "uri": path_to_uri(&path),
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": "shared error"
+                }]
+            }),
+            PositionEncoding::Utf8,
+            "fake",
+        );
+
+        assert_eq!(editor.buffer(shared).unwrap().diagnostics.len(), 1);
+        assert!(editor.buffer(private).unwrap().diagnostics.is_empty());
     }
 
     #[test]

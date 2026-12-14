@@ -283,7 +283,7 @@ impl Editor {
         let mut base_taken = false;
         let mut used = HashSet::new();
         for (id, buffer) in &self.buffers {
-            if Some(id) == except {
+            if Some(id) == except || buffer.visibility != BufferVisibility::Shared {
                 continue;
             }
             if buffer.name == base {
@@ -937,6 +937,26 @@ mod tests {
             editor.current_buffer_id()
         );
         assert_eq!(editor.current_buffer().name, "*scratch*");
+    }
+
+    #[test]
+    fn private_names_do_not_participate_in_shared_uniqueness() {
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), "hidden-name");
+        editor.buffer_mut(private).unwrap().name = "hidden-name".to_string();
+
+        let shared = editor.create_buffer("hidden-name");
+
+        assert_eq!(editor.buffer(shared).unwrap().name, "hidden-name");
+        assert_eq!(editor.find_buffer_by_name("hidden-name"), Some(shared));
+        editor.kill_buffer_for(shared, None).unwrap();
+
+        editor.buffer_mut(private).unwrap().name = "*scratch*".to_string();
+        let scratch = editor.current_buffer_id();
+        editor.kill_buffer_for(scratch, Some(ClientId(1))).unwrap();
+        let fallback = editor.current_buffer_id();
+        assert_eq!(editor.buffer(fallback).unwrap().name, "*scratch*");
+        assert_eq!(editor.find_buffer_by_name("*scratch*"), Some(fallback));
     }
 
     #[test]
