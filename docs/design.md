@@ -166,6 +166,10 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - 启动早期设置 `STEEL_HOME` 到可写目录（`%LOCALAPPDATA%\zako\steel`），否则
   `Engine::new()` 会尝试创建 `%USERPROFILE%\.steel`。
 - `steel-core` pin `=0.8.3`，提交 `Cargo.lock`；API pre-1.0，升级要单独验证。
+- `%value->string` 格式化值：不含 box 且没有共享不可变容器的值沿用 Steel `Display`
+  （循环保持 `#n=` 标签）；其余值由 Rust 迭代渲染，回边写 `#<cycle>`、非循环复用写
+  `#<shared>`，深度上限 128，避免 Steel 0.8.3 在重复 box 上 panic、深 box 链栈溢出或
+  把共享列表/向量/哈希表展开成指数输出。
 
 ## 4. 对象模型
 
@@ -197,6 +201,8 @@ pub struct Buffer {
 ```
 
 - ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
+- Buffer 名唯一：`create_buffer` 与 `rename_buffer` 遇到同名时追加 `<2>`、`<3>` 后缀；
+  重命名自己的当前名字不加后缀，`find_buffer_by_name` 因此无歧义。
 - buffer 编辑模式分三档：`writable` 全允许；`read-only` 拒绝 source 编辑、允许
   virtual 显示编辑（realize 因写 source 被拒）；`locked` 连 virtual 编辑也拒绝，
   用于手册/help 这类生成 buffer。`set-text` 是渲染内部操作，绕过模式。

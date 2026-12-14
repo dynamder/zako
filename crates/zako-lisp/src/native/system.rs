@@ -1,6 +1,6 @@
 //! Small system primitives: time, env, key parsing, string helpers.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use steel::SteelVal;
@@ -12,6 +12,8 @@ use zako_core::grapheme;
 use super::register::prim;
 use super::{b, err, s, vector};
 use crate::runtime::Runtime;
+
+const MAX_FORMAT_DEPTH: usize = 128;
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%doc-dir", |rt| {
@@ -57,12 +59,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         vector(chords)
     });
     engine.register_fn("%value->string", |value: SteelVal| -> String {
-        match &value {
-            SteelVal::StringV(text) => text.to_string(),
-            SteelVal::SymbolV(symbol) => symbol.to_string(),
-            _ if cycle_crosses_box(&value) => "#<cycle>".to_string(),
-            other => without_error_header(format!("{other}")),
-        }
+        format_value(&value)
     });
     engine.register_fn("%string-drop-last", |text: String| -> String {
         grapheme::drop_last_grapheme(&text).to_string()
@@ -75,96 +72,244 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 }
 
-enum Visit {
-    Enter(SteelVal),
-    Leave(usize),
+fn format_value(value: &SteelVal) -> String {
+    match value {
+        SteelVal::StringV(text) => text.to_string(),
+        SteelVal::SymbolV(symbol) => symbol.to_string(),
+        _ if needs_safe_format(value) => without_error_header(safe_format(value)),
+        other => without_error_header(format!("{other}")),
+    }
 }
 
-/// Steel's `Display` starts a fresh cycle detector whenever it descends into a
-/// box, so a box that points back into its own value recurses until the stack
-/// overflows. A cycle that crosses a box is therefore rendered as a plain
-/// marker; cycles made only of pairs, lists or mutable vectors are left to
-/// Steel, which already prints them with `#n=` labels.
-fn cycle_crosses_box(root: &SteelVal) -> bool {
-    let mut visits = vec![Visit::Enter(root.clone())];
-    let mut path: Vec<(usize, bool)> = Vec::new();
-    let mut positions: HashMap<usize, usize> = HashMap::new();
-    let mut finished: HashSet<usize> = HashSet::new();
-    while let Some(visit) = visits.pop() {
-        match visit {
-            Visit::Leave(id) => {
-                positions.remove(&id);
-                path.pop();
+type Identity = (usize, usize);
+
+enum ScanTask {
+    Enter(SteelVal),
+    Leave(Identity),
+}
+
+/// Steel's `Display` panics on repeated `HeapAllocated` boxes, overflows the
+/// stack on deep box chains, and expands shared immutable containers, so those
+/// values are rendered iteratively instead. The rest keep Steel's `#n=` labels.
+fn needs_safe_format(root: &SteelVal) -> bool {
+    let mut tasks = vec![ScanTask::Enter(root.clone())];
+    let mut active: HashSet<Identity> = HashSet::new();
+    let mut finished: HashSet<Identity> = HashSet::new();
+    while let Some(task) = tasks.pop() {
+        let value = match task {
+            ScanTask::Leave(id) => {
+                active.remove(&id);
                 finished.insert(id);
+                continue;
             }
-            Visit::Enter(value) => {
-                let Some((id, is_box)) = mutable_identity(&value) else {
-                    push_children(&mut visits, &value);
-                    continue;
-                };
-                if let Some(&start) = positions.get(&id) {
-                    if path[start..].iter().any(|(_, is_box)| *is_box) {
-                        return true;
-                    }
-                    continue;
-                }
-                if finished.contains(&id) {
-                    continue;
-                }
-                positions.insert(id, path.len());
-                path.push((id, is_box));
-                visits.push(Visit::Leave(id));
-                push_children(&mut visits, &value);
-            }
+            ScanTask::Enter(value) => value,
+        };
+        if matches!(value, SteelVal::Boxed(_) | SteelVal::HeapAllocated(_)) {
+            return true;
         }
+        let Some(id) = identity(&value) else {
+            push_children(&mut tasks, &value);
+            continue;
+        };
+        if active.contains(&id) {
+            continue;
+        }
+        if finished.contains(&id) {
+            if matches!(
+                value,
+                SteelVal::ListV(_)
+                    | SteelVal::VectorV(_)
+                    | SteelVal::HashMapV(_)
+                    | SteelVal::HashSetV(_)
+            ) {
+                return true;
+            }
+            continue;
+        }
+        active.insert(id);
+        tasks.push(ScanTask::Leave(id));
+        push_children(&mut tasks, &value);
     }
     false
 }
 
-fn mutable_identity(value: &SteelVal) -> Option<(usize, bool)> {
+fn identity(value: &SteelVal) -> Option<Identity> {
     match value {
-        SteelVal::Boxed(inner) => Some((inner.as_ptr() as usize, true)),
-        SteelVal::HeapAllocated(inner) => Some((inner.as_ptr_usize(), true)),
-        SteelVal::MutableVector(inner) => Some((inner.as_ptr_usize(), false)),
-        SteelVal::Pair(pair) => Some((pair.as_ptr() as usize, false)),
-        SteelVal::CustomStruct(structure) => Some((structure.as_ptr() as usize, false)),
+        SteelVal::ListV(list) => Some(list.identity_tuple()),
+        SteelVal::VectorV(_)
+        | SteelVal::HashMapV(_)
+        | SteelVal::HashSetV(_)
+        | SteelVal::MutableVector(_)
+        | SteelVal::Pair(_)
+        | SteelVal::Boxed(_)
+        | SteelVal::HeapAllocated(_)
+        | SteelVal::CustomStruct(_) => value.as_ptr_usize().map(|ptr| (ptr, 0)),
         _ => None,
     }
 }
 
-fn push_children(visits: &mut Vec<Visit>, value: &SteelVal) {
+fn push_children(tasks: &mut Vec<ScanTask>, value: &SteelVal) {
+    let mut push = |value: SteelVal| tasks.push(ScanTask::Enter(value));
     match value {
-        SteelVal::Boxed(inner) => {
-            let guard = inner.read();
-            visits.push(Visit::Enter(SteelVal::clone(&guard)));
-        }
-        SteelVal::HeapAllocated(inner) => visits.push(Visit::Enter(inner.get())),
         SteelVal::MutableVector(items) => items.borrow(|items| {
-            visits.extend(items.iter().cloned().map(Visit::Enter));
+            items.iter().cloned().for_each(&mut push);
         }),
         SteelVal::Pair(pair) => {
-            visits.push(Visit::Enter(pair.car()));
-            visits.push(Visit::Enter(pair.cdr()));
+            push(pair.car());
+            push(pair.cdr());
         }
         SteelVal::CustomStruct(structure) => {
             if structure.is_transparent() {
                 let mut index = 0;
                 while let Some(field) = structure.get_index(index) {
-                    visits.push(Visit::Enter(field.clone()));
+                    push(field.clone());
                     index += 1;
                 }
             }
         }
-        SteelVal::ListV(list) => visits.extend(list.iter().cloned().map(Visit::Enter)),
-        SteelVal::VectorV(vector) => visits.extend(vector.iter().cloned().map(Visit::Enter)),
+        SteelVal::ListV(list) => list.iter().cloned().for_each(&mut push),
+        SteelVal::VectorV(vector) => vector.iter().cloned().for_each(&mut push),
         SteelVal::HashMapV(map) => {
             for (key, value) in map.iter() {
-                visits.push(Visit::Enter(key.clone()));
-                visits.push(Visit::Enter(value.clone()));
+                push(key.clone());
+                push(value.clone());
             }
         }
-        SteelVal::HashSetV(set) => visits.extend(set.iter().cloned().map(Visit::Enter)),
+        SteelVal::HashSetV(set) => set.iter().cloned().for_each(&mut push),
         _ => {}
+    }
+}
+
+enum RenderTask {
+    Value(SteelVal, usize),
+    Text(&'static str),
+    Leave(Identity),
+}
+
+fn safe_format(root: &SteelVal) -> String {
+    let mut out = String::new();
+    let mut tasks = vec![RenderTask::Value(root.clone(), 0)];
+    let mut active: HashSet<Identity> = HashSet::new();
+    let mut finished: HashSet<Identity> = HashSet::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            RenderTask::Text(text) => out.push_str(text),
+            RenderTask::Leave(id) => {
+                active.remove(&id);
+                finished.insert(id);
+            }
+            RenderTask::Value(value, depth) => {
+                if depth > MAX_FORMAT_DEPTH {
+                    out.push_str("...");
+                    continue;
+                }
+                let Some(id) = identity(&value) else {
+                    out.push_str(&value.to_string());
+                    continue;
+                };
+                if active.contains(&id) {
+                    out.push_str("#<cycle>");
+                    continue;
+                }
+                if finished.contains(&id) {
+                    out.push_str("#<shared>");
+                    continue;
+                }
+                active.insert(id);
+                tasks.push(RenderTask::Leave(id));
+                match &value {
+                    SteelVal::Boxed(inner) => {
+                        out.push_str("'#&");
+                        tasks.push(RenderTask::Value(inner.read().clone(), depth + 1));
+                    }
+                    SteelVal::HeapAllocated(inner) => {
+                        out.push_str("'#&");
+                        tasks.push(RenderTask::Value(inner.get(), depth + 1));
+                    }
+                    SteelVal::MutableVector(items) => {
+                        out.push_str("#(");
+                        tasks.push(RenderTask::Text(")"));
+                        let items = items.borrow(|items| items.clone());
+                        push_delimited(&mut tasks, items, depth, " ", false);
+                    }
+                    SteelVal::VectorV(vector) => {
+                        out.push_str("#(");
+                        tasks.push(RenderTask::Text(")"));
+                        push_delimited(&mut tasks, vector.iter().cloned(), depth, " ", false);
+                    }
+                    SteelVal::ListV(list) => {
+                        out.push('(');
+                        tasks.push(RenderTask::Text(")"));
+                        push_delimited(&mut tasks, list.iter().cloned(), depth, " ", false);
+                    }
+                    SteelVal::Pair(pair) => {
+                        out.push('(');
+                        tasks.push(RenderTask::Text(")"));
+                        tasks.push(RenderTask::Value(pair.cdr(), depth + 1));
+                        tasks.push(RenderTask::Text(" . "));
+                        tasks.push(RenderTask::Value(pair.car(), depth + 1));
+                    }
+                    SteelVal::CustomStruct(structure) => {
+                        if structure.is_transparent() {
+                            out.push('(');
+                            out.push_str(&structure.name().to_string());
+                            tasks.push(RenderTask::Text(")"));
+                            let mut fields = Vec::new();
+                            let mut index = 0;
+                            while let Some(field) = structure.get_index(index) {
+                                fields.push(field.clone());
+                                index += 1;
+                            }
+                            push_delimited(&mut tasks, fields, depth, " ", true);
+                        } else {
+                            out.push('(');
+                            out.push_str(&structure.name().to_string());
+                            out.push(')');
+                        }
+                    }
+                    SteelVal::HashMapV(map) => {
+                        out.push_str("#<hashmap {");
+                        tasks.push(RenderTask::Text("}>"));
+                        let entries: Vec<(SteelVal, SteelVal)> = map
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect();
+                        for (index, (key, value)) in entries.into_iter().enumerate().rev() {
+                            tasks.push(RenderTask::Value(value, depth + 1));
+                            tasks.push(RenderTask::Text(": "));
+                            tasks.push(RenderTask::Value(key, depth + 1));
+                            if index > 0 {
+                                tasks.push(RenderTask::Text(", "));
+                            }
+                        }
+                    }
+                    SteelVal::HashSetV(set) => {
+                        out.push_str("#<hashset {");
+                        tasks.push(RenderTask::Text("}>"));
+                        let items: Vec<SteelVal> = set.iter().cloned().collect();
+                        push_delimited(&mut tasks, items, depth, ", ", false);
+                    }
+                    _ => out.push_str(&value.to_string()),
+                }
+            }
+        }
+    }
+    out
+}
+
+fn push_delimited(
+    tasks: &mut Vec<RenderTask>,
+    items: impl IntoIterator<Item = SteelVal>,
+    depth: usize,
+    separator: &'static str,
+    leading_separator: bool,
+) {
+    let items: Vec<SteelVal> = items.into_iter().collect();
+    for (index, item) in items.into_iter().enumerate().rev() {
+        tasks.push(RenderTask::Value(item, depth + 1));
+        if index > 0 || leading_separator {
+            tasks.push(RenderTask::Text(separator));
+        }
     }
 }
 
@@ -200,12 +345,39 @@ mod tests {
         let cell = steel::gc::Gc::new_mut(SteelVal::BoolV(false));
         let value = SteelVal::Boxed(cell.clone());
         *cell.write() = value.clone();
-        assert!(cycle_crosses_box(&value));
+        let rendered = format_value(&value);
+        assert!(rendered.contains("cycle"));
     }
 
     #[test]
-    fn plain_boxes_are_not_cycles() {
-        let cell = steel::gc::Gc::new_mut(SteelVal::IntV(1));
-        assert!(!cycle_crosses_box(&SteelVal::Boxed(cell)));
+    fn formats_repeated_boxes_without_a_cycle_marker() {
+        let shared = SteelVal::boxed(SteelVal::IntV(7));
+        let value = SteelVal::ListV(vec![shared.clone(), shared].into());
+        let rendered = format_value(&value);
+        assert!(rendered.contains('7'));
+        assert!(!rendered.contains("cycle"));
+    }
+
+    #[test]
+    fn bounds_a_deep_box_chain() {
+        let mut value = SteelVal::IntV(1);
+        for _ in 0..300 {
+            value = SteelVal::boxed(value);
+        }
+        let rendered = format_value(&value);
+        assert!(rendered.ends_with("..."));
+        assert!(rendered.len() < 4096);
+    }
+
+    #[test]
+    fn formats_shared_lists_linearly() {
+        let mut value = SteelVal::ListV(vec![SteelVal::IntV(1)].into());
+        for _ in 0..26 {
+            let previous = value.clone();
+            value = SteelVal::ListV(vec![previous.clone(), previous].into());
+        }
+        let rendered = format_value(&value);
+        assert!(rendered.contains('1'));
+        assert!(rendered.len() < 4096);
     }
 }

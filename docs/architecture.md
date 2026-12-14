@@ -144,6 +144,8 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
   输入留在队列里；C-g 可中止。
 - 完成也会投递 `zako-task/done`，未 await 的任务由 Scheme 的 async handler 处理。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
+- 未知或已取走的任务 id 在 `%task-await` / `%task-take-result` / `%task-cancel` 都报
+  `no such task`；仍在运行的任务 `%task-take-result` 返回 `#()`。
 
 ### 3.4 扩展点
 

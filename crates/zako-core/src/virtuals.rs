@@ -143,7 +143,7 @@ pub enum VirtualError {
     EmptyInsert,
     #[error("replace span hides and shows nothing")]
     EmptyReplace,
-    #[error("no such virtual span: {0}")]
+    #[error("{}", crate::error::missing_id("virtual span", .0))]
     UnknownSpan(u32),
     #[error("virtual span ids are exhausted")]
     IdExhausted,
