@@ -52,6 +52,7 @@ fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     // binds `eval` back to the native primitive. Re-install the wrapper once
     // the imports are done so user scripts and the event loop see it.
     load_module(engine, dir, "eval.scm")?;
+    guard_eval_bindings(engine)?;
     Ok(())
 }
 
@@ -63,11 +64,98 @@ fn capture_raw_eval_primitives(engine: &mut Engine) -> Result<(), String> {
     for (raw, name) in [
         ("%raw-eval-string-primitive", "eval-string"),
         ("%raw-load-primitive", "load"),
+        ("%raw-eval-bang-primitive", "eval!"),
+        ("%raw-read-bang-primitive", "read!"),
+        ("%raw-run-bang-primitive", "run!"),
+        ("%raw-expand-bang-primitive", "expand!"),
+        ("%raw-emit-expanded-primitive", "emit-expanded"),
+        ("%raw-load-expanded-primitive", "load-expanded"),
+        ("%raw-engine-add-module-primitive", "Engine::add-module"),
     ] {
         let value = base
             .try_get_ref(name)
             .ok_or_else(|| format!("missing steel/base primitive: {name}"))?;
         engine.register_value(raw, value);
+    }
+    for (raw, name) in [
+        ("%raw-read-primitive", "read"),
+        ("%raw-read-syntax-object-primitive", "read-syntax-object"),
+    ] {
+        let value = engine
+            .extract_value(name)
+            .map_err(|error| format!("missing global primitive {name}: {error}"))?;
+        engine.register_value(raw, value);
+    }
+    Ok(())
+}
+
+fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
+    let bindings = [
+        ("eval-string", "eval-string"),
+        ("load", "load"),
+        ("eval", "eval"),
+        ("eval!", "%guarded-eval-bang"),
+        ("read!", "%guarded-read-bang"),
+        ("read", "%guarded-read"),
+        ("read-syntax-object", "%guarded-read-syntax-object"),
+        ("run!", "%guarded-run-bang"),
+        ("expand!", "%guarded-expand-bang"),
+        ("emit-expanded", "%guarded-emit-expanded"),
+        ("load-expanded", "%guarded-load-expanded"),
+        ("Engine::add-module", "%guarded-engine-add-module"),
+    ]
+    .into_iter()
+    .map(|(name, guarded)| {
+        let value = engine
+            .extract_value(guarded)
+            .map_err(|error| format!("missing guarded binding {guarded}: {error}"))?;
+        Ok((name, value))
+    })
+    .collect::<Result<Vec<_>, String>>()?;
+
+    for (name, value) in &bindings {
+        engine.update_value(name, value.clone());
+    }
+
+    const BLOCKED_READER_BINDINGS: &[&str] = &[
+        "new-reader",
+        "reader-push-string",
+        "reader-read-one",
+        "reader-empty?",
+        "reader-read-one-syntax-object",
+    ];
+
+    let module_names = engine
+        .builtin_modules()
+        .inner()
+        .keys()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    for module_name in module_names {
+        let blocked = module_name == "#%private/steel/reader";
+        let Some(existing) = engine.builtin_modules().get(&module_name) else {
+            continue;
+        };
+        let names = existing.names();
+        let replace = bindings
+            .iter()
+            .any(|(name, _)| names.iter().any(|existing| existing == name));
+        if !replace && !blocked {
+            continue;
+        }
+        let mut module =
+            steel::steel_vm::builtin::BuiltInModule::new(existing.name()).with_module(existing);
+        for (name, value) in &bindings {
+            if names.iter().any(|existing| existing == name) {
+                module.register_value(name, value.clone());
+            }
+        }
+        if blocked {
+            for name in BLOCKED_READER_BINDINGS {
+                module.remove(name);
+            }
+        }
+        engine.register_module(module);
     }
     Ok(())
 }
@@ -119,6 +207,45 @@ pub fn ensure_eval_depth(source: &str) -> Result<(), String> {
 /// Read `path` and reject it when loading it would overflow the engine stack.
 pub fn ensure_file_depth(path: &Path) -> Result<(), String> {
     ensure_file_depth_inner(path, &mut HashSet::new())
+}
+
+/// Reject a nested Scheme value before printing or re-reading it.
+pub fn ensure_value_depth(value: &steel::SteelVal) -> Result<(), String> {
+    use steel::SteelVal;
+
+    const MAX_NODES: usize = 1_000_000;
+
+    let mut stack = vec![(value.clone(), 0usize)];
+    let mut nodes = 0usize;
+    while let Some((current, depth)) = stack.pop() {
+        if depth > MAX_EVAL_DEPTH {
+            return Err(format!(
+                "value nests {depth} levels deep; the editor accepts at most {MAX_EVAL_DEPTH}"
+            ));
+        }
+        nodes += 1;
+        if nodes > MAX_NODES {
+            return Err("value is too large to evaluate".to_string());
+        }
+        match current {
+            SteelVal::ListV(list) => {
+                for item in list.iter() {
+                    stack.push((item.clone(), depth + 1));
+                }
+            }
+            SteelVal::VectorV(vector) => {
+                for item in vector.iter() {
+                    stack.push((item.clone(), depth + 1));
+                }
+            }
+            SteelVal::Pair(pair) => {
+                stack.push((pair.car(), depth + 1));
+                stack.push((pair.cdr(), depth + 1));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn ensure_source_depth(
@@ -785,6 +912,33 @@ mod tests {
         let quotes = format!("{}1", "'".repeat(100_000));
         let error = super::ensure_eval_depth(&quotes).expect_err("deep quotes must be rejected");
         assert!(error.contains("source nests 100000 levels deep"), "{error}");
+    }
+
+    #[test]
+    fn require_builtin_and_reader_entries_are_guarded() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+        let deep = "(string-append (make-string 100000 #\\') \"1\")";
+        for source in [
+            format!("(require-builtin steel/base)\n(eval-string {deep})"),
+            format!("(require-builtin steel/meta)\n(eval-string {deep})"),
+            format!("(require-builtin steel/meta)\n(eval! {deep})"),
+            format!("(read! {deep})"),
+            format!("(read (open-input-string {deep}))"),
+        ] {
+            let error = engine
+                .run(source.clone())
+                .expect_err("deep source must be rejected");
+            assert!(
+                error
+                    .to_string()
+                    .contains("source nests 100000 levels deep"),
+                "unexpected error for {source}: {error}"
+            );
+        }
+        assert!(engine.run("(eval-string \"(+ 1 2)\")".to_string()).is_ok());
     }
 
     #[test]

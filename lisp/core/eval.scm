@@ -18,4 +18,6 @@
     ((char? form) form)
     ((number? form) form)
     ((boolean? form) form)
-    (else (eval-string (value->string form)))))
+    (else
+      (%ensure-value-depth form)
+      (eval-string (value->string form)))))
