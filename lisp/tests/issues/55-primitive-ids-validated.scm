@@ -29,6 +29,16 @@
        (string-contains?
         (error-text (lambda () (%set-diagnostic-face! 1 -1)))
         "face id out of range"))
+(check "an undefined diagnostic face id is rejected"
+       #t
+       (string-contains?
+        (error-text (lambda () (%set-diagnostic-face! 1 65535)))
+        "unknown face id: 65535"))
+(check "a defined diagnostic face id is accepted"
+       #t
+       (with-handler (lambda (error) #f)
+                     (%set-diagnostic-face! 1 (%face-id "default"))
+                     #t))
 
 (define frame-size (%frame-size))
 (check "a negative frame width is rejected"
@@ -51,4 +61,37 @@
        (string-contains?
         (error-text (lambda () (%resize-frame! 80 65536)))
         "frame height out of range"))
+(check "an oversized frame width is rejected"
+       #t
+       (string-contains?
+        (error-text (lambda () (%resize-frame! 65535 24)))
+        "frame width out of range"))
+(check "an oversized frame height is rejected"
+       #t
+       (string-contains?
+        (error-text (lambda () (%resize-frame! 80 65535)))
+        "frame height out of range"))
 (check "the frame size is unchanged" frame-size (%frame-size))
+
+(check "a negative sleep duration is rejected"
+       "sleep duration out of range: -1"
+       (error-text (lambda () (%sleep-ms -1))))
+(define tasks-before (vector-length (%task-list)))
+(check "a negative task sleep duration is rejected"
+       "sleep duration out of range: -1"
+       (error-text (lambda () (%task-spawn-sleep -1))))
+(check "a rejected task sleep creates no task"
+       tasks-before
+       (vector-length (%task-list)))
+(check "a negative tab width is rejected"
+       "tab width out of range: -1"
+       (error-text (lambda () (%set-display-option! "tab-width" -1))))
+(check "a negative truncate-lines value is rejected"
+       "display option value out of range: -1"
+       (error-text (lambda () (%set-display-option! "truncate-lines" -1))))
+(check "a negative search limit is rejected"
+       "search limit out of range: -1"
+       (error-text (lambda () (%buffer-search-all buffer 0 3 "a" #t -1))))
+(check "a negative buffer id reports the raw id"
+       "no such buffer: -1"
+       (error-text (lambda () (%buffer-name -1))))
