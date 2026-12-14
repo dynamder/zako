@@ -238,3 +238,128 @@ fn growing_one_of_two_collapsed_replaces_keeps_spans_sorted() {
             .all(|pair| pair[0].range.start <= pair[1].range.start)
     );
 }
+
+#[test]
+fn collapsed_replace_spans_keep_hidden_source_order_and_source_flags() {
+    let mut buffer = Buffer::from_text("t", "abcd");
+    buffer.modified = false;
+    let first = buffer
+        .add_replace_span(
+            SourcePos::new(1),
+            SourcePos::new(2),
+            "X",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("first replace");
+    let second = buffer
+        .add_replace_span(
+            SourcePos::new(2),
+            SourcePos::new(3),
+            "Y",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("second replace");
+    buffer
+        .delete(CharPos::new(1), CharPos::new(3))
+        .expect("collapse replaces");
+    assert_eq!(buffer.source_text(), "abcd");
+    let source_version = buffer.source_version;
+    let modified = buffer.modified;
+
+    buffer
+        .insert_region(CharPos::new(1), "Q", Region::Virtual(second))
+        .expect("grow collapsed replace");
+
+    assert_eq!(buffer.text(), "aQd");
+    assert_eq!(buffer.source_text(), "abcd");
+    assert_eq!(buffer.source_version, source_version);
+    assert_eq!(buffer.modified, modified);
+    assert_eq!(
+        buffer.span(first).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(1))
+    );
+    assert_eq!(
+        buffer.span(second).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(2))
+    );
+
+    let mut buffer = Buffer::from_text("t", "abcdef");
+    let first = buffer
+        .add_replace_span(
+            SourcePos::new(1),
+            SourcePos::new(2),
+            "X",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("first replace");
+    let second = buffer
+        .add_replace_span(
+            SourcePos::new(3),
+            SourcePos::new(4),
+            "Y",
+            None,
+            VirtualAccess::Editable,
+        )
+        .expect("second replace");
+    buffer
+        .delete(CharPos::new(1), CharPos::new(4))
+        .expect("delete through collapsed gap");
+    assert_eq!(buffer.source_text(), "abdef");
+    let source_version = buffer.source_version;
+    let modified = buffer.modified;
+
+    buffer
+        .insert_region(CharPos::new(1), "Q", Region::Virtual(second))
+        .expect("grow second replace");
+
+    assert_eq!(buffer.text(), "aQef");
+    assert_eq!(buffer.source_text(), "abdef");
+    assert_eq!(buffer.source_version, source_version);
+    assert_eq!(buffer.modified, modified);
+    assert_eq!(
+        buffer.span(first).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(1))
+    );
+    assert_eq!(
+        buffer.span(second).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(2))
+    );
+}
+
+#[test]
+fn replace_before_a_longer_following_insert_shifts_the_insert() {
+    let mut buffer = Buffer::from_text("t", "ab");
+    let insert = buffer
+        .add_insert_span(
+            CharPos::new(1),
+            "X",
+            None,
+            VirtualAccess::ReadOnly { enterable: false },
+        )
+        .expect("insert span");
+    let source_version = buffer.source_version;
+    let replace = buffer
+        .add_replace_span(
+            SourcePos::new(0),
+            SourcePos::new(1),
+            "LONG",
+            None,
+            VirtualAccess::ReadOnly { enterable: false },
+        )
+        .expect("replace before insert");
+    assert_eq!(buffer.text(), "LONGXb");
+    assert_eq!(buffer.source_text(), "ab");
+    assert_eq!(
+        buffer.span(replace).unwrap().range,
+        CharRange::new(CharPos::new(0), CharPos::new(4))
+    );
+    assert_eq!(
+        buffer.span(insert).unwrap().range,
+        CharRange::new(CharPos::new(4), CharPos::new(5))
+    );
+    assert_eq!(buffer.source_version, source_version);
+    assert!(!buffer.modified);
+}

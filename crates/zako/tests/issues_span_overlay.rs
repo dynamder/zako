@@ -14,3 +14,8 @@ fn issue_52_span_creation_is_linear() {
 fn issue_52_replace_span_creation_is_linear() {
     run_script("lisp/tests/issues/52-span-replace-quadratic.scm");
 }
+
+#[test]
+fn issue_52_non_append_span_creation_is_near_linear() {
+    run_script("lisp/tests/issues/52-span-creation-non-append.scm");
+}

@@ -16,11 +16,14 @@ pub struct Overlay {
 
 /// Below this size a linear scan is cheaper than building the interval index.
 const INDEX_THRESHOLD: usize = 64;
+const ORDER_CHUNK_TARGET: usize = 256;
+const ORDER_CHUNK_MAX: usize = ORDER_CHUNK_TARGET * 2;
 
 #[derive(Clone, Default)]
 pub struct OverlaySet {
     items: Vec<Overlay>,
     next_id: u32,
+    sorted: SortedOrder,
     index: OnceLock<Arc<OverlayIndex>>,
 }
 
@@ -33,94 +36,197 @@ impl fmt::Debug for OverlaySet {
     }
 }
 
+/// Sorted-by-start item indices kept in small chunks so new overlays do not
+/// require a full re-sort. Paint order remains `items` order.
+#[derive(Clone, Default)]
+struct SortedOrder {
+    chunks: Vec<Vec<u32>>,
+}
+
+impl SortedOrder {
+    fn insert(&mut self, index: u32, start: CharPos, items: &[Overlay]) {
+        let chunk_index = self.chunks.partition_point(|chunk| {
+            let Some(&last) = chunk.last() else {
+                return true;
+            };
+            items[last as usize].start <= start
+        });
+        let target = if chunk_index == self.chunks.len() {
+            if let Some(chunk) = self.chunks.last_mut() {
+                chunk.push(index);
+                self.chunks.len() - 1
+            } else {
+                self.chunks.push(vec![index]);
+                0
+            }
+        } else {
+            let chunk = &mut self.chunks[chunk_index];
+            let offset = chunk.partition_point(|&item| items[item as usize].start <= start);
+            chunk.insert(offset, index);
+            chunk_index
+        };
+        if self.chunks[target].len() > ORDER_CHUNK_MAX {
+            let midpoint = self.chunks[target].len() / 2;
+            let tail = self.chunks[target].split_off(midpoint);
+            self.chunks.insert(target + 1, tail);
+        }
+    }
+
+    fn remove_item(&mut self, removed: u32) {
+        let mut chunk_index = 0;
+        while chunk_index < self.chunks.len() {
+            let chunk = &mut self.chunks[chunk_index];
+            let mut write = 0;
+            for read in 0..chunk.len() {
+                let value = chunk[read];
+                if value == removed {
+                    continue;
+                }
+                chunk[write] = if value > removed { value - 1 } else { value };
+                write += 1;
+            }
+            chunk.truncate(write);
+            if chunk.is_empty() {
+                self.chunks.remove(chunk_index);
+            } else {
+                chunk_index += 1;
+            }
+        }
+    }
+
+    fn flatten(&self) -> Vec<u32> {
+        let total: usize = self.chunks.iter().map(Vec::len).sum();
+        let mut order = Vec::with_capacity(total);
+        for chunk in &self.chunks {
+            order.extend_from_slice(chunk);
+        }
+        order
+    }
+
+    fn clear(&mut self) {
+        self.chunks.clear();
+    }
+}
+
 /// Static interval index over an immutable `OverlaySet`: overlays sorted by
 /// start, plus a max-end segment tree for range queries.
 struct OverlayIndex {
     order: Vec<u32>,
-    max_end: Vec<usize>,
+    max_end: std::sync::OnceLock<Vec<usize>>,
     leaf_count: usize,
+    min_end: usize,
+    max_start: usize,
 }
 
 impl OverlayIndex {
-    fn build(items: &[Overlay]) -> Self {
-        let mut order: Vec<u32> = (0..items.len() as u32).collect();
-        order.sort_by_key(|&index| (items[index as usize].start, index));
+    fn build(sorted: &SortedOrder, items: &[Overlay]) -> Self {
+        let order = sorted.flatten();
         let leaf_count = items.len().next_power_of_two().max(1);
-        let mut max_end = vec![0; leaf_count * 2];
-        for (leaf, &index) in order.iter().enumerate() {
-            max_end[leaf_count + leaf] = items[index as usize].end.get();
-        }
-        for node in (1..leaf_count).rev() {
-            max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
-        }
+        let min_end = items
+            .iter()
+            .map(|overlay| overlay.end.get())
+            .min()
+            .unwrap_or(0);
+        let max_start = items
+            .iter()
+            .map(|overlay| overlay.start.get())
+            .max()
+            .unwrap_or(0);
         Self {
             order,
-            max_end,
+            max_end: std::sync::OnceLock::new(),
             leaf_count,
+            min_end,
+            max_start,
         }
     }
 
-    fn overlapping(&self, items: &[Overlay], start: CharPos, end: CharPos) -> Vec<Overlay> {
-        let upper = self
-            .order
-            .partition_point(|&index| items[index as usize].start < end);
+    fn max_end(&self, items: &[Overlay]) -> &[usize] {
+        self.max_end.get_or_init(|| {
+            let mut max_end = vec![0; self.leaf_count * 2];
+            for (leaf, &index) in self.order.iter().enumerate() {
+                max_end[self.leaf_count + leaf] = items[index as usize].end.get();
+            }
+            for node in (1..self.leaf_count).rev() {
+                max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
+            }
+            max_end
+        })
+    }
+
+    fn upper(&self, items: &[Overlay], end: CharPos) -> usize {
+        self.order
+            .partition_point(|&index| items[index as usize].start < end)
+    }
+
+    fn overlapping_indices(&self, items: &[Overlay], start: CharPos, end: CharPos) -> Vec<u32> {
+        let upper = self.upper(items, end);
+        let max_end = self.max_end(items);
         let mut scan = OverlayScan {
-            items,
             upper,
             start: start.get(),
             found: Vec::new(),
         };
-        self.collect(1, 0, self.leaf_count, &mut scan);
+        self.collect(max_end, 1, 0, self.leaf_count, &mut scan);
         scan.found
     }
 
-    fn collect(&self, node: usize, low: usize, high: usize, scan: &mut OverlayScan<'_>) {
-        if low >= scan.upper || self.max_end[node] <= scan.start {
+    fn collect(
+        &self,
+        max_end: &[usize],
+        node: usize,
+        low: usize,
+        high: usize,
+        scan: &mut OverlayScan,
+    ) {
+        if low >= scan.upper || max_end[node] <= scan.start {
             return;
         }
         if high - low == 1 {
-            scan.found.push(scan.items[self.order[low] as usize]);
+            scan.found.push(self.order[low]);
             return;
         }
         let middle = low + (high - low) / 2;
-        self.collect(node * 2, low, middle, scan);
-        self.collect(node * 2 + 1, middle, high, scan);
+        self.collect(max_end, node * 2, low, middle, scan);
+        self.collect(max_end, node * 2 + 1, middle, high, scan);
     }
 }
 
-struct OverlayScan<'a> {
-    items: &'a [Overlay],
+struct OverlayScan {
     upper: usize,
     start: usize,
-    found: Vec<Overlay>,
+    found: Vec<u32>,
 }
 
 impl OverlaySet {
     pub fn add(&mut self, start: CharPos, end: CharPos, face: u16) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
+        let index = self.items.len() as u32;
         self.items.push(Overlay {
             id,
             start,
             end,
             face,
         });
+        self.sorted.insert(index, start, &self.items);
         self.invalidate_index();
         id
     }
 
     pub fn remove(&mut self, id: u32) -> bool {
-        let before = self.items.len();
-        self.items.retain(|overlay| overlay.id != id);
-        let removed = self.items.len() != before;
-        if removed {
-            self.invalidate_index();
-        }
-        removed
+        let Some(position) = self.items.iter().position(|overlay| overlay.id == id) else {
+            return false;
+        };
+        self.items.remove(position);
+        self.sorted.remove_item(position as u32);
+        self.invalidate_index();
+        true
     }
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.sorted.clear();
         self.invalidate_index();
     }
 
@@ -139,14 +245,43 @@ impl OverlaySet {
                 .collect();
         }
         let index = self.ensure_index();
-        let mut found = index.overlapping(&self.items, start, end);
-        found.sort_unstable_by_key(|overlay| overlay.id);
+        if start.get() < index.min_end && end.get() > index.max_start {
+            return self.items.clone();
+        }
+        if start.get() < index.min_end {
+            let upper = index.upper(&self.items, end);
+            if upper > 1 && upper.saturating_mul(8) >= self.items.len() {
+                return self
+                    .items
+                    .iter()
+                    .copied()
+                    .filter(|overlay| overlay.start < end)
+                    .collect();
+            }
+        }
+        let found = index.overlapping_indices(&self.items, start, end);
+        if found.len() > 1 && found.len().saturating_mul(8) >= self.items.len() {
+            return self
+                .items
+                .iter()
+                .copied()
+                .filter(|overlay| overlay.start < end && overlay.end > start)
+                .collect();
+        }
+        let mut found: Vec<Overlay> = found
+            .into_iter()
+            .map(|index| self.items[index as usize])
+            .collect();
+        if found.len() > 1 && !found.windows(2).all(|pair| pair[0].id <= pair[1].id) {
+            found.sort_unstable_by_key(|overlay| overlay.id);
+        }
         found
     }
 
     fn ensure_index(&self) -> &OverlayIndex {
         self.index
-            .get_or_init(|| Arc::new(OverlayIndex::build(&self.items)))
+            .get_or_init(|| Arc::new(OverlayIndex::build(&self.sorted, &self.items)))
+            .as_ref()
     }
 
     fn invalidate_index(&mut self) {
@@ -307,6 +442,64 @@ mod tests {
             assert_eq!(cold, expected);
             assert_eq!(warm, expected);
         }
+    }
+
+    #[test]
+    fn incremental_order_and_dense_queries_keep_paint_order() {
+        let mut set = OverlaySet::default();
+        for index in 0..400u32 {
+            set.add(
+                CharPos::new((index % 20) as usize),
+                CharPos::new((index % 20) as usize + 1 + (index % 3) as usize),
+                (index % 5) as u16,
+            );
+        }
+        let all: Vec<u32> = set
+            .overlapping(CharPos::ZERO, CharPos::new(100))
+            .iter()
+            .map(|overlay| overlay.id)
+            .collect();
+        assert_eq!(all, (0..400).collect::<Vec<_>>());
+
+        let dense: Vec<u32> = set
+            .overlapping(CharPos::ZERO, CharPos::new(10))
+            .iter()
+            .map(|overlay| overlay.id)
+            .collect();
+        let expected: Vec<u32> = set
+            .items()
+            .iter()
+            .filter(|overlay| overlay.start < CharPos::new(10) && overlay.end > CharPos::ZERO)
+            .map(|overlay| overlay.id)
+            .collect();
+        assert_eq!(dense, expected);
+
+        for index in 0..300u32 {
+            set.add(
+                CharPos::new((index % 7) as usize),
+                CharPos::new((index % 7) as usize + 2),
+                (index % 3) as u16,
+            );
+        }
+        let removed = set.items()[17].id;
+        assert!(set.remove(removed));
+        set.after_insert(CharPos::new(3), 4);
+        set.after_delete(CharPos::new(1), CharPos::new(5));
+        assert_queries_match_linear(&set);
+        for chunk in &set.sorted.chunks {
+            let starts: Vec<usize> = chunk
+                .iter()
+                .map(|index| set.items[*index as usize].start.get())
+                .collect();
+            assert!(starts.windows(2).all(|pair| pair[0] <= pair[1]));
+        }
+        let all_after: Vec<u32> = set
+            .overlapping(CharPos::ZERO, CharPos::new(400))
+            .iter()
+            .map(|overlay| overlay.id)
+            .collect();
+        let expected_after: Vec<u32> = set.items().iter().map(|overlay| overlay.id).collect();
+        assert_eq!(all_after, expected_after);
     }
 
     #[test]

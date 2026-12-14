@@ -6,11 +6,13 @@
 //! derived on demand, never stored. Positions in this module are display char
 //! indices unless the type says `SourcePos` or `RealPos`.
 
+use std::sync::{Arc, OnceLock};
+
 use ropey::Rope;
 use thiserror::Error;
 
 use crate::face::FaceId;
-use crate::pos::{CharPos, CharRange, RealPos, SourcePos};
+use crate::pos::{CharPos, CharRange, RealPos, SourcePos, SourceRange};
 
 /// Stable handle for one virtual span. Ids are never reused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -150,32 +152,395 @@ pub enum VirtualError {
 }
 
 /// Sorted, non-overlapping visible spans plus emptied `Insert` tombstones.
-/// Adjacent ranges are allowed; an empty span sorts before a non-empty span
-/// with the same start. `source_prefix[i]` is the cumulative display-minus-
-/// source length of `spans[..i]`.
+/// Adjacent ranges are allowed; multiple zero-width `Replace` spans may share
+/// a gap in source order. Visible spans live in ordered chunks with lazy
+/// coordinate shifts, so inserting at either end or shifting a suffix does not
+/// rewrite every span. Public queries read a lazily built absolute snapshot.
 #[derive(Clone, Debug)]
 pub struct VirtualSet {
-    spans: Vec<VirtualSpan>,
+    chunks: Vec<SpanChunk>,
+    global_shift: isize,
+    len: usize,
     tombstones: Vec<VirtualSpan>,
-    source_prefix: Vec<isize>,
+    snapshot: OnceLock<Arc<SpanSnapshot>>,
     next_id: u32,
 }
 
 impl Default for VirtualSet {
     fn default() -> Self {
         Self {
-            spans: Vec::new(),
+            chunks: Vec::new(),
+            global_shift: 0,
+            len: 0,
             tombstones: Vec::new(),
-            source_prefix: vec![0],
+            snapshot: OnceLock::new(),
             next_id: 0,
         }
     }
 }
 
+const SPAN_CHUNK_TARGET: usize = 256;
+const SPAN_CHUNK_MAX: usize = SPAN_CHUNK_TARGET * 2;
+
+#[derive(Clone, Debug)]
+struct StoredSpan {
+    id: SpanId,
+    kind: SpanKind,
+    start: isize,
+    end: isize,
+    face: Option<FaceId>,
+    access: VirtualAccess,
+}
+
+impl StoredSpan {
+    fn source_len(&self) -> usize {
+        self.kind
+            .hidden()
+            .map(|hidden| hidden.chars().count())
+            .unwrap_or(0)
+    }
+
+    fn delta(&self) -> isize {
+        (self.end - self.start) - self.source_len() as isize
+    }
+
+    fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+
+    fn is_insert(&self) -> bool {
+        self.kind.is_insert()
+    }
+
+    fn effective_range(&self, base: isize) -> CharRange {
+        CharRange::new(
+            CharPos::new((self.start + base) as usize),
+            CharPos::new((self.end + base) as usize),
+        )
+    }
+
+    fn effective_order(&self, base: isize) -> (isize, u8) {
+        (self.start + base, u8::from(self.end > self.start))
+    }
+
+    fn to_virtual(&self, base: isize) -> VirtualSpan {
+        VirtualSpan {
+            id: self.id,
+            kind: self.kind.clone(),
+            range: self.effective_range(base),
+            face: self.face,
+            access: self.access,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SpanChunk {
+    spans: Vec<StoredSpan>,
+    shift: isize,
+    prefix: Vec<isize>,
+}
+
+impl SpanChunk {
+    fn rebuild(&mut self) {
+        self.prefix.clear();
+        self.prefix.reserve(self.spans.len() + 1);
+        self.prefix.push(0);
+        let mut delta = 0isize;
+        for span in &self.spans {
+            delta += span.delta();
+            self.prefix.push(delta);
+        }
+    }
+
+    fn delta(&self) -> isize {
+        self.prefix.last().copied().unwrap_or(0)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct SpanSnapshot {
+    spans: Vec<VirtualSpan>,
+    prefix: Vec<isize>,
+}
+
 impl VirtualSet {
+    fn invalidate(&mut self) {
+        self.snapshot = OnceLock::new();
+    }
+
+    fn build_snapshot(&self) -> SpanSnapshot {
+        let mut spans = Vec::with_capacity(self.len);
+        let mut prefix = Vec::with_capacity(self.len + 1);
+        prefix.push(0);
+        let mut running = 0isize;
+        for chunk in &self.chunks {
+            let base = self.global_shift + chunk.shift;
+            for span in &chunk.spans {
+                spans.push(span.to_virtual(base));
+                running += span.delta();
+                prefix.push(running);
+            }
+        }
+        SpanSnapshot { spans, prefix }
+    }
+
+    fn snapshot(&self) -> &SpanSnapshot {
+        self.snapshot
+            .get_or_init(|| Arc::new(self.build_snapshot()))
+            .as_ref()
+    }
+
+    fn chunk_base(&self, chunk: usize) -> isize {
+        self.global_shift + self.chunks[chunk].shift
+    }
+
+    fn first_starting_at_or_after(&self, pos: CharPos) -> (usize, usize) {
+        let target = pos.get() as isize;
+        let chunk = self.chunks.partition_point(|chunk| {
+            let base = self.global_shift + chunk.shift;
+            chunk
+                .spans
+                .last()
+                .is_some_and(|span| span.start + base < target)
+        });
+        if chunk == self.chunks.len() {
+            return (chunk, 0);
+        }
+        let base = self.chunk_base(chunk);
+        let offset = self.chunks[chunk]
+            .spans
+            .partition_point(|span| span.start + base < target);
+        (chunk, offset)
+    }
+
+    fn prev_cursor(&self, (chunk, offset): (usize, usize)) -> Option<(usize, usize)> {
+        if chunk >= self.chunks.len() {
+            let last = self.chunks.len().checked_sub(1)?;
+            let offset = self.chunks[last].spans.len().checked_sub(1)?;
+            return Some((last, offset));
+        }
+        if offset > 0 {
+            return Some((chunk, offset - 1));
+        }
+        let previous = chunk.checked_sub(1)?;
+        let offset = self.chunks[previous].spans.len().checked_sub(1)?;
+        Some((previous, offset))
+    }
+
+    fn for_each_effective_from(
+        &self,
+        (mut chunk, mut offset): (usize, usize),
+        mut visit: impl FnMut(CharRange, &StoredSpan, isize) -> bool,
+    ) {
+        while chunk < self.chunks.len() {
+            let base = self.chunk_base(chunk);
+            while offset < self.chunks[chunk].spans.len() {
+                let span = &self.chunks[chunk].spans[offset];
+                if !visit(span.effective_range(base), span, base) {
+                    return;
+                }
+                offset += 1;
+            }
+            chunk += 1;
+            offset = 0;
+        }
+    }
+
+    fn strictly_containing_range(&self, pos: CharPos) -> Option<CharRange> {
+        let cursor = self.first_starting_at_or_after(pos);
+        let (chunk, offset) = self.prev_cursor(cursor)?;
+        let range = self.chunks[chunk].spans[offset].effective_range(self.chunk_base(chunk));
+        (range.start < pos && pos < range.end).then_some(range)
+    }
+
+    fn live_span_info(&self, id: SpanId) -> Option<(CharRange, VirtualAccess)> {
+        for (chunk, data) in self.chunks.iter().enumerate() {
+            let base = self.chunk_base(chunk);
+            if let Some(span) = data.spans.iter().find(|span| span.id == id) {
+                return Some((span.effective_range(base), span.access));
+            }
+        }
+        None
+    }
+
+    fn collect_effective_spans(&self) -> Vec<VirtualSpan> {
+        self.build_snapshot().spans
+    }
+
+    fn set_effective_spans(&mut self, spans: Vec<VirtualSpan>) {
+        self.chunks.clear();
+        self.global_shift = 0;
+        self.len = spans.len();
+        let mut spans = spans.into_iter();
+        loop {
+            let mut chunk = SpanChunk {
+                spans: Vec::with_capacity(SPAN_CHUNK_TARGET),
+                shift: 0,
+                prefix: Vec::new(),
+            };
+            for span in spans.by_ref().take(SPAN_CHUNK_TARGET) {
+                chunk.spans.push(StoredSpan {
+                    id: span.id,
+                    kind: span.kind,
+                    start: span.range.start.get() as isize,
+                    end: span.range.end.get() as isize,
+                    face: span.face,
+                    access: span.access,
+                });
+            }
+            if chunk.spans.is_empty() {
+                break;
+            }
+            chunk.rebuild();
+            self.chunks.push(chunk);
+        }
+        self.invalidate();
+    }
+
+    fn insert_stored(&mut self, id: SpanId, spec: SpanSpec) {
+        let start = spec.range.start.get() as isize;
+        let end = spec.range.end.get() as isize;
+        let order = (start, u8::from(end > start));
+        let chunk_index = self.chunks.partition_point(|chunk| {
+            let base = self.global_shift + chunk.shift;
+            chunk
+                .spans
+                .last()
+                .is_some_and(|span| span.effective_order(base) <= order)
+        });
+        if chunk_index == self.chunks.len() {
+            if let Some(chunk) = self.chunks.last_mut() {
+                let base = self.global_shift + chunk.shift;
+                chunk.spans.push(StoredSpan {
+                    id,
+                    kind: spec.kind,
+                    start: start - base,
+                    end: end - base,
+                    face: spec.face,
+                    access: spec.access,
+                });
+                chunk.rebuild();
+                if chunk.spans.len() > SPAN_CHUNK_MAX {
+                    let new_spans = chunk.spans.split_off(chunk.spans.len() / 2);
+                    let shift = chunk.shift;
+                    chunk.rebuild();
+                    let mut new_chunk = SpanChunk {
+                        spans: new_spans,
+                        shift,
+                        prefix: Vec::new(),
+                    };
+                    new_chunk.rebuild();
+                    self.chunks.push(new_chunk);
+                }
+            } else {
+                let base = self.global_shift;
+                let mut chunk = SpanChunk {
+                    spans: vec![StoredSpan {
+                        id,
+                        kind: spec.kind,
+                        start: start - base,
+                        end: end - base,
+                        face: spec.face,
+                        access: spec.access,
+                    }],
+                    shift: 0,
+                    prefix: Vec::new(),
+                };
+                chunk.rebuild();
+                self.chunks.push(chunk);
+            }
+        } else {
+            let base = self.global_shift + self.chunks[chunk_index].shift;
+            let mut split = None;
+            {
+                let chunk = &mut self.chunks[chunk_index];
+                let offset = chunk
+                    .spans
+                    .partition_point(|span| span.effective_order(base) <= order);
+                chunk.spans.insert(
+                    offset,
+                    StoredSpan {
+                        id,
+                        kind: spec.kind,
+                        start: start - base,
+                        end: end - base,
+                        face: spec.face,
+                        access: spec.access,
+                    },
+                );
+                chunk.rebuild();
+                if chunk.spans.len() > SPAN_CHUNK_MAX {
+                    let new_spans = chunk.spans.split_off(chunk.spans.len() / 2);
+                    let shift = chunk.shift;
+                    chunk.rebuild();
+                    let mut new_chunk = SpanChunk {
+                        spans: new_spans,
+                        shift,
+                        prefix: Vec::new(),
+                    };
+                    new_chunk.rebuild();
+                    split = Some(new_chunk);
+                }
+            }
+            if let Some(new_chunk) = split {
+                self.chunks.insert(chunk_index + 1, new_chunk);
+            }
+        }
+        self.len += 1;
+        self.invalidate();
+    }
+
+    fn remove_visible_id(&mut self, id: SpanId) -> Option<VirtualSpan> {
+        for chunk_index in 0..self.chunks.len() {
+            let Some(offset) = self.chunks[chunk_index]
+                .spans
+                .iter()
+                .position(|span| span.id == id)
+            else {
+                continue;
+            };
+            let base = self.chunk_base(chunk_index);
+            let stored = self.chunks[chunk_index].spans.remove(offset);
+            if self.chunks[chunk_index].spans.is_empty() {
+                self.chunks.remove(chunk_index);
+            } else {
+                self.chunks[chunk_index].rebuild();
+            }
+            self.len -= 1;
+            self.invalidate();
+            return Some(stored.to_virtual(base));
+        }
+        None
+    }
+
+    fn shift_suffix(&mut self, (chunk, offset): (usize, usize), len: isize) {
+        if chunk >= self.chunks.len() {
+            return;
+        }
+        if chunk == 0 && offset == 0 {
+            self.global_shift += len;
+            return;
+        }
+        if offset == 0 {
+            for data in &mut self.chunks[chunk..] {
+                data.shift += len;
+            }
+            return;
+        }
+        let data = &mut self.chunks[chunk];
+        for span in &mut data.spans[offset..] {
+            span.start += len;
+            span.end += len;
+        }
+        for later in &mut self.chunks[chunk + 1..] {
+            later.shift += len;
+        }
+    }
+
     pub fn validate_add(&self, spec: &SpanSpec, display_len: usize) -> Result<(), VirtualError> {
         self.validate_spec(spec, display_len)?;
-        if self.conflicting_span(spec.range).is_some() {
+        if self.conflicting_span_start(spec.range).is_some() {
             return Err(VirtualError::Overlap {
                 start: spec.range.start.get(),
             });
@@ -183,21 +548,14 @@ impl VirtualSet {
         Ok(())
     }
 
-    pub(crate) fn validate_add_ignoring(
+    pub(crate) fn validate_replace(
         &self,
         spec: &SpanSpec,
         display_len: usize,
-        ignored: &[SpanId],
+        start: CharPos,
     ) -> Result<(), VirtualError> {
         self.validate_spec(spec, display_len)?;
-        let conflict = if ignored.is_empty() {
-            self.conflicting_span(spec.range).is_some()
-        } else {
-            self.spans
-                .iter()
-                .any(|span| !ignored.contains(&span.id) && ranges_conflict(span.range, spec.range))
-        };
-        if conflict {
+        if self.strictly_containing_range(start).is_some() {
             return Err(VirtualError::Overlap {
                 start: spec.range.start.get(),
             });
@@ -227,91 +585,126 @@ impl VirtualSet {
         Ok(())
     }
 
-    fn first_starting_at_or_after(&self, pos: CharPos) -> usize {
-        self.spans.partition_point(|span| span.range.start < pos)
-    }
-
-    fn last_starting_before(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        self.spans[..self.first_starting_at_or_after(pos)].last()
-    }
-
-    /// The single visible span that would conflict with `range`, found by
-    /// binary search. Visible spans are sorted and disjoint, so at most the
-    /// neighbour around `range` can conflict.
-    fn conflicting_span(&self, range: CharRange) -> Option<&VirtualSpan> {
+    fn conflicting_span_start(&self, range: CharRange) -> Option<CharPos> {
         if range.is_empty() {
-            if let Some(span) = self.strictly_containing(range.start) {
-                return Some(span);
-            }
-            let start = self.first_starting_at_or_after(range.start);
-            self.spans[start..]
-                .iter()
-                .take_while(|span| span.range.start == range.start)
-                .find(|span| span.range.is_empty())
-        } else {
-            let candidate = self.spans[..self.first_starting_at_or_after(range.end)].last()?;
-            ranges_conflict(candidate.range, range).then_some(candidate)
+            return self
+                .strictly_containing_range(range.start)
+                .map(|span| span.start);
         }
+        let cursor = self.first_starting_at_or_after(range.end);
+        let (chunk, offset) = self.prev_cursor(cursor)?;
+        let candidate = self.chunks[chunk].spans[offset].effective_range(self.chunk_base(chunk));
+        ranges_conflict(candidate, range).then_some(candidate.start)
     }
 
     pub(crate) fn has_empty_span_in(&self, start: CharPos, end: CharPos) -> bool {
-        let index = self.first_starting_at_or_after(start);
-        self.spans[index..]
-            .iter()
-            .take_while(|span| span.range.start <= end)
-            .any(|span| span.range.is_empty())
+        let cursor = self.first_starting_at_or_after(start);
+        let mut found = false;
+        self.for_each_effective_from(cursor, |span_range, _, _| {
+            if span_range.start > end {
+                return false;
+            }
+            if span_range.is_empty() {
+                found = true;
+                return false;
+            }
+            true
+        });
+        found
     }
 
-    fn span_delta(span: &VirtualSpan) -> isize {
+    pub(crate) fn contains_strictly(&self, pos: CharPos) -> bool {
+        self.strictly_containing_range(pos).is_some()
+    }
+
+    pub(crate) fn overlapping_live(&self, start: CharPos, end: CharPos) -> Vec<VirtualSpan> {
+        let mut found = Vec::new();
+        if start >= end {
+            return found;
+        }
+        let mut cursor = self.first_starting_at_or_after(start);
+        if let Some(previous) = self.prev_cursor(cursor) {
+            let range = self.chunks[previous.0].spans[previous.1]
+                .effective_range(self.chunk_base(previous.0));
+            if range.end > start {
+                cursor = previous;
+            }
+        }
+        self.for_each_effective_from(cursor, |range, stored, base| {
+            if range.start >= end {
+                return false;
+            }
+            if range.start < end && range.end > start {
+                found.push(stored.to_virtual(base));
+            }
+            true
+        });
+        found
+    }
+
+    fn span_delta_span(span: &VirtualSpan) -> isize {
         span.range.len() as isize - span.source_len() as isize
     }
 
-    fn insert_visible(&mut self, index: usize, span: VirtualSpan) {
-        let delta = Self::span_delta(&span);
-        let base = self.source_prefix[index];
-        self.spans.insert(index, span);
-        self.source_prefix.insert(index + 1, base + delta);
-        for value in &mut self.source_prefix[index + 2..] {
-            *value += delta;
-        }
-    }
-
-    fn remove_visible(&mut self, index: usize) -> VirtualSpan {
-        let span = self.spans.remove(index);
-        let delta = Self::span_delta(&span);
-        self.source_prefix.remove(index + 1);
-        for value in &mut self.source_prefix[index + 1..] {
-            *value -= delta;
-        }
-        span
-    }
-
-    fn rebuild_source_prefix_from(&mut self, index: usize) {
-        let index = index.min(self.spans.len());
-        let mut running = self.source_prefix[index];
-        self.source_prefix.truncate(index + 1);
-        for span in &self.spans[index..] {
-            running += Self::span_delta(span);
-            self.source_prefix.push(running);
-        }
-    }
-
     pub(crate) fn source_len_for(&self, display_len: usize) -> usize {
-        let total_delta = self.source_prefix.last().copied().unwrap_or(0);
+        let total_delta = self.chunks.iter().map(SpanChunk::delta).sum::<isize>();
         let source_len = display_len as isize - total_delta;
         debug_assert!(source_len >= 0);
         source_len.max(0) as usize
     }
 
-    fn source_start_of(&self, index: usize) -> isize {
-        self.spans[index].range.start.get() as isize - self.source_prefix[index]
-    }
-
-    fn source_end_of(&self, index: usize) -> isize {
-        self.source_start_of(index) + self.spans[index].source_len() as isize
-    }
-
     pub(crate) fn display_of_source_biased_for(
+        &self,
+        pos: SourcePos,
+        bias: Bias,
+        display_len: usize,
+    ) -> Option<CharPos> {
+        let snapshot = self.snapshot();
+        if pos.get() > self.source_len_for(display_len) {
+            return None;
+        }
+        let p = pos.get() as isize;
+        let total_delta = snapshot.prefix.last().copied().unwrap_or(0);
+        let source_start_of = |index: usize| -> isize {
+            snapshot.spans[index].range.start.get() as isize - snapshot.prefix[index]
+        };
+        let source_end_of = |index: usize| -> isize {
+            source_start_of(index) + snapshot.spans[index].source_len() as isize
+        };
+        let mut low = 0;
+        let mut high = snapshot.spans.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if source_end_of(middle) < p {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        let mut index = low;
+        while index < snapshot.spans.len() {
+            let span = &snapshot.spans[index];
+            let source_start = source_start_of(index);
+            if p < source_start {
+                return Some(CharPos::new((p + snapshot.prefix[index]) as usize));
+            }
+            let source_end = source_start + span.source_len() as isize;
+            if p == source_start {
+                if (span.is_insert() || span.source_len() == 0) && bias == Bias::After {
+                    index += 1;
+                    continue;
+                }
+                return Some(span.range.start);
+            }
+            if p < source_end {
+                return None;
+            }
+            index += 1;
+        }
+        Some(CharPos::new((p + total_delta) as usize))
+    }
+
+    pub(crate) fn display_of_source_biased_live(
         &self,
         pos: SourcePos,
         bias: Bias,
@@ -321,41 +714,69 @@ impl VirtualSet {
             return None;
         }
         let p = pos.get() as isize;
-        let total_delta = self.source_prefix.last().copied().unwrap_or(0);
-        let mut low = 0;
-        let mut high = self.spans.len();
-        while low < high {
-            let middle = low + (high - low) / 2;
-            if self.source_end_of(middle) < p {
-                low = middle + 1;
-            } else {
-                high = middle;
+        let total_delta: isize = self.chunks.iter().map(SpanChunk::delta).sum();
+        let mut running = 0isize;
+        let mut found = None;
+        for (chunk_index, chunk) in self.chunks.iter().enumerate() {
+            let base = self.global_shift + chunk.shift;
+            let Some(last) = chunk.spans.last() else {
+                continue;
+            };
+            let last_prefix = chunk.prefix[chunk.spans.len() - 1];
+            let last_source_end =
+                last.start + base - (running + last_prefix) + last.source_len() as isize;
+            if last_source_end >= p {
+                let mut low = 0;
+                let mut high = chunk.spans.len();
+                while low < high {
+                    let middle = low + (high - low) / 2;
+                    let span = &chunk.spans[middle];
+                    let source_start = span.start + base - (running + chunk.prefix[middle]);
+                    let source_end = source_start + span.source_len() as isize;
+                    if source_end < p {
+                        low = middle + 1;
+                    } else {
+                        high = middle;
+                    }
+                }
+                found = Some((chunk_index, low, running));
+                break;
             }
+            running += chunk.delta();
         }
-        let mut index = low;
-        while index < self.spans.len() {
-            let span = &self.spans[index];
-            let source_start = self.source_start_of(index);
-            if p < source_start {
-                return Some(CharPos::new((p + self.source_prefix[index]) as usize));
+        let Some((mut chunk_index, mut offset, mut running)) = found else {
+            return Some(CharPos::new((p + total_delta) as usize));
+        };
+        loop {
+            if chunk_index >= self.chunks.len() {
+                return Some(CharPos::new((p + total_delta) as usize));
             }
+            let chunk = &self.chunks[chunk_index];
+            if offset >= chunk.spans.len() {
+                running += chunk.delta();
+                chunk_index += 1;
+                offset = 0;
+                continue;
+            }
+            let base = self.global_shift + chunk.shift;
+            let span = &chunk.spans[offset];
+            let source_start = span.start + base - (running + chunk.prefix[offset]);
             let source_end = source_start + span.source_len() as isize;
+            if p < source_start {
+                return Some(CharPos::new((p + running + chunk.prefix[offset]) as usize));
+            }
             if p == source_start {
-                if span.is_insert() && bias == Bias::After {
-                    index += 1;
+                if (span.is_insert() || span.source_len() == 0) && bias == Bias::After {
+                    offset += 1;
                     continue;
                 }
-                return Some(span.range.start);
+                return Some(CharPos::new((span.start + base) as usize));
             }
             if p < source_end {
                 return None;
             }
-            if p == source_end && !span.is_insert() {
-                return Some(span.range.end);
-            }
-            index += 1;
+            offset += 1;
         }
-        Some(CharPos::new((p + total_delta) as usize))
     }
 
     pub fn add(&mut self, spec: SpanSpec, display_len: usize) -> Result<SpanId, VirtualError> {
@@ -379,51 +800,62 @@ impl VirtualSet {
     /// Insert a span that already passed [`Self::validate_add`]. Ids are not
     /// checked here so a caller can reserve one before mutating display text.
     pub(crate) fn insert_span(&mut self, id: SpanId, spec: SpanSpec) {
-        let span = VirtualSpan {
-            id,
-            kind: spec.kind,
-            range: spec.range,
-            face: spec.face,
-            access: spec.access,
-        };
-        if is_tombstone(&span) {
-            self.tombstones.push(span);
+        if is_tombstone_spec(&spec) {
+            self.tombstones.push(VirtualSpan {
+                id,
+                kind: spec.kind,
+                range: spec.range,
+                face: spec.face,
+                access: spec.access,
+            });
+            self.invalidate();
             return;
         }
-        let order = span_order(&span);
-        let index = self.spans.partition_point(|span| span_order(span) < order);
-        self.insert_visible(index, span);
+        self.insert_stored(id, spec);
     }
 
     pub fn remove(&mut self, id: SpanId) -> Option<VirtualSpan> {
-        if let Some(index) = self.spans.iter().position(|span| span.id == id) {
-            return Some(self.remove_visible(index));
+        if let Some(span) = self.remove_visible_id(id) {
+            return Some(span);
         }
         let index = self.tombstones.iter().position(|span| span.id == id)?;
+        self.invalidate();
         Some(self.tombstones.remove(index))
     }
 
     pub fn clear(&mut self) {
-        self.spans.clear();
+        self.chunks.clear();
+        self.global_shift = 0;
+        self.len = 0;
         self.tombstones.clear();
-        self.source_prefix.clear();
-        self.source_prefix.push(0);
+        self.invalidate();
     }
 
     pub fn get(&self, id: SpanId) -> Option<&VirtualSpan> {
-        self.spans
+        let snapshot = self.snapshot();
+        snapshot
+            .spans
             .iter()
-            .chain(self.tombstones.iter())
             .find(|span| span.id == id)
+            .or_else(|| self.tombstones.iter().find(|span| span.id == id))
     }
 
     pub fn set_access(&mut self, id: SpanId, access: VirtualAccess) -> Result<(), VirtualError> {
-        if let Some(span) = self.spans.iter_mut().find(|span| span.id == id) {
-            span.access = access;
+        let mut found = false;
+        for data in &mut self.chunks {
+            if let Some(span) = data.spans.iter_mut().find(|span| span.id == id) {
+                span.access = access;
+                found = true;
+                break;
+            }
+        }
+        if found {
+            self.invalidate();
             return Ok(());
         }
         if let Some(span) = self.tombstones.iter_mut().find(|span| span.id == id) {
             span.access = access;
+            self.invalidate();
             return Ok(());
         }
         Err(VirtualError::UnknownSpan(id.get()))
@@ -431,11 +863,26 @@ impl VirtualSet {
 
     #[cfg(test)]
     pub(crate) fn set_range_for_test(&mut self, id: SpanId, range: CharRange) {
-        if let Some(index) = self.spans.iter().position(|span| span.id == id) {
-            self.spans[index].range = range;
-            self.rebuild_source_prefix_from(index);
-        } else if let Some(span) = self.tombstones.iter_mut().find(|span| span.id == id) {
+        for chunk_index in 0..self.chunks.len() {
+            let base = self.chunk_base(chunk_index);
+            let found = self.chunks[chunk_index]
+                .spans
+                .iter()
+                .position(|span| span.id == id);
+            if let Some(offset) = found {
+                {
+                    let span = &mut self.chunks[chunk_index].spans[offset];
+                    span.start = range.start.get() as isize - base;
+                    span.end = range.end.get() as isize - base;
+                }
+                self.chunks[chunk_index].rebuild();
+                self.invalidate();
+                return;
+            }
+        }
+        if let Some(span) = self.tombstones.iter_mut().find(|span| span.id == id) {
             span.range = range;
+            self.invalidate();
         }
     }
 
@@ -443,24 +890,26 @@ impl VirtualSet {
     /// tombstone, but it no longer participates in projection, navigation or
     /// provider conflict checks.
     pub fn iter(&self) -> impl Iterator<Item = &VirtualSpan> {
-        self.spans.iter()
+        self.snapshot().spans.iter()
     }
 
     pub fn len(&self) -> usize {
-        self.spans.len()
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
-        self.spans.is_empty()
+        self.len == 0
     }
 
     /// First display position where the visible spans are no longer sorted and
-    /// disjoint. The projections assume this invariant.
+    /// disjoint. Ordered zero-width spans at the same gap are allowed.
     pub fn first_overlap(&self) -> Option<CharPos> {
+        let snapshot = self.snapshot();
         let mut previous: Option<&VirtualSpan> = None;
-        for span in self.iter() {
+        for span in &snapshot.spans {
             if let Some(previous) = previous
-                && previous.range.end > span.range.start
+                && (ranges_conflict(previous.range, span.range)
+                    || previous.range.end > span.range.start)
             {
                 return Some(span.range.start);
             }
@@ -471,11 +920,12 @@ impl VirtualSet {
 
     #[cfg(debug_assertions)]
     pub(crate) fn debug_assert_disjoint(&self) {
-        debug_assert_eq!(self.source_prefix.len(), self.spans.len() + 1);
+        let snapshot = self.snapshot();
+        debug_assert_eq!(snapshot.prefix.len(), snapshot.spans.len() + 1);
         let mut running = 0isize;
         let mut previous: Option<&VirtualSpan> = None;
-        for (index, span) in self.spans.iter().enumerate() {
-            debug_assert_eq!(self.source_prefix[index], running);
+        for (index, span) in snapshot.spans.iter().enumerate() {
+            debug_assert_eq!(snapshot.prefix[index], running);
             debug_assert!(!is_tombstone(span), "tombstone stored as a visible span");
             if let Some(previous) = previous {
                 assert!(
@@ -489,11 +939,16 @@ impl VirtualSet {
                     span.range.start
                 );
             }
-            running += Self::span_delta(span);
+            running += Self::span_delta_span(span);
             previous = Some(span);
         }
-        debug_assert_eq!(self.source_prefix.last().copied().unwrap_or(0), running);
+        debug_assert_eq!(snapshot.prefix.last().copied().unwrap_or(0), running);
         debug_assert!(self.tombstones.iter().all(is_tombstone));
+        let mut total = 0isize;
+        for chunk in &self.chunks {
+            total += chunk.delta();
+        }
+        debug_assert_eq!(running, total);
     }
 
     #[cfg(not(debug_assertions))]
@@ -501,35 +956,44 @@ impl VirtualSet {
 
     /// Half-open containment; a boundary belongs to the span starting there.
     pub fn span_at(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        let end = self.spans.partition_point(|span| span.range.start <= pos);
-        let span = self.spans[..end].last()?;
+        let snapshot = self.snapshot();
+        let end = snapshot
+            .spans
+            .partition_point(|span| span.range.start <= pos);
+        let span = snapshot.spans[..end].last()?;
         span.range.contains(pos).then_some(span)
     }
 
     /// Spans that start or end at `pos`, in display order.
     pub fn boundary_spans(&self, pos: CharPos) -> impl Iterator<Item = &VirtualSpan> {
-        self.spans
+        self.snapshot()
+            .spans
             .iter()
             .filter(move |span| span.range.start == pos || span.range.end == pos)
     }
 
     pub fn overlapping(&self, start: CharPos, end: CharPos) -> impl Iterator<Item = &VirtualSpan> {
-        let mut lower = self.spans.partition_point(|span| span.range.start < start);
-        if lower > 0 && self.spans[lower - 1].range.end > start {
+        let snapshot = self.snapshot();
+        let spans = &snapshot.spans;
+        let mut lower = spans.partition_point(|span| span.range.start < start);
+        if lower > 0 && spans[lower - 1].range.end > start {
             lower -= 1;
         }
-        let upper = self
-            .spans
+        let upper = spans
             .partition_point(|span| span.range.start < end)
             .max(lower);
-        self.spans[lower..upper]
+        spans[lower..upper]
             .iter()
             .filter(move |span| span.range.start < end && span.range.end > start)
     }
 
     /// The span whose text strictly contains `pos`; boundaries are not inside.
     pub fn strictly_containing(&self, pos: CharPos) -> Option<&VirtualSpan> {
-        let span = self.last_starting_before(pos)?;
+        let snapshot = self.snapshot();
+        let end = snapshot
+            .spans
+            .partition_point(|span| span.range.start < pos);
+        let span = snapshot.spans[..end].last()?;
         (span.range.start < pos && pos < span.range.end).then_some(span)
     }
 
@@ -545,12 +1009,12 @@ impl VirtualSet {
         let limit = CharPos::new(display_len);
         let pos = pos.min(limit);
         match region {
-            Region::Virtual(id) => match self.get(id) {
-                Some(span) if span.access.enterable() => {
-                    if pos < span.range.start {
-                        (span.range.start, Region::Virtual(id))
-                    } else if pos > span.range.end {
-                        (span.range.end, Region::Virtual(id))
+            Region::Virtual(id) => match self.live_span_info(id) {
+                Some((range, access)) if access.enterable() => {
+                    if pos < range.start {
+                        (range.start, Region::Virtual(id))
+                    } else if pos > range.end {
+                        (range.end, Region::Virtual(id))
                     } else {
                         (pos, Region::Virtual(id))
                     }
@@ -562,14 +1026,14 @@ impl VirtualSet {
     }
 
     fn snap_real(&self, pos: CharPos) -> CharPos {
-        match self.strictly_containing(pos) {
-            Some(span) => {
-                let to_start = pos - span.range.start;
-                let to_end = span.range.end - pos;
+        match self.strictly_containing_range(pos) {
+            Some(range) => {
+                let to_start = pos - range.start;
+                let to_end = range.end - pos;
                 if to_start <= to_end {
-                    span.range.start
+                    range.start
                 } else {
-                    span.range.end
+                    range.end
                 }
             }
             None => pos,
@@ -584,20 +1048,29 @@ impl VirtualSet {
         if len == 0 {
             return;
         }
+        let len = len as isize;
         let boundary = self.first_starting_at_or_after(pos);
-        if boundary > 0 && pos < self.spans[boundary - 1].range.end {
-            self.spans[boundary - 1].range.end += len;
-            for value in &mut self.source_prefix[boundary..] {
-                *value += len as isize;
+        if let Some((chunk, offset)) = self.prev_cursor(boundary) {
+            let base = self.chunk_base(chunk);
+            let end = self.chunks[chunk].spans[offset].end + base;
+            if (pos.get() as isize) < end {
+                self.chunks[chunk].spans[offset].end += len;
+                self.chunks[chunk].rebuild();
             }
         }
-        for span in &mut self.spans[boundary..] {
-            if span.range.is_empty() && span.range.start == pos && bias == Bias::After {
-                continue;
+        let mut shift_cursor = boundary;
+        if bias == Bias::After {
+            while let Some((chunk, offset)) = self.cursor_at(shift_cursor) {
+                let base = self.chunk_base(chunk);
+                let span = &self.chunks[chunk].spans[offset];
+                if span.start + base == pos.get() as isize && span.is_empty() {
+                    shift_cursor = self.next_cursor((chunk, offset));
+                } else {
+                    break;
+                }
             }
-            span.range.start += len;
-            span.range.end += len;
         }
+        self.shift_suffix(shift_cursor, len);
         for span in &mut self.tombstones {
             if span.range.start < pos {
                 continue;
@@ -605,9 +1078,82 @@ impl VirtualSet {
             if span.range.is_empty() && span.range.start == pos && bias == Bias::After {
                 continue;
             }
-            span.range.start += len;
-            span.range.end += len;
+            span.range.start += len as usize;
+            span.range.end += len as usize;
         }
+        self.invalidate();
+    }
+
+    fn cursor_at(&self, (chunk, offset): (usize, usize)) -> Option<(usize, usize)> {
+        if chunk < self.chunks.len() && offset < self.chunks[chunk].spans.len() {
+            Some((chunk, offset))
+        } else {
+            None
+        }
+    }
+
+    fn next_cursor(&self, (chunk, offset): (usize, usize)) -> (usize, usize) {
+        if chunk < self.chunks.len() && offset + 1 < self.chunks[chunk].spans.len() {
+            (chunk, offset + 1)
+        } else {
+            (chunk + 1, 0)
+        }
+    }
+
+    /// Insertion at a display gap whose slot is known from a source offset.
+    /// Zero-width `Replace` spans before the source offset stay put; the chain
+    /// from the offset onward shifts right, so real text lands between hidden
+    /// strings.
+    pub(crate) fn after_insert_gap_split(
+        &mut self,
+        pos: CharPos,
+        len: usize,
+        source_at_pos: usize,
+        source_offset: usize,
+        bias: Bias,
+    ) {
+        if len == 0 {
+            return;
+        }
+        let mut spans = self.collect_effective_spans();
+        let mut source_cursor = source_at_pos;
+        for span in &mut spans {
+            if span.range.is_empty() {
+                if !span.is_insert() && span.range.start == pos {
+                    let shift = source_offset <= source_cursor;
+                    source_cursor += span.source_len();
+                    if shift {
+                        span.range.start += len;
+                        span.range.end += len;
+                    }
+                } else if span.range.start > pos
+                    || (span.range.start == pos && bias == Bias::Before)
+                {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+        for span in &mut self.tombstones {
+            if span.range.is_empty() {
+                if span.range.start > pos || (span.range.start == pos && bias == Bias::Before) {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+        spans.sort_by_key(span_order);
+        self.set_effective_spans(spans);
     }
 
     /// Insertion into a span's own text grows the span at its end and shifts
@@ -616,47 +1162,82 @@ impl VirtualSet {
         if len == 0 {
             return Ok(());
         }
-        let target = self
-            .get(id)
-            .cloned()
+        let visible = self.collect_effective_spans();
+        let visible_index = visible.iter().position(|span| span.id == id);
+        if let Some(index) = visible_index {
+            let target = visible[index].clone();
+            let start = target.range.start;
+            let old_end = target.range.end;
+            let new_end = old_end + len;
+            let grown = CharRange::new(start, new_end);
+            if let Some(conflict) = visible.iter().find(|span| {
+                span.id != id && span.range.start < old_end && ranges_conflict(span.range, grown)
+            }) {
+                return Err(VirtualError::Overlap {
+                    start: conflict.range.start.get(),
+                });
+            }
+            let mut next = Vec::with_capacity(visible.len());
+            for (span_index, mut span) in visible.into_iter().enumerate() {
+                if span_index == index {
+                    continue;
+                }
+                if span.range.start > old_end || (span.range.start == old_end && span_index > index)
+                {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+                next.push(span);
+            }
+            for span in &mut self.tombstones {
+                if span.range.start >= old_end {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            }
+            let mut updated = target;
+            updated.range = grown;
+            next.push(updated);
+            next.sort_by_key(span_order);
+            self.set_effective_spans(next);
+            return Ok(());
+        }
+        let tombstone_index = self
+            .tombstones
+            .iter()
+            .position(|span| span.id == id)
             .ok_or(VirtualError::UnknownSpan(id.get()))?;
+        let target = self.tombstones[tombstone_index].clone();
         let start = target.range.start;
         let old_end = target.range.end;
         let new_end = old_end + len;
         let grown = CharRange::new(start, new_end);
-        if let Some(conflict) = self.spans.iter().find(|span| {
+        if let Some(conflict) = visible.iter().find(|span| {
             span.id != id && span.range.start < old_end && ranges_conflict(span.range, grown)
         }) {
             return Err(VirtualError::Overlap {
                 start: conflict.range.start.get(),
             });
         }
-        let mut updated = if let Some(index) = self.spans.iter().position(|span| span.id == id) {
-            self.remove_visible(index)
-        } else {
-            let index = self
-                .tombstones
-                .iter()
-                .position(|span| span.id == id)
-                .ok_or(VirtualError::UnknownSpan(id.get()))?;
-            self.tombstones.remove(index)
-        };
-        updated.range = CharRange::new(start, new_end);
-        for span in &mut self.spans {
+        let mut next = visible;
+        for span in &mut next {
             if span.range.start >= old_end {
                 span.range.start += len;
                 span.range.end += len;
             }
         }
         for span in &mut self.tombstones {
-            if span.range.start >= old_end {
+            if span.id != id && span.range.start >= old_end {
                 span.range.start += len;
                 span.range.end += len;
             }
         }
-        let order = span_order(&updated);
-        let index = self.spans.partition_point(|span| span_order(span) < order);
-        self.insert_visible(index, updated);
+        self.tombstones.remove(tombstone_index);
+        let mut updated = target;
+        updated.range = grown;
+        next.push(updated);
+        next.sort_by_key(span_order);
+        self.set_effective_spans(next);
         Ok(())
     }
 
@@ -667,6 +1248,55 @@ impl VirtualSet {
             return;
         }
         let removed = end - start;
+        let last_visible_end = self.chunks.last().and_then(|chunk| {
+            let base = self.global_shift + chunk.shift;
+            chunk.spans.last().map(|span| span.end + base)
+        });
+        if last_visible_end.is_none_or(|last_end| last_end <= start.get() as isize) {
+            for span in &mut self.tombstones {
+                if span.range.end <= start {
+                    continue;
+                }
+                if span.range.start >= end {
+                    span.range.start -= removed;
+                    span.range.end -= removed;
+                } else {
+                    span.range.start = start;
+                    span.range.end = start;
+                }
+            }
+            self.invalidate();
+            return;
+        }
+        let cursor = self.first_starting_at_or_after(start);
+        let first_after = self.cursor_at(cursor).map(|(chunk, offset)| {
+            let base = self.chunk_base(chunk);
+            self.chunks[chunk].spans[offset].effective_range(base)
+        });
+        let previous_end = self.prev_cursor(cursor).map(|(chunk, offset)| {
+            let base = self.chunk_base(chunk);
+            let span = &self.chunks[chunk].spans[offset];
+            span.end + base
+        });
+        if first_after.is_some_and(|range| range.start >= end)
+            && previous_end.is_none_or(|previous_end| previous_end <= start.get() as isize)
+        {
+            self.shift_suffix(cursor, -(removed as isize));
+            for span in &mut self.tombstones {
+                if span.range.end <= start {
+                    continue;
+                }
+                if span.range.start >= end {
+                    span.range.start -= removed;
+                    span.range.end -= removed;
+                } else {
+                    span.range.start = start;
+                    span.range.end = start;
+                }
+            }
+            self.invalidate();
+            return;
+        }
         for span in &mut self.tombstones {
             if span.range.end <= start {
                 continue;
@@ -679,11 +1309,11 @@ impl VirtualSet {
                 span.range.end = start;
             }
         }
-        let first = self.spans.partition_point(|span| span.range.end <= start);
-        if first == self.spans.len() {
-            return;
-        }
-        for span in &mut self.spans[first..] {
+        let mut spans = self.collect_effective_spans();
+        for span in &mut spans {
+            if span.range.end <= start {
+                continue;
+            }
             if span.range.start >= end {
                 span.range.start -= removed;
                 span.range.end -= removed;
@@ -701,17 +1331,21 @@ impl VirtualSet {
             };
             span.range = CharRange::new(new_start, new_end.max(new_start));
         }
-        let mut index = first;
-        while index < self.spans.len() {
-            if is_tombstone(&self.spans[index]) {
-                let tombstone = self.spans.remove(index);
-                self.tombstones.push(tombstone);
+        let mut visible = Vec::with_capacity(spans.len());
+        for span in spans {
+            if is_tombstone(&span) {
+                self.tombstones.push(span);
             } else {
-                index += 1;
+                visible.push(span);
             }
         }
-        self.rebuild_source_prefix_from(first);
+        visible.sort_by_key(span_order);
+        self.set_effective_spans(visible);
     }
+}
+
+fn is_tombstone_spec(spec: &SpanSpec) -> bool {
+    spec.kind.is_insert() && spec.range.is_empty()
 }
 
 /// How to resolve a real offset that sits on a span boundary: map it before or
@@ -800,14 +1434,14 @@ impl<'a> TextProjection<'a> {
         if pos.get() > self.display_len() {
             return None;
         }
-        let index = self
-            .spans
+        let snapshot = self.spans.snapshot();
+        let index = snapshot
             .spans
             .partition_point(|span| span.range.start < pos);
-        if index > 0 && self.spans.spans[index - 1].range.end > pos {
+        if index > 0 && snapshot.spans[index - 1].range.end > pos {
             return None;
         }
-        let source = pos.get() as isize - self.spans.source_prefix[index];
+        let source = pos.get() as isize - snapshot.prefix[index];
         debug_assert!(source >= 0);
         Some(SourcePos::new(source as usize))
     }
@@ -824,7 +1458,8 @@ impl<'a> TextProjection<'a> {
         let pos = pos.min(CharPos::new(display_len));
         if let Some(span) = self.spans.strictly_containing(pos) {
             return self
-                .source_of_display(span.range.start)
+                .source_range_of_span(span.id)
+                .map(|range| range.start)
                 .unwrap_or(SourcePos::ZERO);
         }
         SourcePos::new(self.source_len())
@@ -841,6 +1476,31 @@ impl<'a> TextProjection<'a> {
     pub fn display_of_source_biased(&self, pos: SourcePos, bias: Bias) -> Option<CharPos> {
         self.spans
             .display_of_source_biased_for(pos, bias, self.display_len())
+    }
+
+    /// Source range a visible span covers: `Replace` hidden text, or an empty
+    /// range at the span's source boundary for `Insert`.
+    pub fn source_range_of_span(&self, id: SpanId) -> Option<SourceRange> {
+        let mut display_cursor = 0;
+        let mut source_cursor = 0;
+        for span in self.spans.iter() {
+            let start = span.range.start.get();
+            let end = span.range.end.get();
+            source_cursor += start - display_cursor;
+            let source_end = match &span.kind {
+                SpanKind::Insert => source_cursor,
+                SpanKind::Replace { hidden } => source_cursor + hidden.chars().count(),
+            };
+            if span.id == id {
+                return Some(SourceRange::new(
+                    SourcePos::new(source_cursor),
+                    SourcePos::new(source_end),
+                ));
+            }
+            source_cursor = source_end;
+            display_cursor = end;
+        }
+        None
     }
 
     /// Real offset for a display position; positions inside a span have none.
@@ -909,7 +1569,11 @@ fn is_tombstone(span: &VirtualSpan) -> bool {
 }
 
 fn span_order(span: &VirtualSpan) -> (CharPos, u8) {
-    (span.range.start, u8::from(!span.range.is_empty()))
+    span_order_for(span.range)
+}
+
+fn span_order_for(range: CharRange) -> (CharPos, u8) {
+    (range.start, u8::from(!range.is_empty()))
 }
 
 fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
@@ -917,7 +1581,7 @@ fn ranges_conflict(a: CharRange, b: CharRange) -> bool {
         (false, false) => a.start < b.end && b.start < a.end,
         (true, false) => b.start < a.start && a.start < b.end,
         (false, true) => a.start < b.start && b.start < a.end,
-        (true, true) => a.start == b.start,
+        (true, true) => false,
     }
 }
 
@@ -1288,21 +1952,30 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_empty_replace_at_the_same_gap() {
+    fn empty_replaces_share_a_gap_in_source_order() {
         let mut set = VirtualSet::default();
-        replace(&mut set, 2, 2, "XY", 10);
-        assert_eq!(
-            set.add(
+        let first = replace(&mut set, 2, 2, "XY", 10);
+        let second = set
+            .add(
                 SpanSpec::replace(
                     CharRange::new(CharPos::new(2), CharPos::new(2)),
                     "ZW",
                     None,
-                    access()
+                    access(),
                 ),
-                10
-            ),
-            Err(VirtualError::Overlap { start: 2 })
+                10,
+            )
+            .expect("zero-width replaces may share a gap");
+        assert_eq!(
+            set.iter().map(span_identity).collect::<Vec<_>>(),
+            vec![
+                (first, CharRange::new(CharPos::new(2), CharPos::new(2))),
+                (second, CharRange::new(CharPos::new(2), CharPos::new(2))),
+            ]
         );
+        let display = Rope::from_str("ab");
+        assert_eq!(TextProjection::new(&display, &set).source_text(), "abXYZW");
+        assert_eq!(set.first_overlap(), None);
     }
 
     #[test]
@@ -1426,6 +2099,72 @@ mod tests {
     }
 
     #[test]
+    fn a_replace_end_bias_skips_following_insert_spans() {
+        let display = Rope::from_str("aRVVd");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 1, 2, "bc", display.len_chars());
+        insert(&mut spans, 2, 4, display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        assert_eq!(projection.source_text(), "abcd");
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(3), Bias::Before),
+            Some(CharPos::new(2))
+        );
+        assert_eq!(
+            projection.display_of_source_biased(SourcePos::new(3), Bias::After),
+            Some(CharPos::new(4))
+        );
+    }
+
+    #[test]
+    fn growing_an_insert_span_keeps_a_zero_width_replace_after_it() {
+        let mut spans = VirtualSet::default();
+        let insert = insert(&mut spans, 1, 2, 4);
+        spans.after_delete(CharPos::new(1), CharPos::new(2));
+        let replace = replace(&mut spans, 1, 1, "b", 4);
+
+        spans.after_insert_virtual(insert, 2).unwrap();
+
+        assert_eq!(
+            spans.get(insert).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(3))
+        );
+        assert_eq!(
+            spans.get(replace).unwrap().range,
+            CharRange::new(CharPos::new(3), CharPos::new(3))
+        );
+        assert_eq!(spans.first_overlap(), None);
+        let display = Rope::from_str("aXXcd");
+        assert_eq!(TextProjection::new(&display, &spans).source_text(), "abcd");
+    }
+
+    #[test]
+    fn zero_width_replaces_share_a_gap_in_source_order_and_split_on_insert() {
+        let mut spans = VirtualSet::default();
+        let first = replace(&mut spans, 1, 1, "b", 1);
+        let second = replace(&mut spans, 1, 1, "d", 1);
+        let folded = Rope::from_str("a");
+        let projection = TextProjection::new(&folded, &spans);
+        assert_eq!(spans.first_overlap(), None);
+        assert_eq!(projection.source_text(), "abd");
+        assert_eq!(projection.real_text(), "a");
+
+        spans.after_insert_gap_split(CharPos::new(1), 1, 1, 2, Bias::After);
+
+        assert_eq!(
+            spans.get(first).unwrap().range,
+            CharRange::new(CharPos::new(1), CharPos::new(1))
+        );
+        assert_eq!(
+            spans.get(second).unwrap().range,
+            CharRange::new(CharPos::new(2), CharPos::new(2))
+        );
+        let restored = Rope::from_str("ac");
+        assert_eq!(TextProjection::new(&restored, &spans).source_text(), "abcd");
+    }
+
+    #[test]
     fn random_projections_match_the_reference_model() {
         let mut seed = 0x9E37_79B9_7F4A_7C15;
         for case in 0..300 {
@@ -1473,7 +2212,6 @@ mod tests {
                 assert_eq!(
                     spans.strictly_containing(display_pos).map(span_identity),
                     spans
-                        .spans
                         .iter()
                         .filter(|span| !is_tombstone(span))
                         .find(|span| span.range.start < display_pos && display_pos < span.range.end)
@@ -1567,7 +2305,6 @@ mod tests {
 
     fn reference_gap(spans: &VirtualSet, pos: CharPos, len: usize, bias: Bias) -> Vec<CharRange> {
         spans
-            .spans
             .iter()
             .map(|span| {
                 let mut range = span.range;
@@ -1641,8 +2378,7 @@ mod tests {
                         };
                         let expected = reference_gap(&spans, CharPos::new(pos), len, bias);
                         spans.after_insert_gap(CharPos::new(pos), len, bias);
-                        let actual: Vec<CharRange> =
-                            spans.spans.iter().map(|span| span.range).collect();
+                        let actual: Vec<CharRange> = spans.iter().map(|span| span.range).collect();
                         assert_eq!(
                             actual, expected,
                             "case {case}: gap at {pos} len {len} {bias:?}"
@@ -1682,17 +2418,21 @@ mod tests {
         let first = replace(&mut spans, 2, 3, "x", 4);
         let second = replace(&mut spans, 3, 4, "y", 4);
         spans.after_delete(CharPos::new(2), CharPos::new(4));
-        assert_eq!(spans.spans.len(), 2);
+        assert_eq!(spans.len(), 2);
 
         spans.after_insert_virtual(second, 1).unwrap();
 
         assert_eq!(
-            spans.spans.iter().map(span_identity).collect::<Vec<_>>(),
+            spans.iter().map(span_identity).collect::<Vec<_>>(),
             vec![
+                (first, CharRange::new(CharPos::new(2), CharPos::new(2))),
                 (second, CharRange::new(CharPos::new(2), CharPos::new(3))),
-                (first, CharRange::new(CharPos::new(3), CharPos::new(3))),
             ]
         );
+        let display = Rope::from_str("abQ");
+        let projection = TextProjection::new(&display, &spans);
+        assert_eq!(projection.source_text(), "abxy");
+        assert_eq!(projection.real_text(), "ab");
         spans.debug_assert_disjoint();
     }
 
@@ -1765,6 +2505,11 @@ mod tests {
                         display_cursor = end;
                         continue;
                     }
+                    (SpanKind::Replace { hidden }, Bias::After) if hidden.is_empty() => {
+                        source_cursor = gap_end;
+                        display_cursor = end;
+                        continue;
+                    }
                     _ => return Some(CharPos::new(start)),
                 }
             }
@@ -1776,9 +2521,6 @@ mod tests {
                     if pos.get() < hidden_end {
                         return None;
                     }
-                    if pos.get() == hidden_end {
-                        return Some(CharPos::new(end));
-                    }
                     source_cursor = hidden_end;
                     display_cursor = end;
                 }
@@ -1788,11 +2530,12 @@ mod tests {
     }
 
     fn assert_valid_set(spans: &VirtualSet) {
-        assert_eq!(spans.source_prefix.len(), spans.spans.len() + 1);
+        let snapshot = spans.snapshot();
+        assert_eq!(snapshot.prefix.len(), snapshot.spans.len() + 1);
         let mut prefix = 0isize;
         let mut previous: Option<&VirtualSpan> = None;
-        for (index, span) in spans.spans.iter().enumerate() {
-            assert_eq!(spans.source_prefix[index], prefix);
+        for (index, span) in snapshot.spans.iter().enumerate() {
+            assert_eq!(snapshot.prefix[index], prefix);
             assert!(!is_tombstone(span));
             if let Some(previous) = previous {
                 assert!(
@@ -1804,17 +2547,16 @@ mod tests {
                     "spans overlap: {previous:?} then {span:?}"
                 );
             }
-            prefix += VirtualSet::span_delta(span);
+            prefix += span.range.len() as isize - span.source_len() as isize;
             previous = Some(span);
         }
-        assert_eq!(spans.source_prefix.last().copied(), Some(prefix));
+        assert_eq!(snapshot.prefix.last().copied(), Some(prefix));
         assert!(spans.tombstones.iter().all(is_tombstone));
         assert!(spans.first_overlap().is_none());
     }
 
     fn all_ranges(spans: &VirtualSet) -> Vec<(SpanId, CharRange)> {
         let mut ranges: Vec<_> = spans
-            .spans
             .iter()
             .chain(spans.tombstones.iter())
             .map(|span| (span.id, span.range))
@@ -1882,9 +2624,8 @@ mod tests {
                         spans.after_insert_gap(CharPos::new(pos), len, bias);
                         display_len += len;
                     }
-                    4 if !spans.spans.is_empty() || !spans.tombstones.is_empty() => {
+                    4 if !spans.is_empty() || !spans.tombstones.is_empty() => {
                         let ids: Vec<SpanId> = spans
-                            .spans
                             .iter()
                             .chain(spans.tombstones.iter())
                             .map(|span| span.id)
@@ -1895,11 +2636,13 @@ mod tests {
                         let start = target.range.start;
                         let old_end = target.range.end;
                         let grown = CharRange::new(start, old_end + len);
-                        let conflict = spans.spans.iter().any(|span| {
+                        let conflict = spans.iter().any(|span| {
                             span.id != id
                                 && span.range.start < old_end
                                 && ranges_conflict(span.range, grown)
                         });
+                        let visible_order: Vec<SpanId> = spans.iter().map(|span| span.id).collect();
+                        let visible_target = visible_order.iter().position(|span| *span == id);
                         let before = all_ranges(&spans);
                         let result = spans.after_insert_virtual(id, len);
                         if conflict {
@@ -1907,7 +2650,6 @@ mod tests {
                                 result,
                                 Err(VirtualError::Overlap {
                                     start: spans
-                                        .spans
                                         .iter()
                                         .find(|span| {
                                             span.id != id
@@ -1927,6 +2669,16 @@ mod tests {
                             for (span_id, range) in &mut expected {
                                 if *span_id == id {
                                     range.end = old_end + len;
+                                } else if let Some(target_index) = visible_target {
+                                    let span_index =
+                                        visible_order.iter().position(|visible| visible == span_id);
+                                    if range.start > old_end
+                                        || (range.start == old_end
+                                            && span_index.is_none_or(|index| index > target_index))
+                                    {
+                                        range.start += len;
+                                        range.end += len;
+                                    }
                                 } else if range.start >= old_end {
                                     range.start += len;
                                     range.end += len;
@@ -1935,9 +2687,8 @@ mod tests {
                             assert_eq!(all_ranges(&spans), expected, "case {case} step {step}");
                         }
                     }
-                    5 if !spans.spans.is_empty() || !spans.tombstones.is_empty() => {
+                    5 if !spans.is_empty() || !spans.tombstones.is_empty() => {
                         let ids: Vec<SpanId> = spans
-                            .spans
                             .iter()
                             .chain(spans.tombstones.iter())
                             .map(|span| span.id)

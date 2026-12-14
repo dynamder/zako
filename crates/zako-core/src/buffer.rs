@@ -130,6 +130,16 @@ enum SegmentTarget {
     Virtual { span: SpanId, offset: usize },
 }
 
+#[derive(Clone, Copy, Debug)]
+enum GapInsertion {
+    Bias(Bias),
+    Source {
+        offset: usize,
+        source_at_pos: usize,
+        bias: Bias,
+    },
+}
+
 #[derive(Clone, Debug)]
 struct DeleteSegment {
     display: CharRange,
@@ -357,32 +367,32 @@ impl Buffer {
         self.point_region = region;
     }
 
-    fn cursor_target(&self, point: CharPos, region: Region) -> UndoTarget {
+    fn cursor_target(&self, point: CharPos, region: Region) -> Result<UndoTarget> {
         match region {
             Region::Virtual(id) => match self.spans.get(id) {
-                Some(span) => UndoTarget::Virtual {
+                Some(span) => Ok(UndoTarget::Virtual {
                     span: id,
                     offset: point.max(span.range.start).min(span.range.end) - span.range.start,
-                },
+                }),
                 None => {
                     let offset = self
                         .source_of_display(point)
-                        .map(|pos| pos.get())
-                        .unwrap_or(0);
+                        .ok_or(CoreError::RegionMismatch)?
+                        .get();
                     self.source_target_at(point, offset)
                 }
             },
             Region::Real => {
                 let offset = self
                     .source_of_display(point)
-                    .map(|pos| pos.get())
-                    .unwrap_or(0);
+                    .ok_or(CoreError::RegionMismatch)?
+                    .get();
                 self.source_target_at(point, offset)
             }
         }
     }
 
-    fn source_target_at(&self, display: CharPos, offset: usize) -> UndoTarget {
+    fn source_target_at(&self, display: CharPos, offset: usize) -> Result<UndoTarget> {
         let projection = self.projection();
         let pos = SourcePos::new(offset);
         let bias = if projection.display_of_source_biased(pos, Bias::Before) == Some(display) {
@@ -390,9 +400,9 @@ impl Buffer {
         } else if projection.display_of_source_biased(pos, Bias::After) == Some(display) {
             Bias::After
         } else {
-            Bias::Before
+            return Err(CoreError::RegionMismatch);
         };
-        UndoTarget::Source { offset, bias }
+        Ok(UndoTarget::Source { offset, bias })
     }
 
     /// Source offset a Real insertion at `display` lands on. A pure fold sits on
@@ -408,16 +418,16 @@ impl Buffer {
         Some(offset)
     }
 
-    fn insert_source_target(&self, display: CharPos, offset: usize) -> UndoTarget {
+    fn insert_source_target(&self, display: CharPos, offset: usize) -> Result<UndoTarget> {
         if self
             .spans
             .boundary_spans(display)
             .any(|span| span.range.is_empty())
         {
-            UndoTarget::Source {
+            Ok(UndoTarget::Source {
                 offset,
                 bias: Bias::After,
-            }
+            })
         } else {
             self.source_target_at(display, offset)
         }
@@ -432,22 +442,29 @@ impl Buffer {
         let end_offset = self.source_of_display(display.end)?.get();
         let start = SourcePos::new(offset);
         let end = SourcePos::new(end_offset);
+        let start_before =
+            projection.display_of_source_biased(start, Bias::Before) == Some(display.start);
+        let end_before =
+            projection.display_of_source_biased(end, Bias::Before) == Some(display.end);
+        let start_after =
+            projection.display_of_source_biased(start, Bias::After) == Some(display.start);
+        let end_after = projection.display_of_source_biased(end, Bias::After) == Some(display.end);
         let bias = if self
             .spans
             .boundary_spans(display.start)
             .any(|span| span.range.is_empty())
         {
             Bias::After
-        } else if projection.display_of_source_biased(start, Bias::Before) == Some(display.start)
-            && projection.display_of_source_biased(end, Bias::Before) == Some(display.end)
-        {
+        } else if start_before && end_before {
             Bias::Before
-        } else if projection.display_of_source_biased(start, Bias::After) == Some(display.start)
-            && projection.display_of_source_biased(end, Bias::After) == Some(display.end)
-        {
+        } else if start_after && end_after {
+            Bias::After
+        } else if start_before {
+            Bias::Before
+        } else if start_after {
             Bias::After
         } else {
-            Bias::Before
+            return None;
         };
         Some(SegmentTarget::Source { offset, bias })
     }
@@ -534,9 +551,7 @@ impl Buffer {
         }
         match region {
             Region::Real => {
-                if self.spans.strictly_containing(start).is_some()
-                    || self.spans.strictly_containing(end).is_some()
-                {
+                if self.spans.contains_strictly(start) || self.spans.contains_strictly(end) {
                     return Err(CoreError::RegionMismatch);
                 }
                 let Some(start) = self.real_of_display(start) else {
@@ -584,7 +599,7 @@ impl Buffer {
                 Ok((span.range.start + start, span.range.start + end))
             }
             Region::Real => {
-                if self.spans.strictly_containing(pos).is_some() {
+                if self.spans.contains_strictly(pos) {
                     return Err(CoreError::RegionMismatch);
                 }
                 let offset = self.real_of_display(pos).ok_or(CoreError::RegionMismatch)?;
@@ -645,22 +660,22 @@ impl Buffer {
         if start > end || end.get() > self.source_len() {
             return Err(CoreError::RegionMismatch);
         }
+        let projection = self.projection();
         for span in self.spans.iter() {
-            let Some(hidden) = span.kind.hidden() else {
+            if span.kind.hidden().is_none() {
+                continue;
+            }
+            let Some(range) = projection.source_range_of_span(span.id) else {
                 continue;
             };
-            let Some(hidden_start) = self.source_of_display(span.range.start) else {
-                continue;
-            };
-            let hidden_end = hidden_start + hidden.chars().count();
-            if start < hidden_end && end > hidden_start {
+            if start < range.end && end > range.start {
                 return Err(CoreError::RegionMismatch);
             }
         }
-        let start = self
+        let start = projection
             .display_of_source(start)
             .ok_or(CoreError::RegionMismatch)?;
-        let end = self
+        let end = projection
             .display_of_source(end)
             .ok_or(CoreError::RegionMismatch)?;
         if start > end {
@@ -722,25 +737,26 @@ impl Buffer {
         if inserted == 0 {
             return Ok(pos);
         }
-        let point_before = self.cursor_target(self.point, self.point_region);
+        let point_before = self.cursor_target(self.point, self.point_region)?;
         let region_before = self.point_region;
         match region {
             Region::Real => {
                 self.ensure_source_writable()?;
-                if self.spans.strictly_containing(pos).is_some() {
+                if self.spans.contains_strictly(pos) {
                     return Err(CoreError::RegionMismatch);
                 }
                 let source = self
                     .source_insert_offset(pos)
                     .ok_or(CoreError::RegionMismatch)?;
-                let target = self.insert_source_target(pos, source);
-                self.raw_insert(pos, text, Bias::After);
+                let target = self.insert_source_target(pos, source)?;
+                self.raw_insert(pos, text, GapInsertion::Bias(Bias::After));
+                let point_after = self.cursor_target(self.point, self.point_region)?;
                 self.undo.record(
                     target,
                     text,
                     "",
                     point_before,
-                    self.cursor_target(self.point, self.point_region),
+                    point_after,
                     region_before,
                     self.point_region,
                 );
@@ -759,12 +775,13 @@ impl Buffer {
                 }
                 let offset = pos - span.range.start;
                 self.raw_insert_virtual(id, pos, text)?;
+                let point_after = self.cursor_target(self.point, self.point_region)?;
                 self.undo.record(
                     UndoTarget::Virtual { span: id, offset },
                     text,
                     "",
                     point_before,
-                    self.cursor_target(self.point, self.point_region),
+                    point_after,
                     region_before,
                     self.point_region,
                 );
@@ -799,7 +816,7 @@ impl Buffer {
         {
             self.ensure_virtual_writable()?;
         }
-        Ok(self.commit_delete(segments))
+        self.commit_delete(segments)
     }
 
     pub fn delete_region(
@@ -821,9 +838,7 @@ impl Buffer {
         match region {
             Region::Real => {
                 self.ensure_source_writable()?;
-                if self.spans.strictly_containing(start).is_some()
-                    || self.spans.strictly_containing(end).is_some()
-                {
+                if self.spans.contains_strictly(start) || self.spans.contains_strictly(end) {
                     return Err(CoreError::RegionMismatch);
                 }
                 let segments: Vec<DeleteSegment> = self
@@ -831,7 +846,7 @@ impl Buffer {
                     .into_iter()
                     .filter(|segment| matches!(segment.target, SegmentTarget::Source { .. }))
                     .collect();
-                Ok(self.commit_delete(segments))
+                self.commit_delete(segments)
             }
             Region::Virtual(id) => {
                 self.ensure_virtual_writable()?;
@@ -854,7 +869,7 @@ impl Buffer {
                     },
                     removed,
                 };
-                Ok(self.commit_delete(vec![segment]))
+                self.commit_delete(vec![segment])
             }
         }
     }
@@ -862,7 +877,7 @@ impl Buffer {
     fn delete_segments(&self, start: CharPos, end: CharPos) -> Result<Vec<DeleteSegment>> {
         let mut segments = Vec::new();
         let mut cursor = start;
-        for span in self.spans.overlapping(start, end) {
+        for span in self.spans.overlapping_live(start, end) {
             let segment_start = cursor.max(span.range.start);
             if cursor < segment_start {
                 let display = CharRange::new(cursor, segment_start);
@@ -910,11 +925,11 @@ impl Buffer {
         Ok(segments)
     }
 
-    fn commit_delete(&mut self, segments: Vec<DeleteSegment>) -> String {
+    fn commit_delete(&mut self, segments: Vec<DeleteSegment>) -> Result<String> {
         if segments.is_empty() {
-            return String::new();
+            return Ok(String::new());
         }
-        let point_before = self.cursor_target(self.point, self.point_region);
+        let point_before = self.cursor_target(self.point, self.point_region)?;
         let region_before = self.point_region;
         for segment in segments.iter().rev() {
             match segment.target {
@@ -926,7 +941,7 @@ impl Buffer {
                 }
             }
         }
-        let point_after = self.cursor_target(self.point, self.point_region);
+        let point_after = self.cursor_target(self.point, self.point_region)?;
         let region_after = self.point_region;
         for segment in segments.iter().rev() {
             let target = match segment.target {
@@ -943,10 +958,10 @@ impl Buffer {
                 region_after,
             );
         }
-        segments
+        Ok(segments
             .iter()
             .map(|segment| segment.removed.as_str())
-            .collect()
+            .collect())
     }
 
     /// Provider operation: insert display-only text and annotate it. Bypasses
@@ -969,7 +984,7 @@ impl Buffer {
         if inserted == 0 {
             return Err(VirtualError::EmptyInsert.into());
         }
-        if self.spans.strictly_containing(at).is_some() {
+        if self.spans.contains_strictly(at) {
             return Err(CoreError::RegionMismatch);
         }
         let spec = SpanSpec::insert(CharRange::new(at, at + inserted), face, access);
@@ -1002,11 +1017,11 @@ impl Buffer {
         }
         let start = self
             .spans
-            .display_of_source_biased_for(source_start, Bias::Before, display_len)
+            .display_of_source_biased_live(source_start, Bias::Before, display_len)
             .ok_or(CoreError::RegionMismatch)?;
         let end = self
             .spans
-            .display_of_source_biased_for(source_end, Bias::Before, display_len)
+            .display_of_source_biased_live(source_end, Bias::Before, display_len)
             .ok_or(CoreError::RegionMismatch)?;
         if start > end {
             return Err(CoreError::RegionMismatch);
@@ -1017,7 +1032,7 @@ impl Buffer {
         let mut absorbed = Vec::new();
         let mut hidden = String::with_capacity(source_end.get() - source_start.get());
         let mut cursor = start;
-        for span in self.spans.overlapping(start, end) {
+        for span in self.spans.overlapping_live(start, end) {
             if span.is_insert() && start <= span.range.start && span.range.end <= end {
                 hidden.push_str(
                     &self
@@ -1040,8 +1055,7 @@ impl Buffer {
             access,
         );
         let new_len = self.len() - (end - start) + inserted;
-        self.spans
-            .validate_add_ignoring(&spec, new_len, &absorbed)?;
+        self.spans.validate_replace(&spec, new_len, start)?;
         let id = self.spans.reserve_id()?;
         for id in absorbed {
             self.spans.remove(id);
@@ -1057,6 +1071,17 @@ impl Buffer {
     /// text itself is unchanged.
     pub fn remove_span(&mut self, id: SpanId) -> Result<()> {
         self.ensure_virtual_writable()?;
+        let hidden_source_start = match self.spans.get(id) {
+            Some(span) if matches!(span.kind, SpanKind::Replace { .. }) => Some(
+                self.projection()
+                    .source_range_of_span(id)
+                    .ok_or(CoreError::StaleUndoTarget)?
+                    .start
+                    .get(),
+            ),
+            Some(_) => None,
+            None => return Err(VirtualError::UnknownSpan(id.get()).into()),
+        };
         let span = self
             .spans
             .remove(id)
@@ -1067,7 +1092,13 @@ impl Buffer {
             }
             SpanKind::Replace { hidden } => {
                 self.provider_delete_display(span.range.start, span.range.end);
-                self.provider_insert_display(span.range.start, &hidden, Bias::Before);
+                let source_offset = hidden_source_start.ok_or(CoreError::StaleUndoTarget)?;
+                self.provider_insert_display_at_source(
+                    span.range.start,
+                    &hidden,
+                    source_offset,
+                    Bias::Before,
+                )?;
             }
         }
         Ok(())
@@ -1136,6 +1167,35 @@ impl Buffer {
         self.version = self.version.wrapping_add(1);
     }
 
+    fn provider_insert_display_at_source(
+        &mut self,
+        pos: CharPos,
+        text: &str,
+        source_offset: usize,
+        bias: Bias,
+    ) -> Result<()> {
+        let inserted = text.chars().count();
+        if inserted == 0 {
+            return Ok(());
+        }
+        let source_at_pos = self
+            .projection()
+            .source_of_display(pos)
+            .ok_or(CoreError::RegionMismatch)?
+            .get();
+        self.rope.insert(pos.get(), text);
+        self.markers.after_insert(pos, inserted);
+        self.overlays.after_insert(pos, inserted);
+        self.spans
+            .after_insert_gap_split(pos, inserted, source_at_pos, source_offset, bias);
+        if pos < self.point {
+            self.point += inserted;
+        }
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
+        Ok(())
+    }
+
     fn provider_delete_display(&mut self, start: CharPos, end: CharPos) {
         if start >= end {
             return;
@@ -1193,12 +1253,21 @@ impl Buffer {
         Ok(())
     }
 
-    fn raw_insert(&mut self, pos: CharPos, text: &str, bias: Bias) {
+    fn raw_insert(&mut self, pos: CharPos, text: &str, insertion: GapInsertion) {
         let inserted = text.chars().count();
         self.rope.insert(pos.get(), text);
         self.markers.after_insert(pos, inserted);
         self.overlays.after_insert(pos, inserted);
-        self.spans.after_insert_gap(pos, inserted, bias);
+        match insertion {
+            GapInsertion::Bias(bias) => self.spans.after_insert_gap(pos, inserted, bias),
+            GapInsertion::Source {
+                offset,
+                source_at_pos,
+                bias,
+            } => self
+                .spans
+                .after_insert_gap_split(pos, inserted, source_at_pos, offset, bias),
+        }
         if pos <= self.point {
             self.point += inserted;
         }
@@ -1406,7 +1475,20 @@ impl Buffer {
                     .projection()
                     .display_of_source_biased(SourcePos::new(offset), bias)
                     .ok_or(CoreError::StaleUndoTarget)?;
-                self.raw_insert(point, text, bias);
+                let source_at_pos = self
+                    .projection()
+                    .source_of_display(point)
+                    .ok_or(CoreError::StaleUndoTarget)?
+                    .get();
+                self.raw_insert(
+                    point,
+                    text,
+                    GapInsertion::Source {
+                        offset,
+                        source_at_pos,
+                        bias,
+                    },
+                );
                 Ok(())
             }
             UndoTarget::Virtual { span, offset } => {
@@ -3185,6 +3267,203 @@ mod tests {
             Err(CoreError::Virtual(VirtualError::Overlap { .. }))
         ));
         assert!(!other.exists());
+    }
+
+    #[test]
+    fn undo_restores_source_between_two_zero_width_replace_spans() {
+        let dir = crate::test_support::dir("buffer-two-zero-width");
+        let path = dir.join("doc.txt");
+        fs::write(&path, "abcdef").unwrap();
+        let mut buffer = Buffer::open(&path).unwrap();
+        let first = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(2),
+                "",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+        let second = buffer
+            .add_replace_span(
+                SourcePos::new(3),
+                SourcePos::new(4),
+                "",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "acef");
+        assert_eq!(buffer.source_text(), "abcdef");
+
+        buffer.undo_boundary();
+        buffer.delete_region(p(0), p(4), Region::Real).unwrap();
+        assert_eq!(buffer.text(), "");
+        assert_eq!(buffer.source_text(), "bd");
+        assert_eq!(
+            buffer.spans.get(first).unwrap().range,
+            CharRange::new(p(0), p(0))
+        );
+        assert_eq!(
+            buffer.spans.get(second).unwrap().range,
+            CharRange::new(p(0), p(0))
+        );
+
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "acef");
+        assert_eq!(buffer.source_text(), "abcdef");
+        assert_eq!(
+            buffer.spans.get(first).unwrap().range,
+            CharRange::new(p(1), p(1))
+        );
+        assert_eq!(
+            buffer.spans.get(second).unwrap().range,
+            CharRange::new(p(2), p(2))
+        );
+        buffer.save().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "abcdef");
+
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "");
+        assert_eq!(buffer.source_text(), "bd");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "acef");
+        assert_eq!(buffer.source_text(), "abcdef");
+    }
+
+    #[test]
+    fn undo_deleted_insert_span_with_zero_width_replace_keeps_spans_ordered() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let insert = buffer
+            .add_insert_span(p(1), "XX", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.undo_boundary();
+        buffer
+            .delete_region(p(1), p(3), Region::Virtual(insert))
+            .unwrap();
+        let replace = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(2),
+                "",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "acd");
+
+        buffer.undo().unwrap().unwrap();
+
+        assert_eq!(buffer.text(), "aXXcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.spans.first_overlap(), None);
+        assert_eq!(
+            buffer.spans.get(insert).unwrap().range,
+            CharRange::new(p(1), p(3))
+        );
+        assert_eq!(
+            buffer.spans.get(replace).unwrap().range,
+            CharRange::new(p(3), p(3))
+        );
+    }
+
+    #[test]
+    fn growing_zero_width_replace_with_tombstone_keeps_spans_ordered() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let replace = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(2),
+                "",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+        let insert = buffer
+            .add_insert_span(p(1), "XX", None, VirtualAccess::Editable)
+            .unwrap();
+        buffer.undo_boundary();
+        buffer
+            .delete_region(p(1), p(3), Region::Virtual(insert))
+            .unwrap();
+        buffer
+            .insert_region(p(1), "Q", Region::Virtual(replace))
+            .unwrap();
+        buffer
+            .insert_region(p(2), "Z", Region::Virtual(insert))
+            .unwrap();
+
+        assert_eq!(buffer.text(), "aQZcd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(buffer.spans.first_overlap(), None);
+        assert_eq!(
+            buffer.spans.get(replace).unwrap().range,
+            CharRange::new(p(1), p(2))
+        );
+        assert_eq!(
+            buffer.spans.get(insert).unwrap().range,
+            CharRange::new(p(2), p(3))
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_keep_adjacent_replace_and_insert_anchors() {
+        let mut buffer = Buffer::from_text("t", "abcd");
+        let replace = buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(3),
+                "R",
+                None,
+                VirtualAccess::Editable,
+            )
+            .unwrap();
+        let insert = buffer
+            .add_insert_span(p(2), "VV", None, VirtualAccess::Editable)
+            .unwrap();
+        assert_eq!(buffer.text(), "aRVVd");
+        assert_eq!(buffer.source_text(), "abcd");
+
+        buffer.undo_boundary();
+        buffer.delete_region(p(0), p(5), Region::Real).unwrap();
+        assert_eq!(buffer.text(), "RVV");
+        assert_eq!(buffer.source_text(), "bc");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "aRVVd");
+        assert_eq!(buffer.source_text(), "abcd");
+        assert_eq!(
+            buffer.spans.get(replace).unwrap().range,
+            CharRange::new(p(1), p(2))
+        );
+        assert_eq!(
+            buffer.spans.get(insert).unwrap().range,
+            CharRange::new(p(2), p(4))
+        );
+
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "RVV");
+        assert_eq!(buffer.source_text(), "bc");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "aRVVd");
+        assert_eq!(buffer.source_text(), "abcd");
+
+        buffer.insert_region(p(4), "Q", Region::Real).unwrap();
+        assert_eq!(buffer.text(), "aRVVQd");
+        assert_eq!(buffer.source_text(), "abcQd");
+        buffer.undo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "aRVVd");
+        assert_eq!(buffer.source_text(), "abcd");
+        buffer.redo().unwrap().unwrap();
+        assert_eq!(buffer.text(), "aRVVQd");
+        assert_eq!(buffer.source_text(), "abcQd");
+        assert_eq!(
+            buffer.spans.get(replace).unwrap().range,
+            CharRange::new(p(1), p(2))
+        );
+        assert_eq!(
+            buffer.spans.get(insert).unwrap().range,
+            CharRange::new(p(2), p(4))
+        );
     }
 
     #[test]
