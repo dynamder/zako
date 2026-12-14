@@ -574,6 +574,64 @@ fn raw_eval_primitives_are_guarded() {
 }
 
 #[test]
+fn require_builtin_and_reader_entries_are_guarded() {
+    let script = root()
+        .join("target")
+        .join(format!("issue23-require-guard-{}.scm", std::process::id()));
+    let deep = "(string-append (make-string 100000 #\\') \"1\")";
+    for (label, source) in [
+        (
+            "require-base",
+            format!("(require-builtin steel/base)\n(eval-string {deep})\n"),
+        ),
+        (
+            "require-meta",
+            format!("(require-builtin steel/meta)\n(eval-string {deep})\n"),
+        ),
+        ("global-read-bang", format!("(read! {deep})\n")),
+        (
+            "global-read",
+            format!("(read (open-input-string {deep}))\n"),
+        ),
+    ] {
+        fs::write(&script, source).expect("write guard fixture");
+        let mut command = zako();
+        command
+            .args(["--load", script.to_string_lossy().as_ref()])
+            .env("STEEL_HOME", root().join("target/steel-home"));
+        let output = run_command_with_timeout(&mut command, label, Duration::from_secs(30));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("overflowed its stack"),
+            "{label} aborted the editor:\n{stderr}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{label}:\n{stderr}");
+        assert!(
+            stderr.contains("source nests 100000 levels deep"),
+            "{label} did not report the depth guard error:\n{stderr}"
+        );
+    }
+    let _ = fs::remove_file(&script);
+
+    let daemon = TestDaemon::start(&root(), "23-require-builtin");
+    let client = connect(&daemon.endpoint, ClientRole::Cli);
+    for (id, module) in [(1, "steel/base"), (2, "steel/meta")] {
+        let source = format!("(require-builtin {module})\n(eval-string {deep})");
+        let text = match try_eval(&client, id, &source) {
+            Ok(text) | Err(text) => text,
+        };
+        assert!(
+            text.contains("source nests 100000 levels deep"),
+            "daemon require-builtin {module} bypassed the depth guard: {text}"
+        );
+    }
+    assert_eq!(eval(&client, 3, "(+ 1 2)"), "3");
+    let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+        .expect("daemon must still answer a liveness probe");
+    assert_eq!(pid, daemon.pid());
+}
+
+#[test]
 fn tui_quit_interrupts_a_blocked_native_sleep() {
     let mut daemon = TestDaemon::start(&root(), "quit-sleep");
     let tui = connect(&daemon.endpoint, ClientRole::Tui);
