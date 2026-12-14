@@ -9,7 +9,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::key_to_u64;
 
 use super::register::prim;
-use super::{core_err, io_err, s, vector};
+use super::{core_err, err, io_err, s, vector};
 use crate::runtime::Runtime;
 
 fn absolute(path: &str, cwd: &Path) -> PathBuf {
@@ -44,6 +44,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%file-directory?", |path: String| -> bool {
         Path::new(&path).is_dir()
     });
+    engine.register_fn(
+        "%ensure-file-depth",
+        |path: String| -> Result<bool, SteelErr> {
+            crate::engine::ensure_file_depth(Path::new(&path)).map_err(err)?;
+            Ok(true)
+        },
+    );
     engine.register_fn(
         "%make-directory",
         |path: String| -> Result<bool, SteelErr> {

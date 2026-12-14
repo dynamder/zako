@@ -36,6 +36,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%quit?", |rt| move || -> bool { rt.is_quit() });
+    engine.register_fn(
+        "%ensure-eval-depth",
+        |source: String| -> Result<bool, steel::SteelErr> {
+            crate::engine::ensure_eval_depth(&source).map_err(err)?;
+            Ok(true)
+        },
+    );
     engine.register_fn("%version", || -> String {
         zako_protocol::VERSION.to_string()
     });

@@ -102,6 +102,14 @@ fn issue_29_oversized_eval_reply_does_not_hang_the_client() {
     let pid = zako_protocol::probe_daemon(&daemon.endpoint)
         .expect("daemon must still answer a liveness probe");
     assert_eq!(pid, daemon.pid());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !client.is_stopped() {
+        assert!(
+            Instant::now() < deadline,
+            "oversized reply did not close the connection/remove the route"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -162,6 +170,24 @@ fn issue_49_quit_interrupts_a_spinning_eval() {
 }
 
 #[test]
+fn tui_quit_during_a_large_eval_source_ends_the_session() {
+    let mut daemon = TestDaemon::start(&root(), "large-source-quit");
+    let tui = connect(&daemon.endpoint, ClientRole::Tui);
+    let cli = connect(&daemon.endpoint, ClientRole::Cli);
+    let mut source = " ".repeat(25 * 1024 * 1024);
+    source.push_str("(let loop () (loop))");
+    cli.send(ClientMessage::Eval { id: 1, source });
+    std::thread::sleep(Duration::from_millis(250));
+    tui.send(ClientMessage::Quit);
+    assert!(
+        daemon.wait_exit(Duration::from_secs(8)),
+        "a TUI Quit arriving while the owner handled a large eval source was dropped; daemon \
+         log:\n{}",
+        daemon.log()
+    );
+}
+
+#[test]
 fn issue_70_reattach_does_not_leak_private_buffers() {
     let daemon = TestDaemon::start(&root(), "70");
     let client = connect(&daemon.endpoint, ClientRole::Cli);
@@ -208,73 +234,192 @@ fn issue_71_unattached_quit_does_not_end_the_session() {
 fn issue_72_rejected_tui_reattach_is_not_a_zombie() {
     let daemon = TestDaemon::start(&root(), "72");
     let _tui = connect(&daemon.endpoint, ClientRole::Tui);
-    let client = connect(&daemon.endpoint, ClientRole::Cli);
-    client.send(ClientMessage::Attach {
-        role: ClientRole::Tui,
-        cwd: root(),
-        name: "second-tui".to_string(),
-    });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut status = None;
-    while Instant::now() < deadline {
-        match client.recv_timeout(Duration::from_millis(50)) {
-            Some(ServerMessage::Status(text)) => {
-                status = Some(text);
-                break;
-            }
-            Some(_) => {}
-            None => {}
-        }
-    }
-    let status = status.expect("rejected TUI Attach did not report a Status");
+    let mut stream = TcpStream::connect(daemon.address()).expect("connect raw client");
+    let _ = send_raw(
+        &mut stream,
+        &ClientEnvelope {
+            session: SessionId(0),
+            client: None,
+            body: ClientMessage::Attach {
+                role: ClientRole::Tui,
+                cwd: root(),
+                name: "second-tui".to_string(),
+            },
+        },
+    );
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .expect("set timeout");
+    let envelope: zako_protocol::ServerEnvelope =
+        zako_protocol::transport::read_frame(&mut stream).expect("read rejection status");
+    let status = match envelope.body {
+        ServerMessage::Status(status) => status,
+        other => panic!("rejected TUI Attach did not report a Status: {other:?}"),
+    };
     assert!(
         status.contains("only one TUI"),
         "unexpected rejection status: {status}"
     );
 
-    client.send(ClientMessage::Eval {
-        id: 1,
-        source: "(+ 1 2)".to_string(),
-    });
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match client.recv_timeout(Duration::from_millis(50)) {
-            Some(ServerMessage::Reply { id: 1, .. }) | Some(ServerMessage::Status(_)) => return,
-            Some(_) => {}
-            None => {}
+    let _ = send_raw(
+        &mut stream,
+        &ClientEnvelope {
+            session: SessionId(0),
+            client: None,
+            body: ClientMessage::Eval {
+                id: 1,
+                source: "(+ 1 2)".to_string(),
+            },
+        },
+    );
+    let mut byte = [0u8; 1];
+    match std::io::Read::read(&mut stream, &mut byte) {
+        Ok(0) => {}
+        Ok(_) => panic!("a rejected TUI connection received more data instead of EOF"),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            panic!("a rejected TUI connection stayed open without being closed: {error}");
         }
-        if client.is_stopped() {
-            return;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "a rejected TUI Attach left a zombie connection: a later Eval got no reply and the \
-             socket stayed open (Probe still works). Expected the rejection to close the \
-             connection"
-        );
+        Err(_) => {}
     }
 }
 
 #[test]
 fn issue_23_deep_nesting_fails_cleanly() {
-    let source = format!("{}1{}", "(".repeat(1500), ")".repeat(1500));
+    let boundary = |depth: usize| format!("{}42{}", "(begin ".repeat(depth), ")".repeat(depth));
+
     let mut command = zako();
     command
-        .args(["--eval", &source])
+        .args(["--eval", &boundary(1024)])
         .env("STEEL_HOME", root().join("target/steel-home"));
     let output = run_command_with_timeout(
         &mut command,
-        "issue23-deep-nesting",
+        "issue23-boundary-1024",
+        Duration::from_secs(30),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "1024-level input was rejected:\n{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+
+    for depth in [1025usize, 1500] {
+        let mut command = zako();
+        command
+            .args(["--eval", &boundary(depth)])
+            .env("STEEL_HOME", root().join("target/steel-home"));
+        let output = run_command_with_timeout(
+            &mut command,
+            &format!("issue23-deep-{depth}"),
+            Duration::from_secs(30),
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("overflowed its stack"),
+            "deep source aborted the editor instead of returning an error:\n{stderr}"
+        );
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{depth}-level input did not fail cleanly:\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("source nests {depth} levels deep")),
+            "{depth}-level input was not rejected by the depth cap:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn issue_23_dynamic_eval_and_load_respect_the_depth_cap() {
+    let boundary = |depth: usize| format!("{}42{}", "(begin ".repeat(depth), ")".repeat(depth));
+    let accepted = format!("(eval-string \"{}\")", boundary(1024));
+    let mut command = zako();
+    command
+        .args(["--eval", &accepted])
+        .env("STEEL_HOME", root().join("target/steel-home"));
+    let output = run_command_with_timeout(
+        &mut command,
+        "issue23-dynamic-1024",
+        Duration::from_secs(30),
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "1024-level dynamic eval was rejected:\n{stderr}"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "42");
+
+    let rejected = format!("(eval-string \"{}\")", boundary(1025));
+    let mut command = zako();
+    command
+        .args(["--eval", &rejected])
+        .env("STEEL_HOME", root().join("target/steel-home"));
+    let output = run_command_with_timeout(
+        &mut command,
+        "issue23-dynamic-1025",
         Duration::from_secs(30),
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stderr.contains("overflowed its stack"),
-        "deep source aborted the editor instead of returning an error:\n{stderr}"
+        "deep dynamic eval aborted the editor:\n{stderr}"
     );
-    let code = output.status.code();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "1025-level dynamic eval did not fail cleanly:\n{stderr}"
+    );
     assert!(
-        matches!(code, Some(0) | Some(1)),
-        "deep source did not fail cleanly (exit {code:?}):\n{stderr}"
+        stderr.contains("source nests 1025 levels deep"),
+        "1025-level dynamic eval was not rejected by the depth cap:\n{stderr}"
     );
+
+    let daemon = TestDaemon::start(&root(), "23-dynamic");
+    let client = connect(&daemon.endpoint, ClientRole::Cli);
+    let deep_eval =
+        "(eval-string (string-append (make-string 50000 #\\() \"1\" (make-string 50000 #\\))))";
+    let text = match try_eval(&client, 1, deep_eval) {
+        Ok(text) | Err(text) => text,
+    };
+    assert!(
+        text.contains("source nests 50000 levels deep"),
+        "dynamic eval-string bypassed the depth cap: {text}"
+    );
+
+    let deep_file = root()
+        .join("target")
+        .join(format!("issue23-deep-{}.scm", std::process::id()));
+    std::fs::write(
+        &deep_file,
+        format!("{}1{}", "(".repeat(50000), ")".repeat(50000)),
+    )
+    .expect("write deep fixture");
+    let path = deep_file.to_string_lossy().replace('\\', "/");
+    for (id, source) in [
+        (2, format!("(load \"{path}\")")),
+        (3, format!("(load-scheme-file \"{path}\")")),
+        (4, format!("(require \"{path}\")")),
+    ] {
+        let text = match try_eval(&client, id, &source) {
+            Ok(text) | Err(text) => text,
+        };
+        assert!(
+            text.contains("source nests 50000 levels deep"),
+            "{source} bypassed the depth cap: {text}"
+        );
+    }
+    let _ = std::fs::remove_file(&deep_file);
+
+    assert_eq!(eval(&client, 5, "(eval-string \"(+ 1 2)\")"), "3");
+    let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+        .expect("daemon must still answer a liveness probe");
+    assert_eq!(pid, daemon.pid());
 }

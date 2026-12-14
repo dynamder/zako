@@ -48,7 +48,9 @@
   (with-handler
     (lambda (error)
       (error-message (string-append "Load error: " (value->string error))))
-    (load (expand-file-name path))
+    (let ((full (expand-file-name path)))
+      (%ensure-file-depth full)
+      (load full))
     (message (string-append "Loaded " path))))
 
 (provide

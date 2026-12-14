@@ -67,13 +67,13 @@ struct ClientState {
 - `ClientId` 由 daemon 分配，连接期间稳定。
 - 一个 session 最多一个 `Tui`；第二个 TUI 连接被拒绝。
 - CLI 可以多个。
-- CLI 只允许 `Eval`、`Query`、`Detach`、`Interrupt`；`Input`（含 resize）被拒绝，
-  编辑操作都通过 `Eval` 里的 Scheme 完成。
-- TUI 允许 `Input`（键、鼠标、paste、focus、resize）、`Query`、`Interrupt`、
-  `Detach`、`Quit`；`Eval` 被拒绝。
+- CLI 只允许 `Eval`、`Query`、`Probe`、`Detach`、`Interrupt`；`Input`（含 resize）
+  被拒绝，编辑操作都通过 `Eval` 里的 Scheme 完成。
+- TUI 允许 `Input`（键、鼠标、paste、focus、resize）、`Query`、`Probe`、
+  `Interrupt`、`Detach`、`Quit`；`Eval` 被拒绝。
 - 两种角色都可以 `Query`，但结果按可见性过滤。
-- 未 `Attach` 的连接发出的 `Eval`/`Input`/`Quit`/`Query` 一律被拒绝（错误或
-  `Status`），不进入命令循环，也不影响 session。
+- 未 `Attach` 的连接发出的 `Eval`/`Input`/`Quit`/`Query`/`Interrupt` 一律被拒绝
+  （错误或 `Status`），不进入命令循环，也不影响 session。
 - `Attach` 在一次附着中最多成功一次：已附着连接再次 `Attach` 返回 `Status` 并
   保持原角色与原 context buffer，不会创建新 buffer。
 - TUI 冲突导致 `Attach` 被拒绝时先回 `Status`，随后关闭该连接；in-process 没有
@@ -175,12 +175,13 @@ CLI 的 `Eval`：
 ```rust
 enum ClientMessage {
     Attach { role: ClientRole, cwd: PathBuf, name: String },
-    Input(InputEvent),              // TUI only
-    Resize { width: u16, height: u16 }, // TUI only
+    Input(InputEvent),                  // TUI only（含 resize）
     Eval { id: u64, source: String },   // CLI only
     Query { id: u64, query: Query },
     Interrupt,
+    Probe,
     Detach,
+    Quit,                               // TUI only
 }
 
 enum ServerMessage {
@@ -188,6 +189,7 @@ enum ServerMessage {
     Frame(Arc<FrameDisplay>),
     Reply { id: u64, result: QueryResult },
     Status(String),
+    Pong { pid: u32 },
     Detached,
 }
 ```
@@ -226,7 +228,11 @@ per-client writer thread
 - session 退出（已附着 TUI 的 `ClientMessage::Quit`，或 Scheme 里的 `C-x C-c`）
   结束 daemon 进程：连接关闭后所有客户端都看到 EOF 并停止，不会等永远不会到来的帧。
 - TUI 的 `Quit` 由 reader 线程直接置 quit 并中断 owner，因此正在自旋的 eval 不会
-  把整个 session 拖住。
+  把整个 session 拖住。owner 在启动 eval 前也会重新检查 quit，避免处理 Eval 消息
+  期间到达的 `Quit` 被漏掉。
+- 协议 `Eval`、动态 `eval`/`eval-string`、`load`/`load-scheme-file` 以及可静态解析
+  的 `require` 目标文件在编译前检查嵌套深度；超过 1024 层返回普通错误，不会因栈
+  溢出中断 owner。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。

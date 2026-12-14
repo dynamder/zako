@@ -150,36 +150,27 @@ impl Clients {
             .spawn(move || {
                 let mut reader = connection;
                 while let Ok(envelope) = read_frame::<_, ClientEnvelope>(&mut reader) {
-                    match &envelope.body {
-                        // Answered here, not by the owner, so liveness still
-                        // holds while a long command owns the session.
-                        ClientMessage::Probe => {
-                            let pong = ServerEnvelope {
-                                session: SessionId(0),
-                                body: ServerMessage::Pong {
-                                    pid: std::process::id(),
-                                },
-                            };
-                            let _ = outbound.send(RouteMessage::Message(pong));
-                            continue;
-                        }
-                        // Mirror the in-process client: only interrupt while
-                        // the owner is busy. An idle owner handles C-g as a key.
-                        ClientMessage::Interrupt => {
-                            if routes.role_of(id).is_some() && !waiting.load(Ordering::SeqCst) {
-                                interrupt();
-                            }
-                            continue;
-                        }
-                        // A TUI quit must unblock a spinning eval: the owner
-                        // cannot read its mailbox while Scheme is running.
-                        ClientMessage::Quit if routes.role_of(id) == Some(ClientRole::Tui) => {
-                            quit.store(true, Ordering::SeqCst);
-                            if !waiting.load(Ordering::SeqCst) {
-                                interrupt();
-                            }
-                        }
-                        _ => {}
+                    // Answered here, not by the owner, so liveness still
+                    // holds while a long command owns the session.
+                    if matches!(&envelope.body, ClientMessage::Probe) {
+                        let pong = ServerEnvelope {
+                            session: SessionId(0),
+                            body: ServerMessage::Pong {
+                                pid: std::process::id(),
+                            },
+                        };
+                        let _ = outbound.send(RouteMessage::Message(pong));
+                        continue;
+                    }
+                    if !handle_reader_message(
+                        &routes,
+                        &waiting,
+                        &quit,
+                        interrupt.as_ref(),
+                        id,
+                        &envelope.body,
+                    ) {
+                        continue;
                     }
                     let envelope = ClientEnvelope {
                         session: SessionId(0),
@@ -198,6 +189,38 @@ impl Clients {
                 routes.remove(id);
             })
             .expect("spawn daemon reader");
+    }
+}
+
+fn handle_reader_message(
+    routes: &ReplyRoutes,
+    waiting: &AtomicBool,
+    quit: &AtomicBool,
+    interrupt: &dyn Fn(),
+    id: ClientId,
+    body: &ClientMessage,
+) -> bool {
+    match body {
+        // Mirror the in-process client: only interrupt while
+        // the owner is busy. An idle owner handles C-g as a key.
+        ClientMessage::Interrupt => {
+            if routes.role_of(id).is_some() && !waiting.load(Ordering::SeqCst) {
+                interrupt();
+            }
+            false
+        }
+        ClientMessage::Detach => {
+            routes.clear_role(id);
+            true
+        }
+        // A TUI quit must unblock a spinning eval: the owner
+        // cannot read its mailbox while Scheme is running.
+        ClientMessage::Quit if routes.role_of(id) == Some(ClientRole::Tui) => {
+            quit.store(true, Ordering::SeqCst);
+            interrupt();
+            true
+        }
+        _ => true,
     }
 }
 
@@ -263,4 +286,74 @@ fn spawn_frame_publisher(render: Arc<RenderSlot>, routes: ReplyRoutes) {
             }
         })
         .expect("spawn frame publisher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn tui_route() -> (ReplyRoutes, ClientId) {
+        let routes = ReplyRoutes::new();
+        let (sender, _receiver) = unbounded();
+        let id = ClientId(7);
+        routes.register(id, sender);
+        routes.set_role(id, ClientRole::Tui);
+        (routes, id)
+    }
+
+    #[test]
+    fn tui_quit_interrupts_even_while_the_owner_is_waiting() {
+        let (routes, id) = tui_route();
+        let waiting = AtomicBool::new(true);
+        let quit = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let interrupt = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        };
+
+        let forwarded = handle_reader_message(
+            &routes,
+            &waiting,
+            &quit,
+            &interrupt,
+            id,
+            &ClientMessage::Quit,
+        );
+
+        assert!(forwarded);
+        assert!(quit.load(Ordering::SeqCst));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn detach_before_quit_clears_the_reader_role() {
+        let (routes, id) = tui_route();
+        let waiting = AtomicBool::new(true);
+        let quit = AtomicBool::new(false);
+        let calls = AtomicUsize::new(0);
+        let interrupt = || {
+            calls.fetch_add(1, Ordering::SeqCst);
+        };
+
+        assert!(handle_reader_message(
+            &routes,
+            &waiting,
+            &quit,
+            &interrupt,
+            id,
+            &ClientMessage::Detach,
+        ));
+        assert_eq!(routes.role_of(id), None);
+        assert!(handle_reader_message(
+            &routes,
+            &waiting,
+            &quit,
+            &interrupt,
+            id,
+            &ClientMessage::Quit,
+        ));
+        assert!(!quit.load(Ordering::SeqCst));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
 }

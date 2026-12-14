@@ -418,6 +418,13 @@ impl Runtime {
     }
 
     fn attach_client(&self, id: ClientId, role: ClientRole, cwd: PathBuf, _name: String) {
+        if self.clients.lock().contains_key(&id) {
+            self.send_to(
+                Some(id),
+                ServerMessage::Status("connection is already attached".to_string()),
+            );
+            return;
+        }
         let role_conflict = role == ClientRole::Tui
             && self
                 .clients
@@ -431,13 +438,6 @@ impl Runtime {
             );
             self.rejected.lock().insert(id);
             self.reply_routes.close(id);
-            return;
-        }
-        if self.clients.lock().contains_key(&id) {
-            self.send_to(
-                Some(id),
-                ServerMessage::Status("connection is already attached".to_string()),
-            );
             return;
         }
         let context = {
@@ -1015,5 +1015,30 @@ mod tests {
 
         assert_eq!(rt.client_role(Some(ClientId(1))), Some(ClientRole::Tui));
         assert_eq!(rt.client_role(Some(ClientId(2))), None);
+    }
+
+    #[test]
+    fn reattaching_with_a_conflicting_role_keeps_the_original_attachment() {
+        let (rt, reply_rx) = runtime_with_replies();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+        let context = rt.clients.lock().get(&ClientId(2)).expect("state").context;
+        while reply_rx.try_recv().is_ok() {}
+
+        attach(&rt, ClientId(2), ClientRole::Tui);
+
+        let envelope = reply_rx.try_recv().expect("reattach status");
+        match envelope.body {
+            ServerMessage::Status(message) => {
+                assert!(message.contains("already attached"), "{message}")
+            }
+            other => panic!("unexpected reply: {other:?}"),
+        }
+        assert_eq!(rt.client_role(Some(ClientId(2))), Some(ClientRole::Cli));
+        assert_eq!(
+            rt.clients.lock().get(&ClientId(2)).expect("state").context,
+            context
+        );
+        assert!(!rt.rejected.lock().contains(&ClientId(2)));
     }
 }

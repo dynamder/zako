@@ -122,8 +122,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
 TUI 与 CLI 都是 client：
 
 - 发送 `ClientMessage`：`Attach`、`Input`（仅 TUI）、`Eval`（仅 CLI）、`Query`、
-  `Interrupt`、`Detach`、`Quit`（仅 TUI）；
-- 接收 `ServerMessage`：`Attached`、`Frame`、`Reply`、`Status`、`Detached`。
+  `Interrupt`、`Probe`、`Detach`、`Quit`（仅 TUI）；
+- 接收 `ServerMessage`：`Attached`、`Frame`、`Reply`、`Status`、`Pong`、`Detached`。
 
 TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使用同一套消息，
 进程内只是换 transport 实现。

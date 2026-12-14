@@ -4,9 +4,9 @@
 mod issues_support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use issues_support::{root, run_command, run_script, script_command};
+use issues_support::{root, run_script};
 
 const FIXTURES: &str = "target/issues-files";
 
@@ -67,6 +67,10 @@ fn issue_35_unmodified_save_keeps_bytes() {
 #[cfg(windows)]
 #[test]
 fn issue_36_long_path_saves() {
+    use std::path::Path;
+
+    use issues_support::{run_command, script_command};
+
     let plain_root = root()
         .to_string_lossy()
         .trim_start_matches(r"\\?\")
