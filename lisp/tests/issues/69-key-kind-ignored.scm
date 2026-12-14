@@ -10,4 +10,10 @@
   (check "a press event inserts its character" "ayb" (buffer-text buffer))
   (handle-event (vector "key" "z" "repeat"))
   (check "a repeat event inserts its character" "ayzb" (buffer-text buffer))
+  (check "press triggers the keymap" #t
+         (key-triggers-command? (vector "key" "x" "press")))
+  (check "repeat triggers the keymap" #t
+         (key-triggers-command? (vector "key" "x" "repeat")))
+  (check "release does not trigger the keymap" #f
+         (key-triggers-command? (vector "key" "x" "release")))
   (kill-buffer-object buffer))

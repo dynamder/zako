@@ -7,6 +7,7 @@
 (require "vars.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "events.scm")
 (require "virtuals.scm")
 
 ;; #(mode direction query origin match failing wrapped error status)
@@ -378,15 +379,17 @@
                (isearch-safe-cleanup! buffer overlays origin)
                'aborted)
               ((string=? (vector-ref event 0) "key")
-               (let* ((key (vector-ref event 1))
-                      (next (isearch-transition state key))
-                      (ignored? (eq? next state))
-                      (next (if ignored? state next))
-                      (overlays (isearch-apply!
-                                 buffer overlays next
-                                 (if ignored? "Key ignored" #f))))
-                 (set-box! overlays-box overlays)
-                 (loop next overlays)))
+               (if (key-triggers-command? event)
+                   (let* ((key (vector-ref event 1))
+                          (next (isearch-transition state key))
+                          (ignored? (eq? next state))
+                          (next (if ignored? state next))
+                          (overlays (isearch-apply!
+                                     buffer overlays next
+                                     (if ignored? "Key ignored" #f))))
+                     (set-box! overlays-box overlays)
+                     (loop next overlays))
+                   (loop state overlays)))
               ((string=? (vector-ref event 0) "paste")
                (let* ((next (isearch-insert-text state (vector-ref event 1)))
                       (overlays (isearch-apply! buffer overlays next #f)))

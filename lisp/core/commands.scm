@@ -9,6 +9,7 @@
 (require "undo.scm")
 (require "files.scm")
 (require "modes.scm")
+(require "events.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "virtuals.scm")
@@ -108,9 +109,6 @@
              (if (and (not was-prefix) (self-insert-key key))
                  #t
                  (message (string-append key-string " is undefined"))))))))))
-
-(define (key-triggers-command? event)
-  (not (string=? (vector-ref event 2) "release")))
 
 (define (handle-event event)
   (let ((kind (vector-ref event 0)))
@@ -248,7 +246,7 @@
 
 (define (ensure-writable buffer)
   (if (buffer-read-only? buffer)
-      (error (string-downcase (buffer-protection-message buffer)))
+      (error (buffer-protection-message buffer))
       #t))
 
 (define (delete-char)
@@ -331,23 +329,30 @@
 ;; Emacs normalizes `this-command` after every kill; the command loop then
 ;; exposes it as `kill-region` to the next command, so any two kill commands
 ;; in a row append regardless of which commands they were.
-(define (kill-text text direction)
-  (ensure-writable (current-buffer))
+(define (record-kill text direction)
   (kill-store text direction)
   (set-box! *this-command* 'kill-region))
+
+(define (kill-text text direction)
+  (ensure-writable (current-buffer))
+  (record-kill text direction))
+
+(define (kill-delete buffer start end region direction)
+  (ensure-writable buffer)
+  (record-kill (delete-region-in buffer start end region) direction))
 
 (define (append-next-kill)
   (set-box! *this-command* 'kill-region)
   (message "If the next command is a kill, it will append"))
 
 (define (kill-region)
-  (ensure-writable (current-buffer))
   (let ((bounds (region)))
     (if bounds
         (let* ((start (car bounds))
                (end (car (cdr bounds)))
                (buffer (current-buffer))
-               (shared (point-region buffer)))
+               (shared (point-region buffer))
+               (direction (if (< (point) (mark)) 'backward 'forward)))
           (cond
             ((= start end)
              (message "Nothing to kill")
@@ -355,9 +360,7 @@
             ((not (equal? shared (%buffer-mark-region buffer)))
              (error "Region crosses virtual content"))
             (else
-             (kill-text (region-substring buffer start end shared)
-                        (if (< (point) (mark)) 'backward 'forward))
-             (delete-region-in buffer start end shared)
+             (kill-delete buffer start end shared direction)
              (%clear-buffer-mark! buffer)
              (message "Killed region"))))
         (message "No mark set"))))
@@ -392,8 +395,8 @@
             (start (point))
             (region (point-region buffer))
             (text (kill-ring-ref 0)))
-       (%set-buffer-mark! buffer start)
        (insert-region buffer start text region)
+       (%set-buffer-mark! buffer start)
        (set-box! *yank-session*
                  (vector buffer start (point) 0 text (kill-ring-version) region))))))
 
@@ -455,43 +458,37 @@
       ((= start max)
        (message "End of buffer"))
       ((and (< start end) (not (blank-text? tail)))
-       (kill-text tail 'forward)
-       (delete-region-in buffer start end region))
+       (kill-delete buffer start end region 'forward))
       ((< end max)
        (let* ((line-end (if (< (+ end 1) max) (+ end 1) max))
               (next (region-substring buffer end line-end region)))
          (if (string=? next "")
              (message "End of line")
-             (begin
-               (kill-text (region-substring buffer start line-end region) 'forward)
-               (delete-region-in buffer start line-end region)))))
+             (kill-delete buffer start line-end region 'forward))))
       (else
-       (kill-text tail 'forward)
-       (delete-region-in buffer start end region)))))
+       (kill-delete buffer start end region 'forward)))))
 
 (define (kill-word)
-  (ensure-writable (current-buffer))
   (let* ((buffer (current-buffer))
          (region (point-region buffer))
          (start (point)))
     (forward-word)
-    (if (= start (point))
-        (message "End of buffer")
-        (begin
-          (kill-text (region-substring buffer start (point) region) 'forward)
-          (delete-region-in buffer start (point) region)))))
+    (let ((end (point)))
+      (set-point-region! buffer start region)
+      (if (= start end)
+          (message "End of buffer")
+          (kill-delete buffer start end region 'forward)))))
 
 (define (backward-kill-word)
-  (ensure-writable (current-buffer))
   (let* ((buffer (current-buffer))
          (region (point-region buffer))
          (start (point)))
     (backward-word)
-    (if (= start (point))
-        (message "Beginning of buffer")
-        (begin
-          (kill-text (region-substring buffer (point) start region) 'backward)
-          (delete-region-in buffer (point) start region)))))
+    (let ((end (point)))
+      (set-point-region! buffer start region)
+      (if (= start end)
+          (message "Beginning of buffer")
+          (kill-delete buffer end start region 'backward)))))
 
 (define (open-line)
   (insert "\n"))
@@ -900,12 +897,12 @@
   backward-word backward-word-cross-region
   beginning-of-buffer beginning-of-line
   copy-region delete-backward-char delete-char
-  delete-other-windows discard-buffers-prompt eval-last-sexp
+  delete-other-windows discard-buffers-prompt ensure-writable eval-last-sexp
   execute-extended-command find-file
   backward-node describe-node forward-char forward-char-cross-region
   forward-node forward-word forward-word-cross-region
   handle-event handle-key indent-for-tab-command mark-node up-node
-  insert-file keyboard-quit kill-buffer kill-buffer-force kill-line
+  insert-file keyboard-quit kill-buffer kill-buffer-force kill-delete kill-line
   kill-region kill-store kill-text kill-word last-command load-file
   move-beginning-of-buffer move-beginning-of-line move-end-of-buffer
   move-end-of-line newline newline-and-indent next-line

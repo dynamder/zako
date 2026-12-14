@@ -33,9 +33,10 @@
 ## 3. 文件与依赖
 
 - `lisp/core/kill-ring.scm`：ring 数据与 API，只依赖 `util.scm`。
-- `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令。
+- `commands.scm`：`last-command` / `this-command` 跟踪、yank 会话、所有 kill/yank 命令；
+  `kill-delete` 先删除成功再用返回的文本写 ring，与其他 kill 命令共用合并规则。
 - `buffer.scm`：新增 `(mark)` 包装 `%buffer-mark`（无 mark 返回 `#f`），用于判断 kill 方向。
-- `scm.scm`：`kill-sexp` 调用 `kill-text`，与其他 kill 命令共用合并规则。
+- `scm.scm`：`kill-sexp` 通过 `kill-delete` 复用同一套删除与合并规则。
 - `init.scm`：`require "kill-ring.scm"` 并绑定 `M-y` / `M-d` / `M-Backspace` / `C-M-w`。
 
 加载顺序：`minibuffer → kill-ring → commands → … → scm`。

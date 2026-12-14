@@ -9,7 +9,7 @@ use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, CharRange, RealPos};
-use zako_core::{Bias, Buffer, Region};
+use zako_core::{Bias, Buffer, CoreError, Region};
 
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
@@ -140,15 +140,42 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let target = editor
                 .buffer(buffer_from_u64(buffer as u64))
                 .map_err(core_err)?;
-            let text = target
-                .region_substring(
-                    CharPos::new(start),
-                    CharPos::new(end),
-                    target.point_region(),
-                )
-                .map_err(core_err)?;
-            let length = text.chars().count();
-            match search::groups_at(&text, 0, length, &query, case_sensitive) {
+            if start > end || end > target.len() {
+                return Err(core_err(CoreError::BadRange {
+                    start,
+                    end,
+                    len: target.len(),
+                }));
+            }
+            let (text, start, end) = match target.point_region() {
+                Region::Real => {
+                    let start = target
+                        .real_of_display(CharPos::new(start))
+                        .ok_or_else(|| core_err(CoreError::RegionMismatch))?;
+                    let end = target
+                        .real_of_display(CharPos::new(end))
+                        .ok_or_else(|| core_err(CoreError::RegionMismatch))?;
+                    (target.real_text(), start.get(), end.get())
+                }
+                Region::Virtual(id) => {
+                    let span = target
+                        .spans
+                        .get(id)
+                        .ok_or_else(|| core_err(CoreError::StaleUndoTarget))?;
+                    if !span.access.enterable()
+                        || start < span.range.start.get()
+                        || end > span.range.end.get()
+                    {
+                        return Err(core_err(CoreError::RegionMismatch));
+                    }
+                    let text = target
+                        .span_text(id)
+                        .ok_or_else(|| core_err(CoreError::StaleUndoTarget))?;
+                    let offset = span.range.start.get();
+                    (text, start - offset, end - offset)
+                }
+            };
+            match search::groups_at(&text, start, end, &query, case_sensitive) {
                 Ok(Some(groups)) => Ok(vector(groups.into_iter().map(s).collect())),
                 Ok(None) => Ok(vector(Vec::new())),
                 Err(error) => Err(err(invalid_regexp_message(error))),

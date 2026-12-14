@@ -118,7 +118,7 @@
   (chapter "query-replace-internals" "替换实现" "query-replace-internals.md" 1
     (node "query-replace-internals" "替换实现" 1)
     (node "query-replace-internals/1-分层与实现" "1. 分层与实现" 9)
-    (node "query-replace-internals/2-point-推进" "2. point 推进" 48)
+    (node "query-replace-internals/2-point-推进" "2. point 推进" 49)
   )
   (chapter "kill-ring-internals" "kill ring 实现" "kill-ring-internals.md" 1
     (node "kill-ring-internals" "kill ring 实现" 1)

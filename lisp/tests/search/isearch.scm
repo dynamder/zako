@@ -113,5 +113,23 @@
   (check "zero-width match" (vector 0 0) (isearch-state-match s5))
   (check "zero-width repeat advances" (vector 3 3) (isearch-state-match s6)))
 
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "a\nb")
+(goto-char 0)
+
+(let* ((s0 (isearch-initial-state 'regexp 'forward 0))
+       (s1 (isearch-transition s0 "("))
+       (s2 (isearch-transition s1 "?"))
+       (s3 (isearch-transition s2 "m"))
+       (s4 (isearch-transition s3 ")"))
+       (s5 (isearch-transition s4 "^"))
+       (s6 (isearch-transition s5 "C-s"))
+       (s7 (isearch-transition s6 "C-s")))
+  (check "zero-width first match" (vector 0 0) (isearch-state-match s5))
+  (check "zero-width advances to next line" (vector 2 2) (isearch-state-match s6))
+  (check "zero-width wraps to an earlier match" (vector 0 0) (isearch-state-match s7))
+  (check "zero-width wrap is reported" #t (isearch-state-wrapped s7)))
+
 (check "C-M-s binding" 'isearch-forward-regexp (lookup-key-exact "C-M-s"))
 (check "C-M-r binding" 'isearch-backward-regexp (lookup-key-exact "C-M-r"))

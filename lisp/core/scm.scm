@@ -143,22 +143,22 @@
               #f)))))
 
 (define (indent-region)
-  (if (buffer-read-only? (current-buffer))
-      (message (buffer-protection-message (current-buffer)))
-      (let ((bounds (region)))
-        (if (not bounds)
-            (message "No region")
-            (let* ((start (car bounds))
-                   (end (car (cdr bounds)))
-                   (first (char-line start))
-                   (last (char-line end)))
-              (let loop ((line first))
-                (if (<= line last)
-                    (begin
-                      (goto-char (car (line-bounds line)))
-                      (scm-indent-line)
-                      (loop (+ line 1)))
-                    (message "Indented region"))))))))
+  (let ((bounds (region)))
+    (if (not bounds)
+        (message "No region")
+        (begin
+          (ensure-writable (current-buffer))
+          (let* ((start (car bounds))
+                 (end (car (cdr bounds)))
+                 (first (char-line start))
+                 (last (char-line end)))
+            (let loop ((line first))
+              (if (<= line last)
+                  (begin
+                    (goto-char (car (line-bounds line)))
+                    (scm-indent-line)
+                    (loop (+ line 1)))
+                  (message "Indented region"))))))))
 
 ; --- sexp and defun navigation ------------------------------------------
 
@@ -190,8 +190,7 @@
     (if (< end 0)
         (message "No sexp")
         (begin
-          (kill-text (buffer-substring start end) 'forward)
-          (delete-region start end)
+          (kill-delete (current-buffer) start end (point-region (current-buffer)) 'forward)
           (message "Killed sexp")))))
 
 (define (defun-bounds-at-point)
@@ -303,21 +302,20 @@
             #f))))
 
 (define (comment-dwim)
-  (if (buffer-read-only? (current-buffer))
-      (message (buffer-protection-message (current-buffer)))
-      (let* ((range (comment-line-range))
-             (first (car range))
-             (last (car (cdr range)))
-             (commented (lines-all-commented? first last)))
-        (let loop ((line first))
-          (if (<= line last)
-              (begin
-                (if commented
-                    (uncomment-line! line)
-                    (comment-line! line))
-                (loop (+ line 1)))
-              #f))
-        (message (if commented "Uncommented" "Commented")))))
+  (ensure-writable (current-buffer))
+  (let* ((range (comment-line-range))
+         (first (car range))
+         (last (car (cdr range)))
+         (commented (lines-all-commented? first last)))
+    (let loop ((line first))
+      (if (<= line last)
+          (begin
+            (if commented
+                (uncomment-line! line)
+                (comment-line! line))
+            (loop (+ line 1)))
+          #f))
+    (message (if commented "Uncommented" "Commented"))))
 
 ;; --- evaluation ----------------------------------------------------------
 
