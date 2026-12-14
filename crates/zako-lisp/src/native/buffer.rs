@@ -8,7 +8,7 @@ use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::BufferEditMode;
 use zako_core::encoding::Eol;
-use zako_core::ids::{buffer_from_u64, key_to_u64};
+use zako_core::ids::key_to_u64;
 use zako_core::marker::InsertionType;
 use zako_core::pos::CharPos;
 
@@ -16,18 +16,10 @@ use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
-fn id_of(value: usize) -> zako_core::BufferId {
-    buffer_from_u64(value as u64)
-}
-
 /// Resolve an id coming from Scheme, rejecting buffers the current viewer may
 /// not see. A guessed id must behave like an id that does not exist.
-pub(super) fn visible_buffer_id(rt: &Runtime, id: usize) -> Result<zako_core::BufferId, SteelErr> {
-    let buffer = id_of(id);
-    if !rt.buffer_visible_to_current(buffer) {
-        return Err(err("no such buffer"));
-    }
-    Ok(buffer)
+pub fn visible_buffer_id(rt: &Runtime, id: usize) -> Result<zako_core::BufferId, SteelErr> {
+    rt.visible_buffer_id(id).map_err(|_| err("no such buffer"))
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {

@@ -52,7 +52,19 @@ fn load_core_from(engine: &mut Engine, dir: &Path) -> Result<(), String> {
     // binds `eval` back to the native primitive. Re-install the wrapper once
     // the imports are done so user scripts and the event loop see it.
     load_module(engine, dir, "eval.scm")?;
+    scrub_client_eval_primitives(engine);
     Ok(())
+}
+
+fn scrub_client_eval_primitives(engine: &mut Engine) {
+    for name in [
+        "%client-eval-begin!",
+        "%client-eval-end!",
+        "%client-eval-result!",
+        "%client-eval-failed!",
+    ] {
+        engine.register_value(name, steel::SteelVal::Void);
+    }
 }
 
 fn capture_raw_eval_primitives(engine: &mut Engine) -> Result<(), String> {
@@ -154,35 +166,52 @@ fn ensure_required_files(
     base_dir: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
-    if !source.contains("require") {
+    if !source.contains("require") && !source.contains("(load") {
         return Ok(());
     }
-    let base = base_dir.unwrap_or_else(|| Path::new("."));
-    for raw in require_paths(source) {
-        let path = PathBuf::from(raw);
+    let base = base_dir.unwrap_or_else(|| Path::new(""));
+    for (directive, raw) in source_paths(source) {
+        let path = PathBuf::from(&raw);
         let candidate = if path.is_absolute() {
             path
         } else {
             base.join(path)
         };
-        if candidate.is_file() {
-            ensure_file_depth_inner(&candidate, visited)?;
+        match directive {
+            Directive::Require => {
+                if candidate.is_file() {
+                    ensure_file_depth_inner(&candidate, visited)?;
+                }
+            }
+            Directive::Load => {
+                if candidate.is_file() {
+                    ensure_file_depth_inner(&candidate, visited)?;
+                } else {
+                    ensure_readable_file(&candidate)?;
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn require_paths(source: &str) -> Vec<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Directive {
+    Require,
+    Load,
+}
+
+fn source_paths(source: &str) -> Vec<(Directive, String)> {
     struct Frame {
         first: bool,
-        require: bool,
-        inherited: bool,
+        directive: Option<Directive>,
+        inherited_require: bool,
     }
 
     let mut paths = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
     let mut chars = source.chars().peekable();
-    let active = |frames: &[Frame]| frames.iter().any(|frame| frame.inherited || frame.require);
+    let active_require = |frames: &[Frame]| frames.iter().any(|frame| frame.inherited_require);
 
     while let Some(ch) = chars.next() {
         match ch {
@@ -205,20 +234,29 @@ fn require_paths(source: &str) -> Vec<String> {
                 let text = read_string(&mut chars);
                 if let Some(frame) = frames.last_mut() {
                     frame.first = false;
-                }
-                if active(&frames) {
-                    paths.push(text);
+                    match frame.directive {
+                        Some(Directive::Require) | Some(Directive::Load) => {
+                            paths.push((frame.directive.expect("matched"), text));
+                        }
+                        None if frame.inherited_require => {
+                            paths.push((Directive::Require, text));
+                        }
+                        None => {}
+                    }
                 }
             }
             '(' | '[' => {
-                let inherited = active(&frames);
+                let inherit = active_require(&frames)
+                    || frames
+                        .last()
+                        .is_some_and(|frame| frame.directive == Some(Directive::Require));
                 if let Some(frame) = frames.last_mut() {
                     frame.first = false;
                 }
                 frames.push(Frame {
                     first: true,
-                    require: false,
-                    inherited,
+                    directive: None,
+                    inherited_require: inherit,
                 });
             }
             ')' | ']' => {
@@ -240,13 +278,26 @@ fn require_paths(source: &str) -> Vec<String> {
                     continue;
                 };
                 if frame.first {
-                    frame.require = atom == "require";
+                    frame.directive = match atom.as_str() {
+                        "require" => Some(Directive::Require),
+                        "load" => Some(Directive::Load),
+                        _ => None,
+                    };
                     frame.first = false;
                 }
             }
         }
     }
     paths
+}
+
+#[cfg(test)]
+fn require_paths(source: &str) -> Vec<String> {
+    source_paths(source)
+        .into_iter()
+        .filter(|(directive, _)| *directive == Directive::Require)
+        .map(|(_, path)| path)
+        .collect()
 }
 
 fn skip_block_comment(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {

@@ -24,12 +24,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             rt.poll_extensions();
             rt.commit();
             if rt.is_quit() {
-                return Ok(event_value(InputEvent::Quit));
+                return Ok(event_value(&rt, InputEvent::Quit));
             }
             // Async events are dispatched before the next input event, so
             // background work that already arrived is observed first.
             if let Ok(event) = rt.async_rx.try_recv() {
-                return Ok(event_value(event));
+                return Ok(event_value(&rt, event));
             }
             while let Ok(envelope) = rt.mailbox.try_recv() {
                 if let Some(event) = rt.handle_client(envelope) {
@@ -39,7 +39,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     } else {
                         event
                     };
-                    return Ok(event_value(event));
+                    return Ok(event_value(&rt, event));
                 }
             }
 
@@ -85,7 +85,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             } else {
                 event
             };
-            Ok(event_value(event))
+            Ok(event_value(&rt, event))
         }
     });
     prim(engine, &rt, "%post-async", |rt| {
@@ -94,26 +94,47 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%client-eval-begin!", |rt| {
-        move || -> Result<bool, SteelErr> { rt.begin_client_eval().map_err(err) }
+        move |token: String| -> Result<SteelVal, SteelErr> {
+            let token = eval_token(&token)?;
+            match rt.begin_client_eval(token).map_err(err)? {
+                Some(source) => Ok(s(source)),
+                None => Ok(SteelVal::BoolV(false)),
+            }
+        }
     });
     prim(engine, &rt, "%client-eval-end!", |rt| {
-        move || {
-            rt.end_client_eval();
+        move |token: String| -> Result<(), SteelErr> {
+            let token = eval_token(&token)?;
+            rt.end_client_eval(token).map_err(err)
         }
     });
     prim(engine, &rt, "%client-eval-result!", |rt| {
-        move |text: String| {
-            rt.reply_eval(QueryResult::Text(text));
+        move |token: String, text: String| -> Result<(), SteelErr> {
+            let token = eval_token(&token)?;
+            rt.reply_eval(token, QueryResult::Text(text)).map_err(err)
         }
     });
     prim(engine, &rt, "%client-eval-failed!", |rt| {
-        move |text: String| {
-            rt.reply_eval(QueryResult::Error(text));
+        move |token: String, text: String| -> Result<(), SteelErr> {
+            let token = eval_token(&token)?;
+            rt.reply_eval(token, QueryResult::Error(text)).map_err(err)
         }
     });
 }
 
-fn event_value(event: InputEvent) -> SteelVal {
+fn eval_token(token: &str) -> Result<u64, SteelErr> {
+    token
+        .parse()
+        .map_err(|_| err(format!("invalid eval event token: {token}")))
+}
+
+fn event_value(rt: &Runtime, event: InputEvent) -> SteelVal {
+    if let InputEvent::Async { topic, payload } = &event
+        && topic == "zako-client/eval"
+        && let Ok(token) = payload.parse::<u64>()
+    {
+        rt.mark_eval_notified(token);
+    }
     match event {
         InputEvent::Key(key) => {
             let kind = match key.kind {
@@ -154,11 +175,47 @@ mod tests {
     use std::time::Instant;
 
     use parking_lot::Mutex;
+    use steel::SteelVal;
     use zako_core::Editor;
     use zako_protocol::{
         ClientEnvelope, ClientId, ClientMessage, ClientRole, ReplyRoutes, SessionId,
     };
     use zako_render::RenderSlot;
+
+    #[test]
+    fn client_eval_lifecycle_primitives_are_not_global_procedures() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, _reply_rx) = crossbeam_channel::unbounded();
+        let runtime = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            ReplyRoutes::new(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        let mut engine = crate::engine::create_engine(&runtime);
+        crate::engine::load_core(&mut engine, None).expect("core from disk");
+        for name in [
+            "%client-eval-begin!",
+            "%client-eval-end!",
+            "%client-eval-result!",
+            "%client-eval-failed!",
+        ] {
+            let value = engine
+                .run(format!("(procedure? {name})"))
+                .expect("procedure check")
+                .pop()
+                .expect("one value");
+            assert_eq!(value, SteelVal::BoolV(false), "{name} is still exposed");
+            assert!(engine.run(format!("({name})")).is_err());
+        }
+    }
 
     #[test]
     fn quit_during_client_eval_handling_wins_over_starting_the_eval() {

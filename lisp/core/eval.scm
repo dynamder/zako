@@ -10,7 +10,11 @@
   (%raw-eval-string source))
 
 (define (load path)
-  (%raw-load path))
+  (let ((full (%load-path-enter! path)))
+    (dynamic-wind
+      (lambda () #t)
+      (lambda () (%raw-load full))
+      (lambda () (%load-path-leave!)))))
 
 (define (eval form)
   (cond

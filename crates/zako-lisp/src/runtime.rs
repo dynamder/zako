@@ -40,18 +40,28 @@ enum Attachment {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct EvalContext {
-    request: PendingRequest,
-    client: ClientId,
-    buffer: BufferId,
-    previous_client: Option<ClientId>,
-}
-
-/// Request waiting for the Scheme side to produce a reply.
-#[derive(Clone, Copy, Debug)]
 struct PendingRequest {
     id: u64,
     client: Option<ClientId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EvalContext {
+    token: u64,
+    request: PendingRequest,
+    client: ClientId,
+    buffer: BufferId,
+    replied: bool,
+}
+
+type OwnedTask = (Option<ClientId>, Arc<Task>);
+
+#[derive(Debug)]
+struct PendingEval {
+    token: u64,
+    request: PendingRequest,
+    source: String,
+    notified: bool,
 }
 
 pub struct Runtime {
@@ -80,28 +90,26 @@ pub struct Runtime {
     /// directory is resolved.
     doc_dir: Mutex<Option<PathBuf>>,
     /// Evals waiting for the command loop, in arrival order.
-    pending_eval: Mutex<VecDeque<PendingRequest>>,
-    /// Eval most recently taken from the queue; `reply_eval` targets it even
-    /// when context setup failed.
-    current_eval: Mutex<Option<PendingRequest>>,
+    pending_eval: Mutex<VecDeque<PendingEval>>,
+    /// Monotonic id source for eval events and contexts.
+    next_eval: AtomicU64,
     /// Clients whose attach was refused; every later message is ignored.
     rejected: Mutex<HashSet<ClientId>>,
     /// Monotonic id source for clients that did not bring their own id.
     next_client: AtomicU64,
     /// Connected clients and their private context buffers.
     clients: Mutex<HashMap<ClientId, ClientState>>,
-    /// Client whose message is currently being handled.
-    current_client: Mutex<Option<ClientId>>,
-    /// Active eval context. While set, `%current-buffer` resolves to it and
-    /// buffer-list is filtered for that client.
-    eval_context: Mutex<Option<EvalContext>>,
+    /// Active eval contexts, innermost last. Only an owner-driven event may
+    /// push one; primitives cannot pop or replace it with another client.
+    eval_contexts: Mutex<Vec<EvalContext>>,
+    load_paths: Mutex<Vec<PathBuf>>,
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
     tui_only_quit: AtomicBool,
-    /// Async work owned by the session. Handles stay here until awaited or
-    /// taken, so Scheme only ever sees ids.
-    tasks: Mutex<HashMap<u64, Arc<Task>>>,
+    /// Async work owned by the session, tagged with the viewer that spawned
+    /// it so another client cannot list, await, cancel or take its result.
+    tasks: Mutex<HashMap<u64, OwnedTask>>,
     next_task: AtomicU64,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
@@ -141,12 +149,12 @@ impl Runtime {
             cwd,
             doc_dir: Mutex::new(None),
             pending_eval: Mutex::new(VecDeque::new()),
-            current_eval: Mutex::new(None),
+            next_eval: AtomicU64::new(0),
             rejected: Mutex::new(HashSet::new()),
             next_client: AtomicU64::new(1),
             clients: Mutex::new(HashMap::new()),
-            current_client: Mutex::new(None),
-            eval_context: Mutex::new(None),
+            eval_contexts: Mutex::new(Vec::new()),
+            load_paths: Mutex::new(Vec::new()),
             interrupt_requested: AtomicBool::new(false),
             tui_only_quit: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
@@ -205,23 +213,24 @@ impl Runtime {
     pub fn start_task(&self, kind: impl Into<String>) -> (u64, Arc<Task>) {
         let id = self.next_task.fetch_add(1, Ordering::SeqCst) + 1;
         let task = Arc::new(Task::new(kind));
+        let owner = self.current_viewer();
         let mut tasks = self.tasks.lock();
         if tasks.len() >= 64 {
             let finished: Vec<u64> = tasks
                 .iter()
-                .filter(|(_, task)| task.status() != TaskStatus::Running)
+                .filter(|(_, (_, task))| task.status() != TaskStatus::Running)
                 .map(|(id, _)| *id)
                 .collect();
             for id in finished {
                 tasks.remove(&id);
             }
         }
-        tasks.insert(id, task.clone());
+        tasks.insert(id, (owner, task.clone()));
         (id, task)
     }
 
     pub fn finish_task(&self, id: u64, result: TaskResult) {
-        let task = self.tasks.lock().get(&id).cloned();
+        let task = self.tasks.lock().get(&id).map(|(_, task)| task.clone());
         if let Some(task) = task
             && task.finish(result)
         {
@@ -229,10 +238,16 @@ impl Runtime {
         }
     }
 
+    fn owned_task(&self, id: u64) -> Option<Arc<Task>> {
+        let tasks = self.tasks.lock();
+        let (owner, task) = tasks.get(&id)?;
+        (*owner == self.current_viewer()).then(|| task.clone())
+    }
+
     /// Wait for a task without reading input. Mirrors Emacs
     /// `accept-process-output`: the keyboard stays queued.
     pub fn await_task(&self, id: u64) -> Option<(String, WaitOutcome)> {
-        let task = self.tasks.lock().get(&id).cloned()?;
+        let task = self.owned_task(id)?;
         let kind = task.kind.clone();
         let outcome = task.wait(&self.interrupt_requested);
         self.tasks.lock().remove(&id);
@@ -240,7 +255,7 @@ impl Runtime {
     }
 
     pub fn take_task(&self, id: u64) -> Option<(String, TaskResult)> {
-        let task = self.tasks.lock().get(&id).cloned()?;
+        let task = self.owned_task(id)?;
         let kind = task.kind.clone();
         let result = task.take()?;
         self.tasks.lock().remove(&id);
@@ -248,17 +263,19 @@ impl Runtime {
     }
 
     pub fn cancel_task(&self, id: u64) {
-        if let Some(task) = self.tasks.lock().get(&id).cloned() {
+        if let Some(task) = self.owned_task(id) {
             task.cancel();
         }
     }
 
     pub fn task_list(&self) -> Vec<(u64, String, TaskStatus)> {
+        let viewer = self.current_viewer();
         let mut tasks: Vec<(u64, String, TaskStatus)> = self
             .tasks
             .lock()
             .iter()
-            .map(|(id, task)| (*id, task.kind.clone(), task.status()))
+            .filter(|(_, (owner, _))| *owner == viewer)
+            .map(|(id, (_, task))| (*id, task.kind.clone(), task.status()))
             .collect();
         tasks.sort_by_key(|(id, _, _)| *id);
         tasks
@@ -272,8 +289,6 @@ impl Runtime {
             client,
             body,
         } = envelope;
-        let previous = *self.current_client.lock();
-        *self.current_client.lock() = client;
 
         if let Some(id) = client
             && self.rejected.lock().contains(&id)
@@ -365,42 +380,41 @@ impl Runtime {
                 }
                 None
             }
-            ClientMessage::Eval { id, source } => {
-                // The eval handler installs its own context in
-                // `begin_client_eval`; restore the session's client until then.
-                *self.current_client.lock() = previous;
-                match attachment {
-                    Attachment::Attached(ClientRole::Cli) => {
-                        if let Err(message) = crate::engine::ensure_eval_depth(&source) {
-                            self.reply(client, id, QueryResult::Error(message));
-                            return None;
-                        }
-                        self.pending_eval
-                            .lock()
-                            .push_back(PendingRequest { id, client });
-                        Some(InputEvent::Async {
-                            topic: "zako-client/eval".to_string(),
-                            payload: source,
-                        })
+            ClientMessage::Eval { id, source } => match attachment {
+                Attachment::Attached(ClientRole::Cli) => {
+                    if let Err(message) = crate::engine::ensure_eval_depth(&source) {
+                        self.reply(client, id, QueryResult::Error(message));
+                        return None;
                     }
-                    Attachment::Attached(ClientRole::Tui) => {
-                        self.reply(
-                            client,
-                            id,
-                            QueryResult::Error("eval is CLI-only".to_string()),
-                        );
-                        None
-                    }
-                    Attachment::Unattached => {
-                        self.reply(
-                            client,
-                            id,
-                            QueryResult::Error("attach before evaluating".to_string()),
-                        );
-                        None
-                    }
+                    let token = self.next_eval.fetch_add(1, Ordering::SeqCst) + 1;
+                    self.pending_eval.lock().push_back(PendingEval {
+                        token,
+                        request: PendingRequest { id, client },
+                        source,
+                        notified: false,
+                    });
+                    Some(InputEvent::Async {
+                        topic: "zako-client/eval".to_string(),
+                        payload: token.to_string(),
+                    })
                 }
-            }
+                Attachment::Attached(ClientRole::Tui) => {
+                    self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("eval is CLI-only".to_string()),
+                    );
+                    None
+                }
+                Attachment::Unattached => {
+                    self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("attach before evaluating".to_string()),
+                    );
+                    None
+                }
+            },
         }
     }
 
@@ -484,38 +498,57 @@ impl Runtime {
         let _ = self.replies.send(envelope());
     }
 
-    /// Set up the private context for the eval whose client is pending.
+    /// Start the eval whose one-shot event token is `token`.
     ///
-    /// A client that detached between queueing the eval and starting it is
-    /// answered with an error instead of raising a command-loop error: the
-    /// session must survive stale protocol state.
-    pub fn begin_client_eval(&self) -> Result<bool, String> {
-        let Some(request) = self.pending_eval.lock().pop_front() else {
-            return Ok(false);
+    /// Only the owner-driven event pump can hand out a token, and a context
+    /// cannot be started while another one is active. A client that detached
+    /// between queueing the eval and starting it is answered with an error
+    /// instead of raising a command-loop error.
+    pub fn begin_client_eval(&self, token: u64) -> Result<Option<String>, String> {
+        let mut contexts = self.eval_contexts.lock();
+        if !contexts.is_empty() {
+            return Err("eval context already active".to_string());
+        }
+        let pending = {
+            let mut pending = self.pending_eval.lock();
+            let Some(position) = pending.iter().position(|entry| entry.token == token) else {
+                return Err(format!("no such eval event: {token}"));
+            };
+            pending.remove(position).expect("position checked")
         };
-        *self.current_eval.lock() = Some(request);
-        let Some(client) = request.client.or(*self.current_client.lock()) else {
-            self.reply_eval(QueryResult::Error("eval has no client".to_string()));
-            *self.current_eval.lock() = None;
-            return Ok(false);
+        let PendingEval {
+            token,
+            request,
+            source,
+            ..
+        } = pending;
+        let Some(client) = request.client else {
+            drop(contexts);
+            self.reply(
+                request.client,
+                request.id,
+                QueryResult::Error("eval has no client".to_string()),
+            );
+            return Ok(None);
         };
         let context = self.clients.lock().get(&client).map(|state| state.context);
         let Some(buffer) = context else {
-            self.reply_eval(QueryResult::Error(
-                "eval client is not attached".to_string(),
-            ));
-            *self.current_eval.lock() = None;
-            return Ok(false);
+            drop(contexts);
+            self.reply(
+                request.client,
+                request.id,
+                QueryResult::Error("eval client is not attached".to_string()),
+            );
+            return Ok(None);
         };
-        let previous_client = *self.current_client.lock();
-        *self.current_client.lock() = Some(client);
-        *self.eval_context.lock() = Some(EvalContext {
+        contexts.push(EvalContext {
+            token,
             request,
             client,
             buffer,
-            previous_client,
+            replied: false,
         });
-        Ok(true)
+        Ok(Some(source))
     }
 
     /// True for the buffer that holds a client's eval context. Killing it
@@ -527,21 +560,47 @@ impl Runtime {
             .any(|state| state.context == id)
     }
 
-    pub fn end_client_eval(&self) {
-        let previous = self
-            .eval_context
-            .lock()
-            .take()
-            .map(|context| context.previous_client)
-            .unwrap_or(None);
-        *self.current_eval.lock() = None;
-        *self.current_client.lock() = previous;
+    pub fn end_client_eval(&self, token: u64) -> Result<(), String> {
+        let mut contexts = self.eval_contexts.lock();
+        match contexts.last() {
+            Some(context) if context.token == token => {
+                contexts.pop();
+            }
+            _ => return Err(format!("eval context token mismatch: {token}")),
+        }
+        drop(contexts);
+        self.requeue_pending_eval_events();
+        Ok(())
+    }
+
+    fn requeue_pending_eval_events(&self) {
+        let tokens = {
+            let mut pending = self.pending_eval.lock();
+            let mut tokens = Vec::new();
+            for entry in pending.iter_mut() {
+                if entry.notified {
+                    entry.notified = false;
+                    tokens.push(entry.token);
+                }
+            }
+            tokens
+        };
+        for token in tokens {
+            self.post("zako-client/eval", token.to_string());
+        }
+    }
+
+    pub fn mark_eval_notified(&self, token: u64) {
+        let mut pending = self.pending_eval.lock();
+        if let Some(entry) = pending.iter_mut().find(|entry| entry.token == token) {
+            entry.notified = true;
+        }
     }
 
     /// Buffer that `current-buffer` should resolve to for the active eval, or
     /// the editor's selected buffer outside an eval.
     pub fn current_buffer_id(&self) -> BufferId {
-        if let Some(context) = *self.eval_context.lock() {
+        if let Some(context) = self.eval_contexts.lock().last() {
             return context.buffer;
         }
         self.editor.lock().current_buffer_id()
@@ -550,7 +609,7 @@ impl Runtime {
     /// Change the eval context's buffer; outside an eval this focuses the
     /// editor's selected window.
     pub fn focus_buffer(&self, id: BufferId) -> zako_core::Result<()> {
-        let active = *self.eval_context.lock();
+        let active = self.eval_contexts.lock().last().cloned();
         if let Some(context) = active {
             if !self
                 .editor
@@ -561,15 +620,15 @@ impl Runtime {
                     zako_core::ids::key_to_u64(id),
                 ));
             }
-            *self.eval_context.lock() = Some(EvalContext {
-                buffer: id,
-                ..context
-            });
+            if let Some(last) = self.eval_contexts.lock().last_mut()
+                && last.token == context.token
+            {
+                last.buffer = id;
+            }
             return Ok(());
         }
-        let viewer = *self.current_client.lock();
         let mut editor = self.editor.lock();
-        if !editor.buffer_visible_to(id, viewer) {
+        if !editor.buffer_visible_to(id, None) {
             return Err(zako_core::CoreError::NoSuchBuffer(
                 zako_core::ids::key_to_u64(id),
             ));
@@ -578,15 +637,58 @@ impl Runtime {
     }
 
     pub fn current_viewer(&self) -> Option<ClientId> {
-        self.eval_context
+        self.eval_contexts
             .lock()
+            .last()
             .map(|context| context.client)
-            .or(*self.current_client.lock())
+    }
+
+    pub fn visible_buffer_id(&self, id: usize) -> Result<BufferId, zako_core::CoreError> {
+        let buffer = buffer_from_u64(id as u64);
+        if self.buffer_visible_to_current(buffer) {
+            Ok(buffer)
+        } else {
+            Err(zako_core::CoreError::NoSuchBuffer(id as u64))
+        }
     }
 
     pub fn buffer_visible_to_current(&self, id: BufferId) -> bool {
         let viewer = self.current_viewer();
         self.editor.lock().buffer_visible_to(id, viewer)
+    }
+
+    pub fn push_load_path(&self, path: PathBuf) {
+        self.load_paths.lock().push(path);
+    }
+
+    pub fn pop_load_path(&self) {
+        self.load_paths.lock().pop();
+    }
+
+    pub fn clear_load_paths(&self) {
+        self.load_paths.lock().clear();
+    }
+
+    pub fn resolve_load_path(&self, path: &str) -> PathBuf {
+        let path = PathBuf::from(path);
+        if path.is_absolute() {
+            return path;
+        }
+        if let Some(current) = self.load_paths.lock().last().cloned()
+            && let Some(parent) = current.parent()
+        {
+            return parent.join(&path);
+        }
+        let base = self
+            .current_viewer()
+            .and_then(|client| {
+                self.clients
+                    .lock()
+                    .get(&client)
+                    .map(|state| state.cwd.clone())
+            })
+            .unwrap_or_else(|| self.cwd.clone());
+        base.join(path)
     }
 
     pub fn listed_buffer_ids(&self) -> Vec<BufferId> {
@@ -629,28 +731,44 @@ impl Runtime {
     /// `with-handler` does not see the VM interrupt, so the owner calls this
     /// before resuming the command loop.
     pub fn fail_interrupted_eval(&self, message: &str) {
-        if self.eval_context.lock().is_some() || self.current_eval.lock().is_some() {
-            self.reply_eval(QueryResult::Error(message.to_string()));
-            self.end_client_eval();
-        } else if let Some(request) = self.pending_eval.lock().pop_front() {
+        self.clear_load_paths();
+        let active = self.eval_contexts.lock().pop();
+        if let Some(context) = active {
+            if !context.replied {
+                self.reply(
+                    context.request.client,
+                    context.request.id,
+                    QueryResult::Error(message.to_string()),
+                );
+            }
+            self.requeue_pending_eval_events();
+        } else if let Some(pending) = self.pending_eval.lock().pop_front() {
             self.reply(
-                request.client,
-                request.id,
+                pending.request.client,
+                pending.request.id,
                 QueryResult::Error(message.to_string()),
             );
         }
     }
 
-    /// Complete the eval whose id is parked in the eval context.
-    pub fn reply_eval(&self, result: QueryResult) {
-        let request = self
-            .eval_context
-            .lock()
-            .map(|context| context.request)
-            .or_else(|| self.current_eval.lock().take());
-        if let Some(request) = request {
-            self.reply(request.client, request.id, result);
-        }
+    /// Complete the eval whose token matches the active eval context.
+    pub fn reply_eval(&self, token: u64, result: QueryResult) -> Result<(), String> {
+        let request = {
+            let mut contexts = self.eval_contexts.lock();
+            let Some(context) = contexts.last_mut() else {
+                return Err("no active eval context".to_string());
+            };
+            if context.token != token {
+                return Err(format!("eval context token mismatch: {token}"));
+            }
+            if context.replied {
+                return Ok(());
+            }
+            context.replied = true;
+            context.request
+        };
+        self.reply(request.client, request.id, result);
+        Ok(())
     }
 
     pub fn set_tui_only_quit(&self, enabled: bool) {
@@ -658,20 +776,15 @@ impl Runtime {
     }
 
     pub fn try_quit(&self) -> Result<(), String> {
-        if self.tui_only_quit.load(Ordering::SeqCst) {
-            let viewer = self
-                .eval_context
-                .lock()
-                .map(|context| context.client)
-                .or_else(|| *self.current_client.lock());
-            if viewer.is_some_and(|client| {
+        if self.tui_only_quit.load(Ordering::SeqCst)
+            && self.current_viewer().is_some_and(|client| {
                 self.clients
                     .lock()
                     .get(&client)
                     .is_some_and(|state| state.role == ClientRole::Cli)
-            }) {
-                return Err("quit is TUI-only".to_string());
-            }
+            })
+        {
+            return Err("quit is TUI-only".to_string());
         }
         self.request_quit();
         Ok(())
@@ -817,9 +930,30 @@ mod tests {
     }
 
     #[test]
-    fn begin_client_eval_without_a_request_is_a_noop() {
+    fn begin_client_eval_requires_a_delivered_event_token() {
         let rt = runtime();
-        assert!(!rt.begin_client_eval().expect("eval begin"));
+        assert!(rt.begin_client_eval(1).is_err());
+    }
+
+    fn eval_token(rt: &Runtime, client: ClientId, id: u64) -> u64 {
+        let event = rt
+            .handle_client(ClientEnvelope {
+                session: SessionId(0),
+                client: Some(client),
+                body: ClientMessage::Eval {
+                    id,
+                    source: "1".to_string(),
+                },
+            })
+            .expect("eval event");
+        match event {
+            InputEvent::Async { topic, payload } => {
+                assert_eq!(topic, "zako-client/eval");
+                rt.mark_eval_notified(payload.parse().expect("token"));
+                payload.parse().expect("token")
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 
     #[test]
@@ -957,20 +1091,15 @@ mod tests {
         );
         attach(&rt, ClientId(1), ClientRole::Cli);
         attach(&rt, ClientId(2), ClientRole::Cli);
+        let mut tokens = Vec::new();
         for (client, id) in [(1, 10), (2, 20)] {
-            rt.handle_client(ClientEnvelope {
-                session: SessionId(0),
-                client: Some(ClientId(client)),
-                body: ClientMessage::Eval {
-                    id,
-                    source: "1".to_string(),
-                },
-            });
+            tokens.push(eval_token(&rt, ClientId(client), id));
         }
-        for text in ["first", "second"] {
-            rt.begin_client_eval().expect("eval context");
-            rt.reply_eval(QueryResult::Text(text.to_string()));
-            rt.end_client_eval();
+        for (token, text) in tokens.into_iter().zip(["first", "second"]) {
+            assert!(rt.begin_client_eval(token).expect("eval context").is_some());
+            rt.reply_eval(token, QueryResult::Text(text.to_string()))
+                .expect("eval reply");
+            rt.end_client_eval(token).expect("eval end");
         }
         let mut ids = Vec::new();
         while let Ok(envelope) = reply_rx.try_recv() {
@@ -1015,18 +1144,18 @@ mod tests {
     }
 
     #[test]
-    fn focus_buffer_rejects_a_private_context_outside_eval_for_its_owner() {
+    fn focus_buffer_rejects_a_private_context_outside_eval() {
         let rt = runtime();
         attach(&rt, ClientId(1), ClientRole::Tui);
         let context = rt.clients.lock().get(&ClientId(1)).expect("state").context;
         let highlighted = rt.editor.lock().selected_window().buffer();
-        *rt.current_client.lock() = Some(ClientId(1));
 
         assert!(matches!(
             rt.focus_buffer(context),
-            Err(zako_core::CoreError::PrivateBuffer)
+            Err(zako_core::CoreError::NoSuchBuffer(_))
         ));
         assert_eq!(rt.editor.lock().selected_window().buffer(), highlighted);
+        assert_eq!(rt.current_viewer(), None);
     }
 
     #[test]
@@ -1036,15 +1165,9 @@ mod tests {
         attach(&rt, ClientId(2), ClientRole::Cli);
         let original = rt.editor.lock().current_buffer_id();
 
-        rt.handle_client(ClientEnvelope {
-            session: SessionId(0),
-            client: Some(ClientId(2)),
-            body: ClientMessage::Eval {
-                id: 1,
-                source: "(current-buffer)".to_string(),
-            },
-        });
-        rt.begin_client_eval().expect("eval context");
+        let token = eval_token(&rt, ClientId(2), 1);
+        assert!(rt.begin_client_eval(token).expect("eval context").is_some());
+        assert_eq!(rt.current_viewer(), Some(ClientId(2)));
         let context = rt.current_buffer_id();
         assert_ne!(context, original);
         assert_eq!(
@@ -1052,7 +1175,8 @@ mod tests {
             " *client-2*"
         );
 
-        rt.end_client_eval();
+        rt.end_client_eval(token).expect("eval end");
+        assert_eq!(rt.current_viewer(), None);
         assert_eq!(rt.current_buffer_id(), original);
     }
 
@@ -1071,21 +1195,14 @@ mod tests {
         let rt = runtime();
         rt.set_tui_only_quit(true);
         attach(&rt, ClientId(1), ClientRole::Cli);
-        rt.handle_client(ClientEnvelope {
-            session: SessionId(0),
-            client: Some(ClientId(1)),
-            body: ClientMessage::Eval {
-                id: 1,
-                source: "(%quit!)".to_string(),
-            },
-        });
-        assert!(rt.begin_client_eval().expect("eval context"));
+        let token = eval_token(&rt, ClientId(1), 1);
+        assert!(rt.begin_client_eval(token).expect("eval context").is_some());
         assert_eq!(
             rt.try_quit().expect_err("cli eval must not quit"),
             "quit is TUI-only"
         );
         assert!(!rt.is_quit());
-        rt.end_client_eval();
+        rt.end_client_eval(token).expect("eval end");
 
         attach(&rt, ClientId(2), ClientRole::Tui);
         rt.try_quit().expect("direct quit remains allowed");
