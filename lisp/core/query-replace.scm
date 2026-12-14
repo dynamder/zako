@@ -67,9 +67,20 @@
                 (cons next result))))))
 
 (define (query-replace-capitalized? text)
-  (and (> (string-length text) 0)
-       (query-replace-uppercase-letter? (string-ref text 0))
-       (string=? text (query-replace-upcase-initials text))))
+  (let loop ((characters (string->list text))
+             (word-start? #t)
+             (has-letter? #f))
+    (if (null? characters)
+        has-letter?
+        (let* ((character (car characters))
+               (letter? (query-replace-letter? character)))
+          (if (and letter?
+                   word-start?
+                   (not (query-replace-uppercase-letter? character)))
+              #f
+              (loop (cdr characters)
+                    (not letter?)
+                    (or has-letter? letter?)))))))
 
 (define (query-replace-case-action from matched)
   (if (isearch-case-sensitive? from)
