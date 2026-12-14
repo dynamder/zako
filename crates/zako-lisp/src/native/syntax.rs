@@ -13,7 +13,7 @@ use zako_core::pos::CharPos;
 use zako_lang::sexp;
 
 use super::register::prim;
-use super::tree::{display_end_of, display_of, display_start_of, tree_position, with_tree};
+use super::tree::{display_end_of, display_start_of, tree_position, with_tree};
 use super::{b, i, n, s, vector};
 use crate::runtime::Runtime;
 
@@ -25,11 +25,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let state = sexp::parse_state(tree, source.text(), to);
                 Ok::<_, SteelErr>((
                     state.depth,
-                    state.open.map(|pos| display_of(source, handle, pos)),
+                    state.open.map(|pos| display_start_of(source, handle, pos)),
                     state.in_string,
                     state.in_comment,
                     state.arg_index,
-                    state.first_arg.map(|pos| display_of(source, handle, pos)),
+                    state
+                        .first_arg
+                        .map(|pos| display_start_of(source, handle, pos)),
                     state.head.unwrap_or_default(),
                     state.head_is_list,
                 ))
@@ -54,8 +56,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let position = with_tree(&rt, id, Some(from), |tree, source, _, handle| {
                 let from = tree_position(source, handle, from)?;
                 Ok::<_, SteelErr>(
-                    sexp::scan_sexps(tree, source.text(), from, count)
-                        .map(|pos| display_of(source, handle, pos)),
+                    sexp::scan_sexps(tree, source.text(), from, count).map(|pos| {
+                        if count < 0 {
+                            display_start_of(source, handle, pos)
+                        } else {
+                            display_end_of(source, handle, pos)
+                        }
+                    }),
                 )
             })?
             .transpose()?
@@ -72,7 +79,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
                     sexp::matching_paren(tree, source.text(), position)
-                        .map(|pos| display_of(source, handle, pos)),
+                        .map(|pos| display_start_of(source, handle, pos)),
                 )
             })?
             .transpose()?
@@ -111,7 +118,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 Ok::<_, SteelErr>(sexp::sexp_before(tree, source.text(), position).map(
                     |(start, end)| {
                         (
-                            display_of(source, handle, start),
+                            display_start_of(source, handle, start),
                             char_slice(source.text(), start, end),
                         )
                     },
@@ -129,7 +136,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: usize| -> Result<SteelVal, SteelErr> {
             let result = with_tree(&rt, id, None, |tree, source, _, handle| {
                 sexp::check_parens(tree, source.text())
-                    .map_err(|pos| display_of(source, handle, pos))
+                    .map_err(|pos| display_start_of(source, handle, pos))
             })?;
             match result {
                 Some(Err(pos)) => Ok(vector(vec![b(false), n(pos)])),

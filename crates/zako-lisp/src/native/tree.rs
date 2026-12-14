@@ -68,11 +68,6 @@ pub(crate) fn tree_position(
     source_position(buffer, display).map(|position| source.to_local(position))
 }
 
-/// Convert a position local to `source` back into display space.
-pub(crate) fn display_of(source: &TreeSource<'_>, buffer: &Buffer, local: CharPos) -> usize {
-    display_position(buffer, source.to_source(local))
-}
-
 pub(crate) fn display_start_of(source: &TreeSource<'_>, buffer: &Buffer, local: CharPos) -> usize {
     display_start(buffer, source.to_source(local))
 }
@@ -200,7 +195,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
                     nav::forward(tree, source.text(), position)
-                        .map(|pos| display_of(source, handle, pos)),
+                        .map(|pos| display_end_of(source, handle, pos)),
                 )
             })?
             .transpose()?
@@ -214,7 +209,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 let position = tree_position(source, handle, position)?;
                 Ok::<_, SteelErr>(
                     nav::backward(tree, source.text(), position)
-                        .map(|pos| display_of(source, handle, pos)),
+                        .map(|pos| display_start_of(source, handle, pos)),
                 )
             })?
             .transpose()?
