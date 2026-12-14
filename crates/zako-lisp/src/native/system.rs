@@ -10,7 +10,7 @@ use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
 
 use super::register::prim;
-use super::{b, err, s, vector};
+use super::{b, err, s, usize_arg, vector};
 use crate::runtime::Runtime;
 
 const MAX_FORMAT_DEPTH: usize = 128;
@@ -67,8 +67,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     engine.register_fn("%display-width", |text: String| -> usize {
         grapheme::display_width_with_tabs(&text, 8)
     });
-    engine.register_fn("%sleep-ms", |millis: usize| {
+    engine.register_fn("%sleep-ms", |millis: i64| -> Result<(), steel::SteelErr> {
+        let millis = usize_arg("sleep duration", millis)?;
         std::thread::sleep(std::time::Duration::from_millis(millis as u64));
+        Ok(())
     });
 }
 
@@ -89,8 +91,9 @@ enum ScanTask {
 }
 
 /// Steel's `Display` panics on repeated `HeapAllocated` boxes, overflows the
-/// stack on deep box chains, and expands shared immutable containers, so those
-/// values are rendered iteratively instead. The rest keep Steel's `#n=` labels.
+/// stack on deep box chains, loses depth/cycle protection when rendering hash
+/// maps and sets through `Debug`, and expands shared mutable or immutable
+/// values, so all of those are rendered iteratively instead.
 fn needs_safe_format(root: &SteelVal) -> bool {
     let mut tasks = vec![ScanTask::Enter(root.clone())];
     let mut active: HashSet<Identity> = HashSet::new();
@@ -104,27 +107,21 @@ fn needs_safe_format(root: &SteelVal) -> bool {
             }
             ScanTask::Enter(value) => value,
         };
-        if matches!(value, SteelVal::Boxed(_) | SteelVal::HeapAllocated(_)) {
+        if matches!(
+            value,
+            SteelVal::Boxed(_)
+                | SteelVal::HeapAllocated(_)
+                | SteelVal::HashMapV(_)
+                | SteelVal::HashSetV(_)
+        ) {
             return true;
         }
         let Some(id) = identity(&value) else {
             push_children(&mut tasks, &value);
             continue;
         };
-        if active.contains(&id) {
-            continue;
-        }
-        if finished.contains(&id) {
-            if matches!(
-                value,
-                SteelVal::ListV(_)
-                    | SteelVal::VectorV(_)
-                    | SteelVal::HashMapV(_)
-                    | SteelVal::HashSetV(_)
-            ) {
-                return true;
-            }
-            continue;
+        if active.contains(&id) || finished.contains(&id) {
+            return true;
         }
         active.insert(id);
         tasks.push(ScanTask::Leave(id));

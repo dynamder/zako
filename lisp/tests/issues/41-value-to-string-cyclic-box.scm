@@ -55,3 +55,48 @@
 (check "shared vector formatting keeps content"
        #t
        (string-contains? vector-text "1"))
+
+(define map-holder (vector #f))
+(define cyclic-map (hash 'k map-holder))
+(vector-set! map-holder 0 cyclic-map)
+(define map-text (%value->string cyclic-map))
+(check "a cyclic hash map stringifies without aborting" #t (string? map-text))
+(check "a cyclic hash map renders a cycle marker"
+       #t
+       (string-contains? (string-downcase map-text) "cycle"))
+(check "a cyclic hash map stays bounded" #t (< (string-length map-text) 4096))
+
+(define set-holder (vector #f))
+(define cyclic-set (hashset set-holder))
+(vector-set! set-holder 0 cyclic-set)
+(define set-text (%value->string cyclic-set))
+(check "a cyclic hash set stringifies without aborting" #t (string? set-text))
+(check "a cyclic hash set renders a cycle marker"
+       #t
+       (string-contains? (string-downcase set-text) "cycle"))
+(check "a cyclic hash set stays bounded" #t (< (string-length set-text) 4096))
+
+(define (build-hashes n acc)
+  (if (= n 0) acc (build-hashes (- n 1) (hash 'k acc))))
+(define deep-hash (%value->string (build-hashes 500 0)))
+(check "a deep hash map chain is bounded" #t (< (string-length deep-hash) 4096))
+(check "a deep hash map chain is truncated" #t (string-contains? deep-hash "..."))
+
+(define (build-hashsets n acc)
+  (if (= n 0) acc (build-hashsets (- n 1) (hashset (list n acc)))))
+(define deep-hashset (%value->string (build-hashsets 300 0)))
+(check "a deep hash set chain is bounded" #t (< (string-length deep-hashset) 4096))
+(check "a deep hash set chain is truncated" #t (string-contains? deep-hashset "..."))
+
+(define (grow-pair n x)
+  (if (= n 0) x (grow-pair (- n 1) (cons x x))))
+(define pair-text (%value->string (grow-pair 22 (cons 1 2))))
+(check "a shared pair DAG stays linear" #t (< (string-length pair-text) 4096))
+(check "a shared pair DAG marks reuse" #t (string-contains? pair-text "shared"))
+
+(struct dag-node (a b) #:transparent)
+(define (grow-node n x)
+  (if (= n 0) x (grow-node (- n 1) (dag-node x x))))
+(define node-text (%value->string (grow-node 20 1)))
+(check "a shared struct DAG stays linear" #t (< (string-length node-text) 4096))
+(check "a shared struct DAG marks reuse" #t (string-contains? node-text "shared"))
