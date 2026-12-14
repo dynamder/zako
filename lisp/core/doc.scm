@@ -136,8 +136,15 @@
 (define (doc-dir)
   (with-handler (lambda (error) #f) (%doc-dir)))
 
-(define (doc-read-datum path)
-  (read (open-input-string (%read-file path))))
+(define (doc-read-datum path label)
+  (let ((result
+         (with-handler
+           (lambda (error) (cons 'error (value->string error)))
+           (cons 'ok
+                 (eval-string (string-append "(quote " (%read-file path) ")"))))))
+    (if (eq? (car result) 'ok)
+        (cdr result)
+        (error (string-append "Manual " label " is malformed: " (cdr result))))))
 
 (define (doc-file-path name)
   (let ((dir (doc-dir)))
@@ -153,7 +160,7 @@
         (if (not path)
             (error "Manual is not installed")
             (begin
-              (doc-register-index (doc-read-datum path))
+              (doc-register-index (doc-read-datum path "index"))
               (set! *doc-index-loaded* #t)
               #t)))))
 
@@ -164,7 +171,8 @@
         (if (not path)
             (error (string-append "Manual chapter is missing: " id))
             (begin
-              (doc-register-chapter (doc-read-datum path))
+              (doc-register-chapter
+               (doc-read-datum path (string-append "chapter " id)))
               #t)))))
 
 (define (doc-node-text id)

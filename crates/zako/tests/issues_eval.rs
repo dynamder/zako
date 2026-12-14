@@ -1,4 +1,4 @@
-//! Regression tests for evaluation/document issues (#21, #22, #44, #45, #46, #56).
+//! Regression tests for evaluation/document/editing issues (#21, #22, #44, #45, #46, #56).
 
 #[path = "issues_support/mod.rs"]
 mod issues_support;
@@ -110,4 +110,69 @@ fn issue_44_kill_sexp_excludes_virtual_text() {
 #[test]
 fn issue_44b_kill_sexp_removes_fold_hidden_source() {
     run_script("lisp/tests/issues/44b-kill-sexp-fold-removes-hidden.scm");
+}
+
+#[test]
+fn kill_sexp_handles_span_boundaries() {
+    run_script("lisp/tests/virtual/kill-sexp-spans.scm");
+}
+
+#[test]
+fn delete_region_removes_pure_fold_source() {
+    run_script("lisp/tests/virtual/delete-region-pure-fold.scm");
+}
+
+#[test]
+fn eval_error_lines_skip_comments() {
+    run_script("lisp/tests/scm-mode/eval-error-comment-lines.scm");
+}
+
+#[test]
+fn eval_region_rejects_incomplete_text() {
+    run_script("lisp/tests/scm-mode/eval-region-incomplete.scm");
+}
+
+#[test]
+fn eval_datum_comment_with_block_text_is_complete() {
+    run_script("lisp/tests/scm-mode/eval-datum-comment-block-text.scm");
+}
+
+#[test]
+fn eval_last_sexp_unfinished_comment_reports_eof() {
+    run_script("lisp/tests/scm-mode/eval-last-sexp-unfinished-comment.scm");
+}
+
+#[test]
+fn malformed_index_is_actionable_and_keeps_reader_alive() {
+    let fixture = copy_core_fixture("malformed-index");
+    let doc = fixture.join("doc");
+    fs::create_dir_all(&doc).expect("create doc fixture");
+    fs::write(doc.join("index.scm"), "(index (chapter").expect("write malformed index");
+    run_with_core_fixture(
+        &fixture,
+        "lisp/tests/issues/56c-malformed-manual-reader.scm",
+        "malformed-index",
+    );
+}
+
+#[test]
+fn malformed_chapter_is_actionable_and_keeps_reader_alive() {
+    let fixture = copy_core_fixture("malformed-chapter");
+    let doc = fixture.join("doc");
+    fs::create_dir_all(&doc).expect("create doc fixture");
+    fs::write(
+        doc.join("index.scm"),
+        "(index (chapter \"ghost\" \"Ghost\" \"ghost.md\" 1 (node \"ghost\" \"Ghost\" 1)))\n",
+    )
+    .expect("write index fixture");
+    fs::write(
+        doc.join("ghost.scm"),
+        "(chapter \"ghost\" \"Ghost\"\n  (node \"ghost\" \"Ghost\" 1",
+    )
+    .expect("write malformed chapter");
+    run_with_core_fixture(
+        &fixture,
+        "lisp/tests/issues/56c-malformed-manual-reader.scm",
+        "malformed-chapter",
+    );
 }
