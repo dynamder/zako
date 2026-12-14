@@ -35,9 +35,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Per-client reply routes shared by the daemon transport and the owner.
 ///
-/// The transport registers a sender when a connection is accepted; the owner
-/// supplies the role on `Attach`, so the role has exactly one source of truth
-/// and the owner also owns removal on detach.
+/// The transport registers a sender when a connection is accepted and clears
+/// the route role as soon as it sees `Detach`; the owner sets the role on an
+/// accepted `Attach`. The runtime's client map remains the authority for
+/// per-client state.
 #[derive(Clone, Default)]
 pub struct ReplyRoutes {
     clients: Arc<Mutex<HashMap<ClientId, Route>>>,

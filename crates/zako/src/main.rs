@@ -78,7 +78,17 @@ fn print_outcome(outcome: &zako_lisp::HeadlessOutcome, output: &HeadlessOutput) 
 
 struct LocalSession {
     client: Arc<dyn Client>,
+    quit: Arc<std::sync::atomic::AtomicBool>,
+    interrupt: zako_lisp::InterruptFn,
     handle: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl LocalSession {
+    fn shutdown(&self) {
+        self.quit.store(true, std::sync::atomic::Ordering::SeqCst);
+        (self.interrupt)();
+        self.client.send(ClientMessage::Quit);
+    }
 }
 
 fn start_session(
@@ -106,10 +116,12 @@ fn start_session(
             extensions: extensions(),
         },
     )?;
-
+    let quit = owner.quit.clone();
+    let interrupt = owner.interrupt.clone();
     let client = LocalClient::new(
         SessionId(0),
         Some(ClientId(1)),
+        role,
         owner.requests,
         owner.replies,
         owner.render,
@@ -124,6 +136,8 @@ fn start_session(
     });
     Ok(LocalSession {
         client,
+        quit,
+        interrupt,
         handle: owner.handle,
     })
 }
@@ -174,7 +188,7 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
     )?;
     let ui_result = zako_tui::run_ui(session.client.clone(), startup);
     if ui_result.is_err() {
-        session.client.quit();
+        session.shutdown();
     }
 
     let owner_result = session
@@ -195,7 +209,7 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
 
     let session = start_session(options.file, None, core_dir, (80, 24), ClientRole::Cli)?;
     let result = cli::run(session.client.clone());
-    session.client.quit();
+    session.shutdown();
     let owner_result = session
         .handle
         .join()
@@ -227,7 +241,7 @@ fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<()
     )?;
     let client = session.client.clone();
     let result = one_shot_result(&client, &options)?;
-    session.client.quit();
+    session.shutdown();
     let owner_result = session
         .handle
         .join()

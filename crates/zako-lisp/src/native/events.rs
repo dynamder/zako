@@ -23,6 +23,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             // a view.
             rt.poll_extensions();
             rt.commit();
+            if rt.is_quit() {
+                return Ok(event_value(InputEvent::Quit));
+            }
             // Async events are dispatched before the next input event, so
             // background work that already arrived is observed first.
             if let Ok(event) = rt.async_rx.try_recv() {
@@ -30,9 +33,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             }
             while let Ok(envelope) = rt.mailbox.try_recv() {
                 if let Some(event) = rt.handle_client(envelope) {
-                    if matches!(event, InputEvent::Quit) {
+                    let event = if rt.is_quit() || matches!(event, InputEvent::Quit) {
                         rt.request_quit();
-                    }
+                        InputEvent::Quit
+                    } else {
+                        event
+                    };
                     return Ok(event_value(event));
                 }
             }
@@ -56,7 +62,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     recv(rt.mailbox) -> message => match message {
                         Ok(envelope) => {
                             if let Some(event) = rt.handle_client(envelope) {
-                                break event;
+                                break if rt.is_quit() || matches!(event, InputEvent::Quit) {
+                                    rt.request_quit();
+                                    InputEvent::Quit
+                                } else {
+                                    event
+                                };
                             }
                         }
                         Err(_) => {
@@ -68,9 +79,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 }
             };
             rt.waiting.store(false, Ordering::SeqCst);
-            if matches!(event, InputEvent::Quit) {
+            let event = if rt.is_quit() || matches!(event, InputEvent::Quit) {
                 rt.request_quit();
-            }
+                InputEvent::Quit
+            } else {
+                event
+            };
             Ok(event_value(event))
         }
     });
@@ -130,4 +144,93 @@ fn event_value(event: InputEvent) -> SteelVal {
 /// Kept for the batch harness: a synthetic key event.
 pub fn key_event(key: &str) -> InputEvent {
     InputEvent::Key(zako_core::KeyInput::press(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    use parking_lot::Mutex;
+    use zako_core::Editor;
+    use zako_protocol::{
+        ClientEnvelope, ClientId, ClientMessage, ClientRole, ReplyRoutes, SessionId,
+    };
+    use zako_render::RenderSlot;
+
+    #[test]
+    fn quit_during_client_eval_handling_wins_over_starting_the_eval() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (request_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, _reply_rx) = crossbeam_channel::unbounded();
+        let waiting = Arc::new(AtomicBool::new(false));
+        let quit = Arc::new(AtomicBool::new(false));
+        let runtime = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            ReplyRoutes::new(),
+            RenderSlot::new(),
+            waiting.clone(),
+            quit,
+            PathBuf::from("."),
+            Default::default(),
+        );
+        runtime.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Attach {
+                role: ClientRole::Cli,
+                cwd: PathBuf::from("."),
+                name: "cli".to_string(),
+            },
+        });
+
+        let worker_runtime = runtime.clone();
+        let worker = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let mut engine = crate::engine::create_engine(&worker_runtime);
+                crate::engine::load_core(&mut engine, None).expect("core from disk");
+                let value = engine
+                    .run("(vector-ref (%next-event) 0)".to_string())
+                    .expect("event pump")
+                    .pop()
+                    .expect("event kind");
+                match value {
+                    SteelVal::StringV(text) => text.to_string(),
+                    other => format!("{other:?}"),
+                }
+            })
+            .expect("spawn owner");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !waiting.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "event pump never blocked");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        let mut source = " ".repeat(8 * 1024 * 1024);
+        source.push('1');
+        request_tx
+            .send(ClientEnvelope {
+                session: SessionId(0),
+                client: Some(ClientId(1)),
+                body: ClientMessage::Eval { id: 1, source },
+            })
+            .expect("queue eval");
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !runtime.mailbox.is_empty() {
+            assert!(Instant::now() < deadline, "eval envelope was not received");
+            std::thread::yield_now();
+        }
+        runtime.request_quit();
+
+        let event = worker.join().expect("owner thread");
+        assert_eq!(event, "quit");
+    }
 }
