@@ -39,8 +39,9 @@ display 中，所以两份存储互补，不是全文复制。
 
 不 fork ropey：ropey 的 chunk 是存储结构，把 tag 塞进去需要按区间切 chunk，
 等于长期维护一个 fork；tag 只是本功能使用。标准做法是文本 + 侧表，和现有
-`OverlaySet` / `MarkerSet` 同构。真的需要成千上万个 span 时，把侧表换成
-interval tree，`VirtualSet` 的接口不变。
+`OverlaySet` / `MarkerSet` 同构。`VirtualSet` 用分块有序数组和惰性绝对坐标快照，
+`OverlaySet` 用增量排序块和惰性 max-end 线段树；两者都把排序与索引重建移出常规
+编辑路径，查询按区间二分/剪枝，接口保持稳定。
 
 ## 3. 数据结构
 
@@ -106,10 +107,36 @@ pub enum VirtualAccess {
 - `Replace` 的区间可以为空：表示只隐藏、不显示占位符（纯折叠）。空区间必须
   隐藏非空文本；零宽且 hidden 也是空的 `Replace` 既不改 display 也不改 source，
   构造时报 `EmptyReplace`。
-- span 不重叠、不嵌套；边界相接允许，包括空 span 贴在相邻 span 的 start 或 end。
-  空 span 严格落在另一个 span 内部仍算重叠；两个空 span 在同一 gap 也冲突。
-  同一 start 上，空 span 排在非空 span 之前。
+- 非空 span 之间不重叠、不嵌套；边界相接允许，包括空 span 贴在相邻 span 的
+  start 或 end。空 span 严格落在另一个非空 span 内部仍算重叠。多个零宽
+  `Replace` 可以在同一 display gap 按 source 顺序共存（Real 删除夹在它们之间的
+  文本时会合并到同一 gap）；同一 start 上，空 span 排在非空 span 之前。
 - id 单调递增、不复用；删除后的 id 视为不存在。
+- 空的 `Insert` 不放在可见有序表里，而是单独存在 `VirtualSet.tombstones`；它们不参与
+  `iter`、`len`、source 投影、坐标映射和冲突校验，只在按 id 查询/删除/undo 恢复时
+  出现。可见 span 的块内用相对坐标加 chunk shift，全部后缀平移只改全局
+  `global_shift`（O(1)）；chunk 保存每个 span 的 display 长度减 source 长度的累计前缀
+  `source_prefix`/prefix（span 插入删除只重算所在 chunk，免去全表后缀更新），快照里
+  的 prefix 等价于每个 span 之前的累计 display-minus-source 长度，用于
+  source_of_display 与 source 投影。
+- `VirtualSet` 的可见有序表按 (start, 空 span 在前) 分成 256 项左右的块（超过 512
+  拆分）；两端/固定 gap 插入只改动首尾块与区块偏移，逆序插入退化为每项 O(chunk +
+  chunk 数)，整体近线性。通用删除/虚拟 span 扩张仍会重建有序块（O(n)）；按区间查询
+  `span_at`/`strictly_containing`/`overlapping`/`boundary_spans` 在快照上有序二分
+  （O(log n + k)），`iter`/`get`/`remove` 仍按顺序或 id 线性查找。绝对坐标快照
+  `SpanSnapshot` 由 `OnceLock` 惰性构建，任何 span/坐标变更只失效快照，不在热查询
+  路径复制全表；`iter`/`get` 返回快照里的引用。
+- `OverlaySet` 的 `items` 保持插入（paint）顺序；另维护按 start 排序的 `SortedOrder`
+  块索引：`add` 用块内二分插入 + 拆分（不再全量排序），`remove` 修正块内下标，
+  `after_insert`/`after_delete` 的坐标变换单调，排序块保持不变。查询索引
+  `OverlayIndex` 在第一次非稠密区间查询时构建静态 start 顺序并惰性建立 max-end
+  线段树，任何增删/文本变更只 O(1) 失效该索引，下一次冷帧重建 O(n)（不再排序）并在
+  需要时构建线段树；整段覆盖或稠密命中走 paint 顺序快路径，跳过排序与线段树遍历。
+  单次区间查询 O(log n + k)，返回结果保持 paint/id 顺序；100k sparse 暖帧和首帧均在
+  16ms 预算内。
+- 渲染时 `build_lines` 对可见视口只查一次 overlay 区间，用反向 paint 的并查集在
+  视口字符网格上一次写入每个位置最顶层 overlay face，再交给 `render_line` 按 cell
+  合成 face；避免逐行查询/排序和逐条 overlay 重复覆盖同一 cell。
 
 ### 3.1 编辑与区间调整
 
@@ -121,7 +148,9 @@ pub enum VirtualAccess {
   span 的 start 时，插入落在两者之间：前一个不动，后一个右移。空 span 同时是
   前一个的 end 和后一个的 start，由调用方的 bias 决定：用户 Real 编辑用
   `After`（文字落在 hidden 之后，span 不动），provider 插入用 `Before`（新
-  display 文本在 hidden 之前，span 右移）。
+  display 文本在 hidden 之前，span 右移）。同一 gap 的零宽 `Replace` 链按
+  source 顺序排列；undo 从 source 偏移恢复被删文本时，链在 source offset 处
+  拆开，前面的 hidden 留在原 gap，后面的右移，文字落回 hidden 之间。
 - **Virtual(s) 插入**：在 span 内 offset 处插入，`span.end += n`；新字符属于该
   span。原 `span.end` 及之后的 span（包括空 `Insert` tombstone）整体右移 `n`，
   所以插入不会和后面的 span 重叠；整段删除 `Insert` 后 undo 复活 tombstone 也走
@@ -191,8 +220,9 @@ source:   (foo bar)              → 保存；hidden = "bar"
   `Before`；Real 插入用 `After`，因此“折叠末尾”的 source 插入落在 hidden 之后，
   不会插到 hidden 前面。
 - `display_of_source(pos)` 默认用 `Before` 边界；`display_of_source_biased(pos, bias)`
-  在 `Insert` span 起点选择 span 前/后。undo 的 source target 带 bias，因此
-  provider 刷新后仍能把文本放回原来的一侧。
+  在 `Insert` span 起点选择 span 前/后。`Replace` hidden 末尾紧邻 `Insert` 时，
+  `After` 会跳过这些 `Insert` span 到其后，`Before` 停在 `Insert` 前；undo 的
+  source target 带 bias，因此 provider 刷新后仍能把文本放回原来的一侧。
 - 边界约定：span 起点的 source 映射在 span **之前**，span 终点的 source 映射在
   span **之后**；这样 `source_len` 与映射一致。具体规则和属性测试一起固化。
 
@@ -271,7 +301,9 @@ struct RoutedEdit {
   不允许静默跳过或半执行。
 - 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；undo 恢复时
   按 Virtual(s) 插入规则右移同位置及之后的 span。provider 负责回收 tombstone。
-  `Replace` 的 `hidden` 不参与 undo。
+  `Replace` 的 `hidden` 不参与 undo；Real 删除跨过零宽 `Replace` 链后，undo
+  按 source offset 把真实文本插回 hidden 之间，无法唯一定位时返回错误而不猜
+  `Before`。
 
 ## 7. 渲染
 
@@ -282,6 +314,9 @@ struct RoutedEdit {
 - span 的 face 作为 `render_line` 的一个额外层。绘制顺序：
   base → span face → highlight → diagnostics → overlays（后画覆盖先画）。
   虚拟文本通常没有语法高亮，所以实际效果就是 span face；诊断和 isearch 仍能覆盖它。
+- overlay 的可见视口查询与顶层 face 计算集中在 `build_lines`：视口字符网格记录每个
+  字符被最后绘制的 overlay face（并查集跳过已赋值位置），`render_line` 只按 cell
+  取网格里的 face；同一 cell 多字符取 id 最大的 overlay 覆盖结果。
 - 默认主题的 `virtual` / `fold` face 带背景色，用背景（而不只是前景或斜体）把
   虚拟内容和真实文本区分开；face 本身仍由 Scheme 在 `lisp/core/faces.scm` 定义，
   渲染器不特判 span。
@@ -477,6 +512,7 @@ previous-virtual-region
 - span 不参与 `buffer-exists?` 之外的生命周期：buffer 被 kill 时自然消失。
 - `set_text`、重载文件、`revert-buffer` 清空全部 span，光标 region 回 `Real`
   并 clamp。`set_text` 仍受编辑模式约束（read-only/locked 报错），成功后清空
-  undo 和 `modified`。
+  undo 和 `modified`；它面向渲染/生成 buffer，不更新访问文件 buffer 的 disk
+  stamp、eol 或 encoding。
 - 私有 buffer 的可见性规则不变；span 随 buffer 共享给可见的 client。
 - 虚拟文本没有长度上限，但 provider 应保持小规模；不引入新的内存配额。
