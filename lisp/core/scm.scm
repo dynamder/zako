@@ -184,14 +184,31 @@
           (goto-char end)
           (message "Mark set")))))
 
+(define (range-overlaps-virtual? buffer start end)
+  (any (lambda (span)
+         (let ((span-start (vector-ref span 1))
+               (span-end (vector-ref span 2)))
+           (if (= span-start span-end)
+               (or (and (= start end) (= start span-start))
+                   (and (< start span-start) (< span-start end)))
+               (and (< span-start end) (< start span-end)))))
+       (vector->list (virtual-spans buffer))))
+
 (define (kill-sexp)
-  (let ((start (point))
-        (end (%scan-sexps (current-buffer) (point) 1)))
-    (if (< end 0)
-        (message "No sexp")
-        (begin
-          (kill-delete (current-buffer) start end (point-region (current-buffer)) 'forward)
-          (message "Killed sexp")))))
+  (let* ((buffer (current-buffer))
+         (region (point-region buffer))
+         (start (point)))
+    (if region
+        (error "not in real text")
+        (let ((end (%scan-sexps buffer start 1)))
+          (cond
+            ((< end 0) (message "No sexp"))
+            ((range-overlaps-virtual? buffer start end)
+             (error "Region crosses virtual content"))
+            ((= end start) (message "No sexp"))
+            ((kill-delete buffer start end #f 'forward)
+             (message "Killed sexp"))
+            (else (message "No sexp")))))))
 
 (define (defun-bounds-at-point)
   (let ((bounds (%defun-bounds (current-buffer) (point))))
