@@ -106,9 +106,10 @@ pub enum VirtualAccess {
 - `Replace` 的区间可以为空：表示只隐藏、不显示占位符（纯折叠）。空区间必须
   隐藏非空文本；零宽且 hidden 也是空的 `Replace` 既不改 display 也不改 source，
   构造时报 `EmptyReplace`。
-- span 不重叠、不嵌套；边界相接允许，包括空 span 贴在相邻 span 的 start 或 end。
-  空 span 严格落在另一个 span 内部仍算重叠；两个空 span 在同一 gap 也冲突。
-  同一 start 上，空 span 排在非空 span 之前。
+- 非空 span 之间不重叠、不嵌套；边界相接允许，包括空 span 贴在相邻 span 的
+  start 或 end。空 span 严格落在另一个非空 span 内部仍算重叠。多个零宽
+  `Replace` 可以在同一 display gap 按 source 顺序共存（Real 删除夹在它们之间的
+  文本时会合并到同一 gap）；同一 start 上，空 span 排在非空 span 之前。
 - id 单调递增、不复用；删除后的 id 视为不存在。
 
 ### 3.1 编辑与区间调整
@@ -121,7 +122,9 @@ pub enum VirtualAccess {
   span 的 start 时，插入落在两者之间：前一个不动，后一个右移。空 span 同时是
   前一个的 end 和后一个的 start，由调用方的 bias 决定：用户 Real 编辑用
   `After`（文字落在 hidden 之后，span 不动），provider 插入用 `Before`（新
-  display 文本在 hidden 之前，span 右移）。
+  display 文本在 hidden 之前，span 右移）。同一 gap 的零宽 `Replace` 链按
+  source 顺序排列；undo 从 source 偏移恢复被删文本时，链在 source offset 处
+  拆开，前面的 hidden 留在原 gap，后面的右移，文字落回 hidden 之间。
 - **Virtual(s) 插入**：在 span 内 offset 处插入，`span.end += n`；新字符属于该
   span。原 `span.end` 及之后的 span（包括空 `Insert` tombstone）整体右移 `n`，
   所以插入不会和后面的 span 重叠；整段删除 `Insert` 后 undo 复活 tombstone 也走
@@ -191,8 +194,9 @@ source:   (foo bar)              → 保存；hidden = "bar"
   `Before`；Real 插入用 `After`，因此“折叠末尾”的 source 插入落在 hidden 之后，
   不会插到 hidden 前面。
 - `display_of_source(pos)` 默认用 `Before` 边界；`display_of_source_biased(pos, bias)`
-  在 `Insert` span 起点选择 span 前/后。undo 的 source target 带 bias，因此
-  provider 刷新后仍能把文本放回原来的一侧。
+  在 `Insert` span 起点选择 span 前/后。`Replace` hidden 末尾紧邻 `Insert` 时，
+  `After` 会跳过这些 `Insert` span 到其后，`Before` 停在 `Insert` 前；undo 的
+  source target 带 bias，因此 provider 刷新后仍能把文本放回原来的一侧。
 - 边界约定：span 起点的 source 映射在 span **之前**，span 终点的 source 映射在
   span **之后**；这样 `source_len` 与映射一致。具体规则和属性测试一起固化。
 
@@ -271,7 +275,9 @@ struct RoutedEdit {
   不允许静默跳过或半执行。
 - 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；undo 恢复时
   按 Virtual(s) 插入规则右移同位置及之后的 span。provider 负责回收 tombstone。
-  `Replace` 的 `hidden` 不参与 undo。
+  `Replace` 的 `hidden` 不参与 undo；Real 删除跨过零宽 `Replace` 链后，undo
+  按 source offset 把真实文本插回 hidden 之间，无法唯一定位时返回错误而不猜
+  `Before`。
 
 ## 7. 渲染
 
@@ -477,6 +483,7 @@ previous-virtual-region
 - span 不参与 `buffer-exists?` 之外的生命周期：buffer 被 kill 时自然消失。
 - `set_text`、重载文件、`revert-buffer` 清空全部 span，光标 region 回 `Real`
   并 clamp。`set_text` 仍受编辑模式约束（read-only/locked 报错），成功后清空
-  undo 和 `modified`。
+  undo 和 `modified`；它面向渲染/生成 buffer，不更新访问文件 buffer 的 disk
+  stamp、eol 或 encoding。
 - 私有 buffer 的可见性规则不变；span 随 buffer 共享给可见的 client。
 - 虚拟文本没有长度上限，但 provider 应保持小规模；不引入新的内存配额。
