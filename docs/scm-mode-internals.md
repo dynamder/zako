@@ -36,7 +36,8 @@ crates/zako-lang/src/sexp.rs            tree-sitter 之上的 sexp 原语：位�
 crates/zako-lang/src/tree.rs            共享的 byte/char 换算与节点查找
 crates/zako-lisp/src/native/syntax.rs   %parse-partial-sexp / %scan-sexps / %matching-paren
                                         %defun-bounds / %check-parens
-crates/zako-lisp/src/lang.rs            语言状态、大 buffer 窗口与字面量感知锚点
+crates/zako-lisp/src/lang.rs            语言状态、大 buffer 窗口与视口裁剪
+crates/zako-lisp/src/lang/window.rs     有界窗口锚点扫描与按版本缓存
 lisp/core/keymap.scm                    global + buffer-local keymap
 lisp/core/modes.scm                     major/minor mode、electric-pair/indent
 lisp/core/scm.scm                       缩进、sexp 导航、注释、求值命令、scm-mode-map
@@ -66,7 +67,9 @@ lisp/core/scm.scm                       缩进、sexp 导航、注释、求值�
 - 所有构造（`;`、嵌套 `#| |#`、`#;`、字符串转义、`#(...)`、`#u8(...)`、
   `'`/`` ` ``/`,`/`,@`、`[]`、`#\`、`|...|`）由 tree-sitter grammar 识别；
   native 只把树上的位置换算成 display char index。只有大 buffer 的窗口锚点用
-  一段字面量感知扫描选择安全起点，不参与 sexp 语义。
+  一段对齐 grammar 的扫描选择安全起点（行注释终止符含 `\r`/U+0085/U+2028/U+2029、
+  符号 `\x..;` 转义、`#vu8(`/`#u8(`/`#1=` 等 dispatch 前缀、`#;` 跳过使用显式栈
+  并限制深度），不参与 sexp 语义。
 
 `%scan-sexps` 前后移动，`%matching-paren` 匹配括号，`%defun-bounds` 取 point 所在
 顶层 form，`%check-parens` 返回第一个不平衡位置。所有原语位置在 Scheme 侧都是
@@ -74,11 +77,17 @@ display char index；tree-sitter 在 source 投影上解析，换算集中在 na
 `%folds` 按 source 行号返回，由 `fold.scm` 映射。
 
 大 buffer（超过 `FULL_TREE_CHARS`，256K chars）上的点查询与视口高亮只解析 focus
-周围的 16K 窗口；窗口起点由字面量感知的顶层 form 扫描选定，避开字符串、块/行/
-数据注释、`#\` 和 `|...|`。窗口模式下跳过注入高亮，超过窗口的单个顶层 form 可能
-在窗口边缘被截断。整 buffer 原语（`%query-run`、`%check-parens`、
-`%syntax-errors`、`%injections`、`%folds`/`%symbols`/`%textobjects`）解析临时的
-完整树，峰值内存随文件增长但不保留。
+所在顶层 form 的有界窗口：普通窗口最多 16K chars；focus 在字面量内且需要覆盖其
+起点时硬上限 32K chars；无法锚定的超大单个顶层 form/字面量降级为 focus 周围约
+1K chars。窗口起点由对齐 grammar 的扫描选定，避开字符串、块/行/数据注释、`#\`
+和 `|...|`，并保留 opener 所在行前缀的列偏移供缩进。窗口模式下跳过注入高亮。
+不超过硬上限的顶层 form 会完整落入窗口；更大的单个 form 会在硬上限处截断（可能
+产生 ERROR 或深度失真），跨窗口字面量在降级窗口中不再保留字面量上下文。窗口按
+buffer version 缓存，编辑落在窗口内时复用并按编辑量校验/调整起点；未命中时才扫
+描一次 source 前缀。单行或长字面量的窗口同样受硬上限约束，视口高亮查询按可见行
+列裁剪。`%tree-node-parent` 对窗口树的 `program` 根返回完整文档范围。整 buffer
+原语（`%query-run`、`%check-parens`、`%syntax-errors`、`%injections`、
+`%folds`/`%symbols`/`%textobjects`）解析临时的完整树，峰值内存随文件增长但不保留。
 
 ## 4. 测试
 
