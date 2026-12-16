@@ -18,8 +18,8 @@
 | `C-p` / `Up` | `previous-line` | 到上一行 |
 | `C-a` | `move-beginning-of-line` | 到行首 |
 | `C-e` | `move-end-of-line` | 到行尾 |
-| `M-f` | `forward-word` | 向后移动一个词 |
-| `M-b` | `backward-word` | 向前移动一个词 |
+| `M-f` | `forward-word` | 向前（向 buffer 末尾方向）移动一个词 |
+| `M-b` | `backward-word` | 向后（向 buffer 开头方向）移动一个词 |
 | `M-<` | `move-beginning-of-buffer` | 到 buffer 开头 |
 | `M->` | `move-end-of-buffer` | 到 buffer 结尾 |
 | `C-v` | `scroll-up` | 向下翻一屏 |
@@ -176,8 +176,8 @@ zako 只绑定了 `C-x u` 作为撤销键；`C-/`、`C-_` 在不少终端里会�
   直接用键盘输入一个不存在的名字并回车，会新建并切换过去；新 buffer 会按名字推断一次
   模式，例如 `foo.scm` 会进入 Scheme 模式。输入空行取消。
 - `C-x k` 的提示行是 `Kill buffer: `，同样支持前缀补全。关掉一个修改过但没保存的
-  buffer 时，会先问 `Buffer 名字 modified; kill anyway? (y/n) `，回答以 `y` 开头才
-  真正删掉，否则保留。关掉当前显示的 buffer 后，窗口会切换到另一个可用 buffer；
+  buffer 时，会先问 `Buffer 名字 modified; kill anyway? (y/n) `，回答以小写 `y`
+  开头才真正删掉，否则保留。关掉当前显示的 buffer 后，窗口会切换到另一个可用 buffer；
   如果没有其他 buffer，会新建一个 `*scratch*`。
 - 新建一个不关联文件的临时 buffer 后编辑，不会写盘；用 `C-x C-w` 指定路径保存。
 

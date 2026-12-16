@@ -13,7 +13,8 @@ zako 的 Scheme core 不在二进制里，它从磁盘上的 `lisp/core/` 加载
 1. 如果命令行给了 `--core 目录`，直接使用它。
 2. 否则如果设置了环境变量 `ZAKO_CORE_DIR`，使用它指向的目录（目录里应有 `init.scm`）。
 3. 否则检查当前工作目录下的 `lisp/core/`。
-4. 否则从可执行文件所在目录开始向上查找 `lisp/core/`，直到找到 `init.scm` 为止。
+4. 否则从可执行文件所在目录开始向上查找 `lisp/core/`（最多 8 层），直到找到
+   `init.scm` 为止。
 
 发布包把可执行文件和 `lisp/` 放在一起，就是为了让第 4 步直接找到 core。如果找不到，
 启动会报错并提示设置 `ZAKO_CORE_DIR`。
@@ -121,9 +122,11 @@ zako 的 Scheme core 不在二进制里，它从磁盘上的 `lisp/core/` 加载
   和 `my-insert-banner`。这样测试脚本可以直接调用业务函数，不必模拟按键。
 
 `define-command` 是常用的语法糖：`(define-command 名字 "说明" body ...)` 等价于定义
-一个无参数函数并调用 `register-command!` 注册。因为 `register-command!` 存的是函数
-值本身，键位表里存的是命令符号，所以重新求值或重新加载定义后，旧键位会自动调用新
-函数。
+一个无参数函数并调用 `register-command!` 注册。键位表里存的是命令符号，而
+`register-command!` 存的是注册时传入的函数值；所以重新加载包含 `register-command!`
+的整段配置（或重新求值整段 `define-command`）后，旧键位会自动调用新函数。如果只
+重新求值 `(define (名字) ...)` 而没有重新执行对应的 `register-command!`，命令表里
+仍然持有旧函数值，需要重新注册或重启才能让键位用上新定义。
 
 常用的编辑接口：`(current-buffer)` 取当前 buffer，`(buffer-text b)` 取全文，
 `(insert text)` 在 point 处插入，`(delete-region start end)` 删除区间，
@@ -334,9 +337,8 @@ buffer 里是默认的 `"TODO: "`；即使切回别的模式，当前 buffer 里
 - 想把文件作为文件加载，先用 `C-x C-s` 保存，再按 `C-c C-l`（已有文件路径时）或
   `M-x load-file`（提示输入路径，默认填当前 buffer 的文件名）从磁盘重新加载。加载
   成功会在 echo area 显示 `Loaded 路径`；出错显示 `Load error: ...`。
-- 加载 `init.scm` 后，里面用 `register-command!` 定义的命令会更新命令表，用
-  `define-key` 写的绑定会更新 keymap，因为它们保存的是符号和函数值，新的调用会立刻
-  用到新定义。
+- 重新加载 `init.scm` 后，里面用 `register-command!` 定义的命令会重新写入函数值，
+  用 `define-key` 写的绑定会更新 keymap，新的调用会立刻用到新定义。
 - 有一个 Steel 的编译单元限制：已经加载的旧函数如果直接调用了另一个 helper，之后
   单独重新定义那个 helper，旧函数里的调用点可能仍然指向旧定义。遇到“改了 helper
   但旧命令行为没变”的情况，重启 zako 最稳妥；重新注册命令本身通常无需重启。

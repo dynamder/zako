@@ -50,8 +50,8 @@ scm-mode 启动时会自动启用两个 buffer-local 的 minor mode：
 - `C-c C-k`（`check-parens`）：检查整个 buffer 的圆括号和方括号是否配对。配对正确
   时底部显示 `Parens balance`；否则把 point 跳到第一个不平衡的位置，并在底部显示
   `Unbalanced paren at line N`。字符串和注释里的括号不会被误判。
-- `C-c C-p`（`match-paren`）：跳到匹配的括号；光标不在括号上时会向后找到下一个
-  括号再配对，找不到则提示 `No matching paren`。
+- `C-c C-p`（`match-paren`）：跳到匹配的括号；光标不在括号上时会从 point 起找到
+  下一个不在字符串/注释里的括号再配对，找不到则提示 `No matching paren`。
 
 ## 3. 按 sexp 和 defun 移动
 
@@ -256,12 +256,14 @@ scm-mode 会帮你自动缩进来保持可读。函数调用写成 `(函数 参�
 包在双引号里的是字符串 `"foo"`，裸写的 `foo` 是标识符或符号 `'foo`；两者不能混用，
 需要用 `string->symbol` / `symbol->string` 转换。单引号开头的是符号值 `'foo`。
 
-**向量**是固定长度、可按整数下标访问的可变序列，用 `#(...)` 字面量或 `vector`
-构造：
+**向量**是固定长度、可按整数下标访问的序列，用 `#(...)` 字面量或 `(vector ...)`
+构造。`#(...)` 字面量是不可变向量，不能传给 `vector-set!`；需要修改元素时用
+`(vector ...)` 创建可变向量。zako core 里大多数只读的小结构体（例如求值状态、
+窗口矩形）就是不可变向量：
 
 ```scheme
-#(1 2 3)                  ; 向量
-(define v (vector 1 2 3))
+#(1 2 3)                  ; 不可变向量字面量
+(define v (vector 1 2 3)) ; 可变向量
 (vector-ref v 0)           ; 1
 (vector-length v)          ; 3
 (vector-set! v 1 9)        ; v 变成 #(1 9 3)
@@ -269,9 +271,7 @@ scm-mode 会帮你自动缩进来保持可读。函数调用写成 `(函数 参�
 (list->vector '(4 5))      ; #(4 5)
 ```
 
-需要修改元素时，用 `(vector ...)` 创建可变向量再 `vector-set!`。zako core 里经常
-把向量当作按位置取字段的小结构体（例如求值状态、窗口矩形），读代码时按
-`vector-ref` 的下标理解即可。
+读 core 代码时按 `vector-ref` 的下标理解这些“按位置取字段”的向量即可。
 
 ## 8. 常见内建函数与错误处理
 
