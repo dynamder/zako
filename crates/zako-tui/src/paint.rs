@@ -235,7 +235,7 @@ mod tests {
     fn frame_display(text: &str, size: (u16, u16)) -> FrameDisplay {
         let mut editor = Editor::new(size);
         let id = editor.create_buffer("test.txt");
-        editor.buffer_mut(id).unwrap().set_text(text);
+        editor.buffer_mut(id).unwrap().set_text(text).unwrap();
         editor.focus_buffer(id).unwrap();
         editor.ensure_point_visible(editor.selected_window_id());
         let window = editor.selected_window_id();
@@ -267,7 +267,7 @@ mod tests {
 
         let mut editor = Editor::new((20, 6));
         let id = editor.create_buffer("test.txt");
-        editor.buffer_mut(id).unwrap().set_text("abcdef\n");
+        editor.buffer_mut(id).unwrap().set_text("abcdef\n").unwrap();
         editor.focus_buffer(id).unwrap();
         {
             let buffer = editor.buffer_mut(id).unwrap();

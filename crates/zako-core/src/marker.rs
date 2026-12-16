@@ -18,7 +18,7 @@ pub struct Marker {
     pub insertion: InsertionType,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct MarkerSet {
     items: Vec<Marker>,
     next_id: u32,

@@ -1,0 +1,20 @@
+;;; Editing an editable Insert span shifts later spans so saving keeps source.
+
+(test-start "save-after-virtual-edit")
+(define dir (test-dir "save-after-virtual-edit"))
+(define file (string-append dir "doc.txt"))
+(test-write file "ab")
+
+(set-buffer (visit-file file))
+(let ((insert (%virtual-insert (current-buffer) 0 "XX" "" #t #t))
+      (replace (%virtual-replace (current-buffer) 1 2 "Z" "" #f #f)))
+  (check "display with spans" "XXaZ" (%buffer-text (current-buffer)))
+  (check "source with spans" "ab" (%source-text (current-buffer)))
+  (insert-region (current-buffer) 1 "Q" insert)
+  (check "display after virtual edit" "XQXaZ" (%buffer-text (current-buffer)))
+  (check "source after virtual edit" "ab" (%source-text (current-buffer)))
+  (check "following span shifted" (vector 4 5)
+         (virtual-range (current-buffer) replace))
+  (%set-buffer-modified! (current-buffer) #t)
+  (save-current-buffer)
+  (check "saved source bytes" "ab" (file-text file)))

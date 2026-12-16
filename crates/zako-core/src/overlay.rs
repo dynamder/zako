@@ -11,7 +11,7 @@ pub struct Overlay {
     pub face: u16,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct OverlaySet {
     items: Vec<Overlay>,
     next_id: u32,

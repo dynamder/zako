@@ -199,7 +199,9 @@ pub struct Buffer {
 - ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
 - buffer 编辑模式分三档：`writable` 全允许；`read-only` 拒绝 source 编辑、允许
   virtual 显示编辑（realize 因写 source 被拒）；`locked` 连 virtual 编辑也拒绝，
-  用于手册/help 这类生成 buffer。`set-text` 是渲染内部操作，绕过模式。
+  用于手册/help 这类生成 buffer。`set-text` 是整体重载渲染/生成 buffer 的操作：
+  先检查编辑模式（read-only/locked 报错），成功后清空 undo、`modified` 和 virtual span；
+  它不更新访问文件 buffer 的 disk stamp/eol/encoding，文件重载走 `revert-buffer`。
 - 内部统一 `\n`，CRLF 读入时归一；裸 CR（classic Mac）保留在文本里并用
   `Eol::Cr` 写回，编辑插入的 LF 保存时转成 CR。混合 EOL 取主导 EOL，v1 不逐行保留。
 - 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK，

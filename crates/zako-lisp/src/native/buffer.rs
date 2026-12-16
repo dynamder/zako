@@ -367,8 +367,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .buffer_mut(id)
                 .map_err(core_err)?
-                .set_text(&text);
-            Ok(())
+                .set_text(&text)
+                .map_err(core_err)
         }
     });
     prim(engine, &rt, "%buffer-line-count", |rt| {

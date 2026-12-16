@@ -893,7 +893,7 @@ mod tests {
         let id = editor.create_buffer("x.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\ndef\n");
+            buffer.set_text("abc\ndef\n").unwrap();
             buffer.file = Some(path.clone());
         }
 
@@ -956,7 +956,7 @@ mod tests {
         let id = editor.create_buffer("merge.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
         }
         let notification = |message: &str| {
@@ -993,7 +993,7 @@ mod tests {
         let id = editor.create_buffer("y.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
             buffer.version = 3;
             buffer.source_version = 3;
@@ -1240,7 +1240,7 @@ mod tests {
         let id = editor.create_buffer("vdiag.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
             buffer.version = 9;
             buffer.source_version = 2;

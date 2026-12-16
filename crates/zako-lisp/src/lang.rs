@@ -964,7 +964,7 @@ mod tests {
         let id = editor.create_buffer("host.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("'(+ 1 2)\n");
+            buffer.set_text("'(+ 1 2)\n").unwrap();
             buffer.language = Some("host".to_string());
         }
         editor
@@ -1011,7 +1011,7 @@ mod tests {
         let id = editor.create_buffer("host.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("'(+ 1 2)\n");
+            buffer.set_text("'(+ 1 2)\n").unwrap();
             buffer.language = Some("host".to_string());
         }
         editor
@@ -1038,7 +1038,7 @@ mod tests {
 
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("'(- 3 4)\n");
+            buffer.set_text("'(- 3 4)\n").unwrap();
         }
         state.refresh(&mut editor);
         let buffer = editor.buffer(id).unwrap();
@@ -1055,7 +1055,7 @@ mod tests {
 
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("(display 1)\n");
+            buffer.set_text("(display 1)\n").unwrap();
         }
         state.refresh(&mut editor);
         assert!(
