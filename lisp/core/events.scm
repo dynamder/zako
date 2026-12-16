@@ -62,5 +62,8 @@
               (loop (%next-event)))
             event)))))
 
+(define (key-triggers-command? event)
+  (not (string=? (vector-ref event 2) "release")))
+
 (provide
-  on-async off-async next-event dispatch-async!)
+  on-async off-async next-event dispatch-async! key-triggers-command?)

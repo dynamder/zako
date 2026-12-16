@@ -7,6 +7,7 @@
 (require "vars.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "events.scm")
 (require "virtuals.scm")
 
 ;; #(mode direction query origin match failing wrapped error status)
@@ -83,6 +84,14 @@
 (define (isearch-match-empty? match)
   (= (isearch-match-start match) (isearch-match-end match)))
 
+;; A zero-width match repeated without advancing would keep the search stuck.
+(define (isearch-same-empty-match? previous match)
+  (and previous
+       match
+       (isearch-match-empty? previous)
+       (isearch-match-empty? match)
+       (= (isearch-match-start previous) (isearch-match-start match))))
+
 ;; A concurrent edit can leave the cached match beyond the end of the buffer.
 (define (isearch-match-in-bounds? buffer match)
   (and match
@@ -125,7 +134,10 @@
         (cond
           ((eq? (car direct) 'invalid) direct)
           ((not (isearch-no-match? (car (cdr direct))))
-           (list 'ok (car (cdr direct)) #f))
+           (let ((match (car (cdr direct))))
+             (if (and advance? (isearch-same-empty-match? previous-match match))
+                 (list 'ok #f #f)
+                 (list 'ok match #f))))
           (else
            (let* ((wrap-start (if (eq? direction 'forward)
                                   0
@@ -135,6 +147,9 @@
              (cond
                ((eq? (car wrapped) 'invalid) wrapped)
                ((isearch-no-match? (car (cdr wrapped))) (list 'ok #f #f))
+               ((and advance?
+                     (isearch-same-empty-match? previous-match (car (cdr wrapped))))
+                (list 'ok #f #f))
                (else (list 'ok (car (cdr wrapped)) #t)))))))))
 
 (define (isearch-result-state mode direction query origin result previous-match)
@@ -365,15 +380,17 @@
                (isearch-safe-cleanup! buffer overlays origin)
                'aborted)
               ((string=? (vector-ref event 0) "key")
-               (let* ((key (vector-ref event 1))
-                      (next (isearch-transition state key))
-                      (ignored? (eq? next state))
-                      (next (if ignored? state next))
-                      (overlays (isearch-apply!
-                                 buffer overlays next
-                                 (if ignored? "Key ignored" #f))))
-                 (set-box! overlays-box overlays)
-                 (loop next overlays)))
+               (if (key-triggers-command? event)
+                   (let* ((key (vector-ref event 1))
+                          (next (isearch-transition state key))
+                          (ignored? (eq? next state))
+                          (next (if ignored? state next))
+                          (overlays (isearch-apply!
+                                     buffer overlays next
+                                     (if ignored? "Key ignored" #f))))
+                     (set-box! overlays-box overlays)
+                     (loop next overlays))
+                   (loop state overlays)))
               ((string=? (vector-ref event 0) "paste")
                (let* ((next (isearch-insert-text state (vector-ref event 1)))
                       (overlays (isearch-apply! buffer overlays next #f)))

@@ -13,7 +13,7 @@
     ((6 21 "doc-code")(68 94 "doc-code")(107 114 "doc-code")(133 144 "doc-code")(172 193 "doc-code")(226 241 "doc-code")(241 244 "doc-table-header")(244 266 "doc-code")(286 315 "doc-code")(315 318 "doc-table-header")(318 354 "doc-code")(381 400 "doc-code"))
     ())
   (node "kill-ring-internals/3-文件与依赖"
-    "- lisp/core/kill-ring.scm：ring 数据与 API，只依赖 util.scm。\n- commands.scm：last-command / this-command 跟踪、yank 会话、所有 kill/yank\n  命令。\n- buffer.scm：新增 (mark) 包装 %buffer-mark（无 mark 返回 #f），用于判断\n  kill 方向。\n- scm.scm：kill-sexp 调用 kill-text，与其他 kill 命令共用合并规则。\n- init.scm：require \"kill-ring.scm\" 并绑定 M-y / M-d / M-Backspace / C-M-w。\n\n加载顺序：minibuffer → kill-ring → commands → … → scm。\n\n"
-    ((2 25 "doc-code")(43 51 "doc-code")(55 67 "doc-code")(68 80 "doc-code")(83 95 "doc-code")(128 138 "doc-code")(142 148 "doc-code")(152 164 "doc-code")(175 177 "doc-code")(197 204 "doc-code")(205 214 "doc-code")(218 227 "doc-code")(249 257 "doc-code")(258 281 "doc-code")(286 289 "doc-code")(292 295 "doc-code")(298 309 "doc-code")(312 317 "doc-code")(325 368 "doc-code"))
+    "- lisp/core/kill-ring.scm：ring 数据与 API，只依赖 util.scm。\n- commands.scm：last-command / this-command 跟踪、yank 会话、所有 kill/yank\n  命令； kill-delete 先删除成功再用返回的文本写 ring，与其他 kill 命令共用合\n  并规则。\n- buffer.scm：新增 (mark) 包装 %buffer-mark（无 mark 返回 #f），用于判断\n  kill 方向。\n- scm.scm：kill-sexp 通过 kill-delete 复用同一套删除与合并规则。\n- init.scm：require \"kill-ring.scm\" 并绑定 M-y / M-d / M-Backspace / C-M-w。\n\n加载顺序：minibuffer → kill-ring → commands → … → scm。\n\n"
+    ((2 25 "doc-code")(43 51 "doc-code")(55 67 "doc-code")(68 80 "doc-code")(83 95 "doc-code")(126 137 "doc-code")(181 191 "doc-code")(195 201 "doc-code")(205 217 "doc-code")(228 230 "doc-code")(250 257 "doc-code")(258 267 "doc-code")(271 282 "doc-code")(299 307 "doc-code")(308 331 "doc-code")(336 339 "doc-code")(342 345 "doc-code")(348 359 "doc-code")(362 367 "doc-code")(375 418 "doc-code"))
     ())
 )

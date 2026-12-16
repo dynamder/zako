@@ -35,7 +35,8 @@
   ; => #(FULL GROUP1 ...) | #()
 ```
 
-- 在 `START`/`END` 处必须正好匹配 `PATTERN`；不匹配返回空 vector。
+- 在完整当前区域文本上验证 `START`/`END` 正好匹配 `PATTERN`，保留 `^`、`$`、`\B`
+  等上下文断言；不匹配返回空 vector。
 - 未参与匹配的组返回 `""`。
 - 非法 regexp 返回 `Invalid regexp: ...` 错误。
 

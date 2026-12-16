@@ -8,6 +8,7 @@
 (require "buffer.scm")
 (require "window.scm")
 (require "messages.scm")
+(require "events.scm")
 (require "minibuffer.scm")
 (require "undo.scm")
 (require "isearch.scm")
@@ -34,8 +35,20 @@
   (= (query-replace-match-start match) (query-replace-match-end match)))
 
 (define (query-replace-letter? character)
-  (or (not (char=? character (char-upcase character)))
-      (not (char=? character (char-downcase character)))))
+  (let ((text (string character)))
+    (or (not (string=? text (string-upcase text)))
+        (not (string=? text (string-downcase text))))))
+
+(define (query-replace-uppercase-letter? character)
+  (let ((text (string character)))
+    (and (not (string=? text (string-downcase text)))
+         (string=? text (string-upcase text)))))
+
+(define (query-replace-capitalize-character character)
+  (let ((upper (string-upcase (string character))))
+    (if (= (string-length upper) 1)
+        (string-ref upper 0)
+        character)))
 
 ;; Emacs `upcase-initials': upcase each word's first letter, leave the rest.
 (define (query-replace-upcase-initials text)
@@ -47,11 +60,27 @@
         (let* ((character (car characters))
                (letter? (query-replace-letter? character))
                (next (if (and letter? word-start?)
-                         (char-upcase character)
+                         (query-replace-capitalize-character character)
                          character)))
           (loop (cdr characters)
                 (not letter?)
                 (cons next result))))))
+
+(define (query-replace-capitalized? text)
+  (let loop ((characters (string->list text))
+             (word-start? #t)
+             (has-letter? #f))
+    (if (null? characters)
+        has-letter?
+        (let* ((character (car characters))
+               (letter? (query-replace-letter? character)))
+          (if (and letter?
+                   word-start?
+                   (not (query-replace-uppercase-letter? character)))
+              #f
+              (loop (cdr characters)
+                    (not letter?)
+                    (or has-letter? letter?)))))))
 
 (define (query-replace-case-action from matched)
   (if (isearch-case-sensitive? from)
@@ -61,7 +90,7 @@
         (cond
           ((not (or has-upper? has-lower?)) #f)
           ((and has-upper? (not has-lower?)) 'upcase)
-          ((string=? matched (query-replace-upcase-initials matched)) 'capitalize)
+          ((query-replace-capitalized? matched) 'capitalize)
           (else #f)))))
 
 (define (query-replace-adjust-case action text)
@@ -72,9 +101,11 @@
 
 (define (query-replace-group-text groups matched index)
   (cond
-    ((< index (vector-length groups)) (vector-ref groups index))
     ((= index 0) matched)
-    (else "")))
+    ((< index (vector-length groups)) (vector-ref groups index))
+    (else
+     (error (string-append "Invalid replacement: no capture group "
+                           (number->string index))))))
 
 ;; Emacs `replace-match' replacement syntax: \&, \1..\9, \\, \?.
 (define (query-replace-expand-regexp to groups matched)
@@ -219,25 +250,27 @@
       (cond
         ((not (= (current-buffer) buffer)) 'buffer-changed)
         ((string=? (vector-ref event 0) "key")
-         (let ((key (vector-ref event 1)))
-           (cond
-             ((string=? key "?") (loop query-replace-help))
-             ((string=? key "C-l") (recenter) (loop #f))
-             ((string=? key "y") 'act)
-             ((string=? key "Y") 'act)
-             ((string=? key " ") 'act)
-             ((string=? key "n") 'skip)
-             ((string=? key "N") 'skip)
-             ((string=? key "Backspace") 'skip)
-             ((string=? key "DEL") 'skip)
-             ((string=? key "!") 'automatic)
-             ((string=? key ".") 'act-exit)
-             ((string=? key "q") 'exit)
-             ((string=? key "Enter") 'exit)
-             ((string=? key "C-g") 'cancel)
-             ((query-replace-unsupported-key? key)
-              (loop "Key not supported"))
-             (else 'unknown))))
+         (if (key-triggers-command? event)
+             (let ((key (vector-ref event 1)))
+               (cond
+                 ((string=? key "?") (loop query-replace-help))
+                 ((string=? key "C-l") (recenter) (loop #f))
+                 ((string=? key "y") 'act)
+                 ((string=? key "Y") 'act)
+                 ((string=? key " ") 'act)
+                 ((string=? key "n") 'skip)
+                 ((string=? key "N") 'skip)
+                 ((string=? key "Backspace") 'skip)
+                 ((string=? key "DEL") 'skip)
+                 ((string=? key "!") 'automatic)
+                 ((string=? key ".") 'act-exit)
+                 ((string=? key "q") 'exit)
+                 ((string=? key "Enter") 'exit)
+                 ((string=? key "C-g") 'cancel)
+                 ((query-replace-unsupported-key? key)
+                  (loop "Key not supported"))
+                 (else 'unknown)))
+             (loop note)))
         ((string=? (vector-ref event 0) "resize")
          (%resize-frame! (vector-ref event 1) (vector-ref event 2))
          (loop note))
