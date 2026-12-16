@@ -417,15 +417,18 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 ## 手册与帮助辅助
 
-`doc.scm` 从 `lisp/doc/*.scm`（由 `cargo xtask docs` 从 `docs/*.md` 生成）读取手册。`doc-dir` 通过 `%doc-dir` 取得 `lisp/doc` 目录（缺失时返回 `#f`）。手册节点 id 形如 `"manual"`、`"isearch"`、`"isearch/1-行为约定"`；`*Manual*` 与 `*Help*` buffer 在渲染后设为 `locked` 且 modified 为 `#f`。
+`doc.scm` 从 `lisp/doc/*.scm`（由 `cargo xtask docs` 从 `docs/*.md` 生成）读取手册。`doc-dir` 通过 `%doc-dir` 取得 `lisp/doc` 目录（缺失时返回 `#f`）。手册节点 id 形如 `"manual"`、`"isearch"`、`"isearch/1-行为约定"`；`*Manual*` 与 `*Help*` buffer 在渲染后设为 `locked` 且 modified 为 `#f`。每个 H2 拆成一个节点，因此 `docs/tutorial.md` 和 `docs/scheme-tutorial.md` 各自按页拆成 `tutorial`、`tutorial/<页>` 与 `scheme-tutorial`、`scheme-tutorial/<页>` 节点；章节根节点是教程第一页。
 
 - `(doc-open-manual)`：打开 `manual` 节点；记录当前 buffer 与 point 以便 `doc-quit` 返回。
+- `(tutorial-open)`：把 `tutorial` 章节第一页渲染进可编辑的 `*Tutorial*` buffer（`tutorial-mode`，mode line 显示 `Tutorial`），记录返回 buffer 与 point；已有 `*Tutorial*` 显示同一章时只切回并保留当前页。`(scheme-tutorial-open)` 对 `scheme-tutorial` 章节做同样的事；`(doc-show id push)` 遇到这两个章节的任意节点都会调用 `tutorial-open-node`，定位到对应页。
+- `(tutorial-next)` / `(tutorial-prev)`：在当前教程章节内翻到下一页 / 上一页，只替换 `*Tutorial*` 内容并丢弃页内练习修改；越界时回显 `Already at the last page` / `Already at the first page`。渲染时在正文前后加上页眉（章节名、页码与页标题）和翻页提示页脚；Scheme 教程页会绑定 `"scheme"` 语言并开启 `electric-pair-mode`，因此可以直接在页面上用 `C-x C-e` 求值。
+- `(tutorial-quit)`：回到打开教程前的 buffer 与 point，杀掉 `*Tutorial*` 并丢弃改动；教程 buffer 在 `post-command-hook` 里自动清掉 modified 标记，免得退出编辑器时询问是否保存它。
 - `(doc-open id)`：打开节点（不压入历史）；`(doc-show id push)`：`push` 为真且当前在手册节点时把当前节点压入 `*doc-history*` 后再渲染。
 - `(doc-node-text id)`：加载 index/章节后返回节点正文或 `#f`（索引缺失时抛 `"Manual is not installed"`，章节缺失抛 `"Manual chapter is missing: ..."`）。
 - `(doc-current-node)`：当前 buffer 是 `*Manual*` 时返回 `*doc-node*`，否则 `#f`；`(doc-manual-buffer?)` 判断当前 buffer 名是否为 `"*Manual*"`。
 - `(doc-meta id)`：返回节点元数据向量 `#(id title chapter source kind previous next up line)`；`(doc-order)` 返回扁平节点 id 列表；`(doc-history)` 返回历史栈；`(doc-links)` 返回当前手册 buffer 的链接列表 `(start end target)`；`(doc-link-at position)` 返回包含 position 的链接或 `#f`。
-- `(doc-mode)` / `(help-mode)`：设置 `'doc-mode`（`"Manual"`）或 `'help-mode`（`"Help"`），安装对应 local map 并运行 `after-change-major-mode-hook`。
-- `(doc-next)`、`(doc-prev)`、`(doc-up)`、`(doc-menu)`、`(doc-back)`、`(doc-quit)`、`(doc-follow-link)`、`(doc-next-link)`、`(doc-prev-link)`、`(doc-edit-source)`、`(doc-help)`、`(doc-goto-interactive)` 同时是注册命令函数，行为见[命令参考](reference-commands.md)。
+- `(doc-mode)` / `(help-mode)` / `(tutorial-mode)`：设置 `'doc-mode`（`"Manual"`）、`'help-mode`（`"Help"`）或 `'tutorial-mode`（`"Tutorial"`），安装对应 local map 并运行 `after-change-major-mode-hook`。
+- `(doc-next)`、`(doc-prev)`、`(doc-up)`、`(doc-menu)`、`(doc-back)`、`(doc-quit)`、`(doc-follow-link)`、`(doc-next-link)`、`(doc-prev-link)`、`(doc-edit-source)`、`(doc-help)`、`(doc-goto-interactive)`、`(tutorial-open)`、`(scheme-tutorial-open)`、`(tutorial-next)`、`(tutorial-prev)`、`(tutorial-quit)` 同时是注册命令函数，行为见[命令参考](reference-commands.md)。
 - `(describe-command symbol)`：在 `*Help*` 中显示命令文档、当前 local/global 键位与 `Manual: C-c h i` 提示；无文档时回显 `"No command: ..."`。`(describe-key)`、`(describe-bindings)`、`(apropos query)`、`(help-for-help)` 同样写入 `*Help*` 或回显帮助，契约见命令参考。
 
 ## Rust 扩展边界

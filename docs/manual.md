@@ -1,23 +1,13 @@
-# zako 文档
+# zako 手册
 
-这是 zako 的内置文档，分为**教程**和**手册**两部分。
+第一次使用 zako？按 `n` 打开新手教程。教程按页讲解，一步一步带你操作，不需要先记住任何按键。
 
-- **教程**面向新手：先讲清 frame、window、buffer、Scheme 与扩展这些核心概念，再
-  覆盖核心编辑操作和用 Scheme 定制 zako。
-- **手册**用于快速查阅：原语和 Scheme 函数的 API、内置命令、默认键位、
-  各功能的规则，以及想改 zako 本身时需要的架构与实现说明。
-
-按 `C-c h i` 随时回到这一页。用 `n` / `p` 翻到下一节/上一节，`u` 回到上一层，
-`Enter` 跟随链接，`Tab` / `S-Tab` 跳到下一个/上一个链接，`g` 按名字跳转，
-`l` 返回上一节点，`s` 在节点内搜索，`q` 返回原来的 buffer。
+需要查资料时，把光标移到下面的链接上按 `Enter` 打开，按 `q` 关闭手册。
 
 ## 教程
 
-第一次使用请按顺序阅读：
-
-- [开始使用：核心概念与第一次编辑](tutorial-start.md)
-- [核心编辑：移动、选择、搜索与窗口](tutorial-editing.md)
-- [Scheme 与扩展：scm-mode、求值与配置](tutorial-extend.md)
+- [新手教程：从第一次打开到扩展 zako](tutorial.md)
+- [Steel Scheme 入门：Lisp 的思考方式与扩展 zako](scheme-tutorial.md)
 
 ## 手册
 

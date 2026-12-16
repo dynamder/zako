@@ -3,7 +3,7 @@
 Notable changes to zako, newest first. Versions match `Cargo.toml`; a release
 tag is `v<version>`.
 
-## [0.1.0] - 2026-12-12
+## [0.1.0] - 2026-12-17
 
 First public prototype.
 
@@ -14,13 +14,18 @@ First public prototype.
 - Windows, splits, mode lines, minibuffer, major/minor modes and hooks implemented
   in the Steel Scheme userspace, with a native-primitive core.
 - Literal and regexp isearch, query-replace, and a multi-entry kill ring.
+- Editable virtual content and source-preserving folds, exposed through `C-c v`
+  and `C-c C-f`.
 - scm-mode indentation, electric pairs, comment toggling, sexp navigation and
   eval-region / eval-defun / eval-buffer.
 - tree-sitter highlighting plus LSP diagnostics, definition, hover and workspace
   edits, with a small stdio JSON-RPC client.
+- Built-in manual and paginated beginner and Steel Scheme tutorials (`C-c h i`,
+  `C-c h t`, `C-c h s`), generated from `docs/*.md`.
 - `--cli`, `--batch`, `--eval`, `--load`, `--query` and an experimental
   single-session daemon shared by TUI and CLI clients.
-- Windows and Linux release archives that bundle the binary, `lisp/` and `docs/`.
+- Windows and Linux release archives that bundle the binary, `lisp/`, `docs/`,
+  both READMEs and the license.
 
 ### Fixed
 

@@ -9,6 +9,14 @@ use zako_core::ids::BufferId;
 use zako_core::pos::CharPos;
 use zako_render::build_frame;
 
+fn frame_budget() -> Duration {
+    if cfg!(debug_assertions) {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_millis(16)
+    }
+}
+
 #[test]
 fn issue_53_many_overlays_meet_the_frame_budget() {
     let mut editor = Editor::new((120, 100));
@@ -41,10 +49,11 @@ fn issue_53_many_overlays_meet_the_frame_budget() {
         std::hint::black_box(build_frame(&editor));
     }
     let per_frame = start.elapsed() / frames;
+    let budget = frame_budget();
 
     assert!(
-        per_frame < Duration::from_millis(16),
-        "{overlays} overlays took {per_frame:?} per frame, budget is 16ms"
+        per_frame < budget,
+        "{overlays} overlays took {per_frame:?} per frame, budget is {budget:?}"
     );
 }
 
@@ -70,7 +79,7 @@ fn single_frame(editor: &Editor) -> Duration {
 
 #[test]
 fn issue_53_overlay_cold_and_dense_frames_meet_the_budget() {
-    let budget = Duration::from_millis(16);
+    let budget = frame_budget();
 
     let (mut editor, id, width) = line_editor(2000);
     {

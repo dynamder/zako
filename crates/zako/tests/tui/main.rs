@@ -28,6 +28,92 @@ fn tui_shows_the_session_startup() {
 }
 
 #[test]
+fn tui_manual_leads_into_paginated_tutorials() {
+    let mut daemon = Daemon::start();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+
+    tui.send(b"\x03hi");
+    tui.wait_for("File: manual");
+    let manual = tui.screen_text();
+    assert!(
+        manual.contains("按 n 打开新手教程"),
+        "manual first page has no tutorial hint:\n{manual}"
+    );
+
+    tui.send(b"n");
+    tui.wait_for(" *Tutorial*  Tutorial  L1:1  -");
+    tui.wait_for("新手教程 · 1/19");
+    let tutorial = tui.screen_text();
+    assert!(
+        tutorial.contains("动手：") && tutorial.contains("PageDown"),
+        "tutorial first page does not teach page turning:\n{tutorial}"
+    );
+
+    tui.send(b"Z");
+    tui.wait_for("Z新手教程 · 1/19");
+    assert_eq!(
+        daemon
+            .eval("(buffer-modified? (find-buffer \"*Tutorial*\"))")
+            .trim(),
+        "#false",
+        "tutorial edits should not look like unsaved file changes"
+    );
+
+    tui.send(b"\x1b[6~");
+    tui.wait_for("新手教程 · 2/19 · zako 的界面");
+    assert!(
+        !tui.screen_text().contains("Z新手教程"),
+        "turning a page should reload pristine tutorial text:\n{}",
+        tui.screen_text()
+    );
+
+    tui.send(b"\x1b[5~");
+    tui.wait_for("新手教程 · 1/19");
+    tui.wait_for_absent("Z新手教程");
+
+    tui.send(&b"\x1b[6~".repeat(18));
+    tui.wait_for("新手教程 · 19/19 · 退出");
+    assert!(
+        tui.screen_text().contains("Discard"),
+        "tutorial last page is missing quit instructions:\n{}",
+        tui.screen_text()
+    );
+
+    tui.send(b"\x03q");
+    tui.wait_for("File: manual");
+    assert_eq!(
+        daemon.eval("(find-buffer \"*Tutorial*\")").trim(),
+        "#false",
+        "leaving the tutorial should discard its temporary buffer"
+    );
+
+    tui.send(b"\x03hs");
+    tui.wait_for("Steel Scheme 入门 · 1/28");
+    tui.send(b"\x1bn");
+    tui.wait_for("Steel Scheme 入门 · 2/28 · Lisp 是什么");
+    tui.send(&b"\x1b[6~".repeat(4));
+    tui.wait_for("Steel Scheme 入门 · 6/28 · 表达式和括号");
+
+    tui.send(b"\x13(* (+ 1 2) (- 5 2))\r");
+    tui.wait_for_absent("I-search:");
+    tui.send(b"\x05");
+    tui.send(b"\x18\x05");
+    tui.wait_for("=> 9");
+    assert_eq!(
+        daemon
+            .eval("(buffer-modified? (find-buffer \"*Tutorial*\"))")
+            .trim(),
+        "#false",
+        "evaluating expressions in the Scheme tutorial should not dirty it"
+    );
+
+    tui.send(b"\x03q");
+    tui.wait_for("File: manual");
+    tui.quit();
+}
+
+#[test]
 fn cli_eval_opens_the_file_in_the_tui() {
     let mut daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);

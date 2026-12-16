@@ -18,6 +18,21 @@
 
 (delete-region 0 (point-max))
 (self-insert "\"")
+(self-insert "h")
+(self-insert "i")
+(self-insert "\"")
+(check-buffer "closing quote skipped" "\"hi\"")
+(check-point "point after string" 1 5)
+
+(delete-region 0 (point-max))
+(for-each self-insert
+          (list "(" "m" "e" "s" "s" "a" "g" "e" " " "\""
+                "h" "i" "\"" ")"))
+(check-buffer "form with string closes cleanly" "(message \"hi\")")
+(check-point "point after form" 1 15)
+
+(delete-region 0 (point-max))
+(self-insert "\"")
 (self-insert "(")
 (check-buffer "no pair in string" "\"(\"")
 

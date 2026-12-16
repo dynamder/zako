@@ -184,7 +184,7 @@
 | 杂项 | `C-c C-f` | `fold-toggle` |
 | 杂项 | `M-x` | `execute-extended-command` |
 | 杂项 | `M-.` | `lsp-goto-definition` |
-| 帮助 | `C-c h i` | `doc-open-manual` |
+| 帮助 | `C-c h i` / `C-c h t` / `C-c h s` | `doc-open-manual` / `tutorial-open` / `scheme-tutorial-open` |
 | 帮助 | `C-c h f` / `C-c h k` / `C-c h a` / `C-c h b` | `describe-command` / `describe-key` / `apropos` / `describe-bindings` |
 | 帮助 | `C-c h h`、`F1` | `help-for-help` |
 | 取消 | `C-g`、`Esc` | `keyboard-quit` |
@@ -207,10 +207,11 @@
 | `C-c C-f` | `fold-toggle` |
 | `C-c C-h` / `C-c C-d` | `lsp-hover` / `lsp-show-diagnostics` |
 
-### `doc-mode-map` 与 `help-mode-map`（`doc.scm`）
+### `doc-mode-map`、`help-mode-map` 与 `tutorial-mode-map`（`doc.scm`）
 
 - `doc-mode-map`：`n` `doc-next`、`p` `doc-prev`、`u` `doc-up`、`m` `doc-menu`、`g` `doc-goto-interactive`、`l` `doc-back`、`q` `doc-quit`、`s` `isearch-forward`、`e` `doc-edit-source`、`?` `doc-help`、`Enter` `doc-follow-link`、`Tab` `doc-next-link`、`S-Tab` `doc-prev-link`。
 - `help-mode-map`：`q` `doc-quit`、`?` `help-for-help`。
+- `tutorial-mode-map`：`PageDown`、`M-n` `tutorial-next`；`PageUp`、`M-p` `tutorial-prev`；`C-c q` `tutorial-quit`；其余键使用全局编辑 map。
 
 ## 命令列表
 
@@ -358,10 +359,15 @@
 | `lsp-hover` | scm `C-c C-h` | 否 | 等待 hover 结果并回显文本；空文本回显 `No hover information`，取消/错误有对应消息。 |
 | `lsp-show-diagnostics` | scm `C-c C-d` | 否 | 回显当前 buffer 诊断数量 `Diagnostics: N`。 |
 
-### 手册与帮助（`doc.scm`，18 个）
+### 手册与帮助（`doc.scm`，23 个）
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
 |---|---|---|---|
+| `tutorial-open` | `C-c h t` | 否 | 打开分页的新手教程 `*Tutorial*`；已有 `*Tutorial*` 显示同一章时切回并保留当前页，否则从第一页开始；记录返回 buffer 与 point。`doc-next` / `doc-follow-link` 定位到教程章节的任意节点时也进入教程 buffer。 |
+| `scheme-tutorial-open` | `C-c h s` | 否 | 打开分页的 Steel Scheme 入门教程 `*Tutorial*`；已有 `*Tutorial*` 显示该章时保留当前页，否则从第一页开始；记录返回 buffer 与 point。 |
+| `tutorial-next` | tutorial `PageDown`、`M-n` | 否 | 切到当前教程章的下一页；已在末页回显 `Already at the last page`。 |
+| `tutorial-prev` | tutorial `PageUp`、`M-p` | 否 | 切到当前教程章的上一页；已在首页回显 `Already at the first page`。 |
+| `tutorial-quit` | tutorial `C-c q` | 否 | 回到打开教程前的 buffer 与 point（已消失则回退 `*scratch*`），丢弃并杀掉 `*Tutorial*` buffer，回显 `Quit`。 |
 | `doc-open-manual` | `C-c h i` | 否 | 打开/切到 `*Manual*` 的 `manual` 节点，记录返回 buffer 与 point。 |
 | `doc-next` | doc `n` | 否 | 沿 next 指针进入下一节点；没有时回显 `No next node`。 |
 | `doc-prev` | doc `p` | 否 | 进入上一节点；没有时回显 `No previous node`。 |
@@ -379,7 +385,7 @@
 | `describe-key` | `C-c h k` | 是：minibuffer `"Describe key: "` | 读取按键记法（经 `kbd` 规范化），显示其绑定命令的帮助；未绑定时写入 `<key> is undefined`；空输入 Quit。 |
 | `describe-bindings` | `C-c h b` | 否 | 在 `*Help*` 列出当前 local 与 global 键位及文档。 |
 | `apropos` | `C-c h a` | 是：minibuffer `"Apropos: "` | 在命令名与文档中查找子串，在 `*Help*` 列出匹配命令名；空输入 Quit。 |
-| `help-for-help` | `C-c h h`、`F1`；help `?` | 否 | 在 `*Help*` 显示常用帮助键说明。 |
+| `help-for-help` | `C-c h h`、`F1`；help `?` | 否 | 在 `*Help*` 显示常用帮助键说明（含手册、两种教程入口与教程翻页键）。 |
 
 ### 模式命令（`modes.scm` 的 `define-minor-mode` 生成，2 个）
 
