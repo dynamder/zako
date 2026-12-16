@@ -1,0 +1,497 @@
+# zako Scheme 用户态 API 参考
+
+本文按领域整理 `lisp/core` 暴露给扩展作者和 init 脚本的 Scheme API。位置默认是显示文本的字符下标（display char index）；凡是名字带 `source-` 的参数/返回值使用原始 source 坐标。Buffer、窗口、overlay、虚拟 span、任务等的句柄都是整数；对不存在或当前客户端不可见的句柄，原生层会抛出错误而不是返回哨兵值。
+
+约定：尾缀 `!` 表示会修改状态，`?` 表示谓词。各模块文件用 `(require "...")` 引入依赖，用 `(provide ...)` 声明导出；`init.scm` 由 Rust 以 `load` 装入全局环境，因此顶层定义也可被用户脚本和 `--eval` 直接调用。下文以模块 `provide` 列表为主；少数有用但未列入 `provide` 的顶层辅助会注明“顶层”。
+
+底层 `%` 原语（`%buffer-*`、`%lsp-*`、`%task-*` 等）见[原语参考](reference-primitives.md)；命令表、键位表、小缓冲循环和默认键位的完整说明见[命令参考](reference-commands.md)。
+
+## 加载、模块与启动
+
+### 核心发现与启动顺序
+
+核心不从二进制内嵌，启动时按以下顺序查找 `lisp/core`（目录内必须有 `init.scm`）：
+
+1. 命令行 `--core DIR`；
+2. 环境变量 `ZAKO_CORE_DIR`；
+3. 当前工作目录下的 `lisp/core`；
+4. 可执行文件所在目录及其祖先目录下的 `lisp/core`（最多向上 8 层，覆盖 `target/debug` 与发行包布局）。
+
+Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
+
+1. `create_engine` 创建 Steel `Engine`，先调用 `native::register` 注册编辑器原语，再按顺序调用每个 host `Extension::register`；
+2. `load_core_from` 捕获原始 eval 原语，依次加载 `handler.scm`、`eval-raw.scm`、`eval.scm`，然后 `(load ".../init.scm")`，再重新加载 `eval.scm`、安装 eval 深度守卫并清除客户端 eval 生命周期私名；
+3. 调用每个扩展的 `Extension::load(engine, core_dir)`（失败只在 echo/stderr 报错，不阻止会话）；
+4. 发布引擎全局变量给扩展。
+
+`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
+
+`init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。
+
+### 用户 init 与 headless 入口
+
+- 平台配置目录：Windows 为 `%APPDATA%\zako\init.scm`，其他平台为 `$XDG_CONFIG_HOME/zako/init.scm` 或 `~/.config/zako/init.scm`。
+- TUI、`--cli` 以及一次性 `--eval`/`--load`/`--query` 的本地会话若该文件存在会自动加载；`--connect` 不允许 `--init`。
+- `--batch` 只有在显式给出 `--init FILE` 时才加载用户 init，之后加载 batch 脚本。
+- 用户 init 加载失败时回显 `init error: ...` 并写 stderr，会话继续。
+- 常见 CLI：`--eval SRC`（求值一个表达式并打印结果）、`--load FILE`（可重复，作为一个 `(begin ...)` 求值）、`--cli`（REPL：`:frame`、`:version`、`:eval`、`:quit`，裸行求值）、`--batch FILE`、`--query PATH`（`version`、`snapshot-version`、`frame`、`frame/...`、`buffer/ID/text`）、`--size WxH`、`--json`、`--dump-frame[=text|ansi]`、`--dump-buffer`、`--core DIR`、`--daemon`、`--connect`、`--panic`。`--init FILE` 只适用于 headless 模式（batch 与一次性 eval/load/query）。
+
+### 求值、加载与通用工具
+
+- `(eval-string source)`：求值一个源字符串并返回结果；受 eval 深度守卫保护。
+- `(eval form)`：字符串、字符、数字、布尔值原样返回；其他值先经过值深度检查，再以 `(value->string form)` 编译求值（这样带点对等 reader 表达式也能正确求值）。
+- `(load path)`：包装过的加载函数；展开/解析路径后压入加载路径栈，在 `dynamic-wind` 中调用受守卫的 raw load，退出时弹栈。
+- `(load-file path)` 是命令入口，内部调用 `(load-scheme-file path)`（见文件 API）。
+- `(zako-version)` 返回版本字符串；`(zako-banner)` 返回启动 banner 字符串（顶层，未列入 provide）。
+- `(with-handler (lambda (error) ...) body ...)` 宏来自 `handler.scm`：捕获 `body` 抛出的错误并把 error 值传给 handler；handler 的返回值成为整个表达式的结果。handler 内部再次抛出的错误会被内层处理器吞掉，不会杀死 owner 线程；需要向调用方传播失败时，请返回明确的失败值或标记。
+- `util.scm` 通用列表/字符串辅助（Steel 0.8.3 缺少的部分 SRFI-1 功能）：
+
+| 函数 | 行为 |
+|---|---|
+| `(string-prefix? prefix text)` / `(string-suffix? suffix text)` | 前后缀判断，返回布尔值。 |
+| `(string-join parts sep)` | 用 `sep` 连接字符串列表；空列表返回 `""`。 |
+| `(string-whitespace? text)` | 是否是单个空格、制表符、换行或回车。 |
+| `(value->string value)` | 用安全格式化器把任意 Scheme 值转为字符串；字符串原样返回。 |
+| `(replicate text count)` | 重复拼接 `count` 次（`<= 0` 返回 `""`）。 |
+| `(alist-remove key alist)` / `(alist-set key value alist)` / `(alist-get key alist default)` | alist 删除、前置覆盖写入、按 `assoc` 查找；`alist-set` 会移除旧键并 cons 新条目。 |
+| `(filter pred items)` / `(any pred items)` / `(find-first pred items)` | 过滤、存在性判断、返回首个满足项或 `#f`。 |
+| `(vector->list v)` / `(list-take items count)` | 向量转列表、取前 `count` 项。 |
+| `(common-prefix-2 a b)` / `(common-prefix strings)` | 两串/字符串列表的公共前缀。 |
+
+### 命令表接口
+
+`vars.scm` 提供命令与 buffer-local 基础设施；命令语义详见[命令参考](reference-commands.md)。
+
+- `(register-command! symbol doc [function])` 写入 `(symbol doc function)`；返回 `symbol`。
+- `(command-lookup symbol)` → 函数或 `#f`；`(command-doc symbol)` → 文档或 `#f`。
+- `(command-symbols)` / `(command-names)` → symbol 列表 / 字符串列表（新注册在前）。
+- `(define-command name doc body ...)` 宏：定义零参函数 `(name)` 并注册。
+- `(run-command command)`、`(handle-key key)`、`(handle-event event)`、`(running?)`、`(set-running! value)`、`(this-command)`、`(last-command)`、`(record-command! command)` 定义在 `commands.scm`，见命令参考。
+
+## 缓冲与 buffer-local 变量
+
+### Buffer 查询与状态
+
+Buffer 包装主要集中在 `buffer.scm`，返回值与错误契约如下：
+
+| 函数 | 返回/行为 |
+|---|---|
+| `(current-buffer)` | 当前 buffer 的整数 id。 |
+| `(set-buffer buffer)` | 聚焦并显示该 buffer（`%focus-buffer`），返回 `buffer`；私有客户端的 context buffer 不可显示，错误抛出。 |
+| `(buffer-name buffer)` | buffer 名。 |
+| `(buffer-file-name buffer)` | 访问文件的路径字符串；没有文件时为 `#f`。 |
+| `(set-buffer-file-name! buffer path)` | 把路径设为 `path`（`""` 清除）；会清除磁盘指纹；顶层写入不做展开。 |
+| `(buffer-list)` | 对当前客户端可见的共享 buffer id 列表；私有 context buffer 不出现在列表中。 |
+| `(buffer-names)` | 与 `buffer-list` 同序的名字列表。 |
+| `(find-buffer name)` | 按精确名字查找共享 buffer，返回 id 或 `#f`。 |
+| `(get-buffer-create name)` | 总是创建新的共享 buffer；重名时由原生层生成 `name<2>`、`name<3>` 等唯一名；返回 id。 |
+| `(kill-buffer-object buffer)` | 先清该 buffer 的 buffer-local 表，再杀掉原生 buffer；窗口会回退到其他共享 buffer 或新建 `*scratch*`；不能杀客户端 eval context buffer。 |
+| `(buffer-text buffer)` | 当前显示文本（含虚拟内容）；不是 source 投影。 |
+| `(buffer-size buffer)` | 显示文本的字符数（`%buffer-length`）。 |
+| `(point)` / `(goto-char position)` | 当前 buffer 的 point / 设置 point 并返回归一化后的位置；若选中窗口显示该 buffer 会同步滚动视图。 |
+| `(point-min)` / `(point-max)` | `0` / 当前 buffer 的字符数。 |
+| `(buffer-point buffer)` | 指定 buffer 的 point。 |
+| `(buffer-substring start end)` | 当前 buffer 的显示字符切片；越界抛 `"bad substring range"`。 |
+| `(buffer-char-at position)` | 位置处的单个字符，越界返回 `""`。 |
+| `(buffer-line line)` | 0-based 行的文本（不含行尾换行）；行号越界由原生层截到有效行。 |
+| `(line-bounds line)` | 0-based 行的 `(start end)`（去掉行尾换行）。 |
+| `(char-line position)` / `(line-number-at-pos position)` | 0-based 行号 / 1-based 行号。 |
+| `(current-line-index)` / `(current-line-number)` | point 的 0-based / 1-based 行号。 |
+| `(beginning-of-line-position)` / `(end-of-line-position)` | point 所在行的起止位置。 |
+| `(buffer-modified? buffer)` / `(set-buffer-modified! buffer value)` | 读取/设置 modified 标志；后者返回原生 void。 |
+| `(buffer-read-only? buffer)` | source 不可写时为真（`read-only` 或 `locked`）。 |
+| `(buffer-edit-mode buffer)` | 返回符号 `'writable`、`'read-only` 或 `'locked`。 |
+| `(buffer-source-writable? buffer)` | 仅 `'writable` 为 `#t`。 |
+| `(buffer-virtual-writable? buffer)` | 不是 `'locked` 即为 `#t`（`read-only` 仍允许虚拟内容操作）。 |
+| `(buffer-protection-message buffer)` | `'locked` 返回 `"Buffer is locked"`，否则 `"Buffer is read-only"`。 |
+| `(set-buffer-edit-mode! buffer mode)` | 接受符号 `'writable`/`'read-only`/`'locked`，未知值抛 `"unknown buffer edit mode: ..."`；返回 `mode`。 |
+| `(set-buffer-read-only! buffer value)` | `value` 为真设为 `read-only`，否则 `writable`（会清掉 `locked`）。 |
+| `(set-buffer-text! buffer text)` | 整段替换文本；要求 source 可写；重置 point、mark、markers、overlays、spans、undo 并把 modified 置 `#f`；不可写时抛错。 |
+| `(mark)` | 当前 buffer 的 mark 位置或 `#f`。 |
+| `(region)` | 有 mark 时返回排序后的 `(start end)` 列表（仅显示坐标范围，不检查 mark 与 point 是否同 region）。 |
+
+### Buffer-local 变量
+
+Buffer-local 表按键为 buffer id、变量名为 symbol 存储；读取和写入都作用于调用时的当前 buffer：
+
+- `(define-buffer-local name default)` 宏：登记默认值并定义零参读取器 `(name)`；读取器在当前 buffer 未设置时返回 `default`。
+- `(setq-local name value)` 宏：展开为 `(set-buffer-local! 'name value)`，即使 `name` 在 `with-buffer-locals` 中被词法遮蔽也会写回 buffer-local 表。
+- `(with-buffer-locals (name ...) body ...)` 宏：在进入 `body` 时把各读取器的当前值绑定为词法变量。
+- `(set-buffer-local! name value)` 写入当前 buffer 并返回 `value`。
+- `(buffer-local-value name default)` 读取当前 buffer 的绑定，缺省返回 `default`。
+- `(buffer-local-bound? name)` 当前 buffer 是否有该名字的显式绑定（显式存 `#f` 也算已绑定）。
+- `(buffer-local-table buffer)` 返回该 buffer 的 `(name . value)` alist，没有则 `'()`。
+- `(register-buffer-local-default! name value)` 登记默认值到默认表；`(clear-buffer-locals! buffer)` 清空指定 buffer 的全部绑定（`kill-buffer-object` 会调用它）。
+- 内置 buffer-local 变量：`major-mode`（默认 `'fundamental-mode`）、`mode-name`（默认 `"Fundamental"`）、`comment-start`（默认 `"#"`）、`indent-line-function`（默认 `#f`）、`*minor-modes*`（默认 `'()`）、`*local-keymap*`（默认 `#f`）、`*doc-node*`、`*doc-links*`。fold 使用 `(buffer-local-value '*fold-spans* '())` / `(set-buffer-local! '*fold-spans* spans)`，不生成读取器。
+
+```scheme
+(define-buffer-local my-flag #f)
+(setq-local my-flag #t)
+(my-flag)                        ; => #t
+(with-buffer-locals (comment-start)
+  comment-start)                 ; 读入词法变量
+```
+
+## 模式与钩子
+
+### 主模式
+
+- `(set-major-mode! symbol name)`：设置 `major-mode` 与 `mode-name`，并把 `*local-keymap*` 重置为 `#f`、`indent-line-function` 为 `#f`、`comment-start` 为 `"#"`、`*minor-modes*` 为 `'()`；同时调用原生 `%set-mode-name!`。它不运行任何 hook。
+- `(define-derived-mode name label body ...)` 宏：定义 `(name)` 函数，依次调用 `(set-major-mode! 'name label)`、执行 `body ...`、运行 `after-change-major-mode-hook`。
+- 内置模式：`fundamental-mode`（`Fundamental`）、`text-mode`（`Text`）、`prog-mode`（`Prog`）、`scm-mode`（`Scheme`）；`scheme-mode` 和 `scm` 是 `scm-mode` 的顶层别名（未列入 provide）。`scm-mode` 设置 `comment-start` 为 `";"`、把 buffer language 设为 `"scheme"`、运行 `scm-mode-hook`。加载 `scm.scm` 时通过 `add-hook` 把 `scm-mode-setup` 加入 `scm-mode-hook`，它安装 `scm-mode-map`、设置 `indent-line-function` 为 `scm-indent-line`，并启用 `electric-pair-mode` 与 `electric-indent-mode`。
+- `(scm-indent-line)`：scm-mode 的缩进函数；在虚拟 region 或无法确定缩进列时不动，否则重写当前行前导空白并保持 point 相对位置；返回移动后的 point 或 `#f`。缩进规则表是顶层的 `*scm-indent-specs*`（`define`/`lambda`/`let`/`begin` 等 `body` 规则、`if 2`、`when 1` 等）。
+
+自动模式：
+
+- `auto-mode-alist`：目前是 `(("scheme" . scm-mode))`。
+- `(auto-mode-for path)`：先查 `%language-for-path`；有 profile 时若其 id 在 `auto-mode-alist` 则用对应 mode，否则用 `prog-mode`；无 profile 时 `.md`/`.txt` 用 `text-mode`，其余 `fundamental-mode`。
+- `(set-auto-mode)`：按当前 buffer 文件名（无文件名用 buffer 名）调用对应模式函数。`(maybe-set-auto-mode-for-name)`：仅在当前 `major-mode` 为 `fundamental-mode` 时调用 `set-auto-mode`（新建 buffer 的初始猜测用）。顶层还有 `auto-mode-path` 与 `font-lock-mode`（v1 兼容桩，恒返回 `#t`）。
+
+### 次模式与 electric 编辑
+
+- `(define-minor-mode name label)` 宏：定义函数 `(name . args)`，无参时切换、带参时按第一个参数的真假启用/禁用；把结果规范化为 `#t`/`#f` 存入 buffer-local 的 `*minor-modes*` alist；回显 `"<label> enabled"` 或 `"<label> disabled"`；运行 `minor-mode-hook`；返回最终布尔值。同时注册同名命令，文档为 `"Toggle <label>."`（两参数注册，`command-lookup` 会回退到 eval 函数）。
+- `(minor-mode-enabled? symbol)` 查询当前 buffer 是否启用某次模式。
+- 顶层辅助 `set-minor-mode!`、`toggle-minor-mode!` 也可直接调用（未列入 provide）。
+- 内置次模式：`electric-pair-mode`（`"Electric pairs"`）、`electric-indent-mode`（`"Electric indent"`）。
+- electric 辅助（供命令/扩展复用）：`(electric-pair-insert-char character)` 按括号/引号配对规则插入并返回 `#t`；`(electric-pair-close-skip? character)` 判断是否应跳过已存在的闭合符；`(electric-pair-delete-backward)` 成对删除并返回布尔值。
+
+### 钩子
+
+- `(add-hook name function)`：把 `function` 前插到 `name` 的钩子列表（最新添加的最先运行），返回 `name`；函数值会被直接保存，建议传函数/lambda（闭包需自行保存引用以移除）。
+- `(remove-hook name function)`：移除所有 `equal?` 的该函数，返回 `name`。
+- `(run-hooks name)`：按当前列表顺序逐个调用；每个调用的错误被 `with-handler` 捕获并 `error-message "Hook error: ..."`，不会中断后续钩子。返回未指定（`for-each` 结果）。
+- `(hook-functions name)`：返回该钩子的函数列表（无则为 `'()`）。
+- 核心已使用的钩子名：`post-command-hook`（命令循环每轮事件后运行）、`after-change-major-mode-hook`（`define-derived-mode` 末尾与 `doc-mode`/`help-mode` 末尾）、`scm-mode-hook`、`minor-mode-hook`。
+
+## 窗口、frame 与 mode line
+
+- `(selected-window)`：当前选中窗口 id。
+- `(window-list)`：当前 frame 的叶窗口 id 列表。
+- `(window-buffer window)`：窗口显示的 buffer id。
+- `(window-width window)`：窗口矩形宽度（列）。
+- `(window-body-height window)`：不含 mode line 的文本行数。
+- `(window-rect window)`（顶层，未列入 provide）：返回 `(x y width height)`，单位是字符单元，0-based。
+- `(split-window-below)`：上下拆分当前窗口，返回新窗口 id；空间不足时原生层返回 0（不抛错）。
+- `(split-window-right)`：左右拆分当前窗口，返回新窗口 id；空间不足返回 0。
+- `(delete-window)`：删除当前窗口；只剩一个窗口时抛错（`LastWindow`）。
+- `(other-window)`：选择下一个窗口并返回窗口 id。
+- `(recenter)`：把当前窗口的 point 行滚动到中间（`%window-recenter!`）。
+- `(refresh-modelines)`：为 `window-list` 中每个窗口重新计算并设置 mode line 文本。
+
+Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 provide）：`(window-modeline-text window)` 拼接 `" <buffer-name>  <mode-name>  L<line>:<col>  <*|->"`，其中行列为 1-based；有选区时追加 `"  R:<字符数>"`；若 buffer 有虚拟 span，当前 point 在虚拟 region 时追加 `"  [V<span-id>]"`，否则追加 `"  [R]"`。`window-modeline-selection` 与 `window-modeline-region` 分别构造这两段。目前只有一个 frame，没有多 frame API。
+
+## 文件、编码与路径
+
+### 路径与文件系统
+
+- `(expand-file-name path)`：相对路径按会话 cwd（`%getcwd`）展开为绝对路径；注意不是按 buffer 所在目录展开。
+- `(default-directory)`：会话 cwd 字符串。
+- `(file-exists? path)` / `(file-directory? path)`：路径是否存在/是否为目录。
+- `(directory-files path)`：列出目录项并排序；目录名带尾部 `/`；空 `path` 表示会话 cwd；IO 错误抛出。
+- `(make-directory path)`：递归创建目录（`create_dir_all`），返回 `#t`；失败抛 IO 错误。
+- `(basename path)` / `(dirname path)`：返回文件名/父目录字符串；无法取得时返回 `""`。
+
+### 访问、保存与插入
+
+- `(visit-file path)`：展开路径后用 `%find-file` 打开或复用共享 buffer 并聚焦，返回 buffer id；IO/编码/大小限制错误抛出。
+- `(save-current-buffer . options)`：当前 buffer 有文件名时保存；第一个 option 为真表示强制覆盖；成功后回显 `"Wrote <file>"` 并返回写入字节数（未修改且磁盘指纹有效时为 0，不重写文件）；无文件名返回 `#f`；stale 错误（消息以 `"file changed on disk"` 开头）和 IO 错误直接抛出。保存会拒绝重叠虚拟 span 的投影。
+- `(save-buffer-to-file path)`：把当前 buffer 另存为展开后的 `path`（更新 buffer 文件名与名字），使 buffer 变为未修改，回显 `"Wrote <path>"`，返回写入字节数；错误抛出。
+- `(insert-file-contents path)`：展开路径并把文件内容插入当前 point，回显 `"Inserted <path>"`，返回插入文本末尾的字符位置（原生 `%buffer-insert-file!` 的结果）；只读/IO 错误抛出。
+- `(load-scheme-file path)`：展开路径并检查加载深度后调用 `(load full)`；成功回显 `"Loaded <path>"`；错误被 `with-handler` 捕获并用 `error-message` 回显 `"Load error: ..."`。
+- `(stale-file-error? error)`：判断错误消息是否以 `"file changed on disk"` 开头，用于把 stale 与其他保存错误区分开。
+- `save-modified-buffers`、`save-buffer-object`、`save-buffers-and-quit`、`discard-buffers-prompt`、`quit-answer-action`、`ensure-writable` 等退出/保存辅助定义在 `commands.scm`，契约见[命令参考](reference-commands.md)。
+
+编码（UTF-8、UTF-16、GBK、BOM、CRLF/CR 等）由 Rust 在读取文件、检测编码和保存时自动处理并保留；Scheme 用户态没有编码切换包装函数。需要低级查询/设置时使用原语 `%buffer-encoding`、`%buffer-eol`、`%set-buffer-eol!`（详见[原语参考](reference-primitives.md)）。
+
+## 编辑、区域与撤销
+
+### 文本修改与区域
+
+- `(insert text)`：在当前 point-region 的 point 处插入文本；成功时把 point-region 移到插入文本末尾并返回新 point 位置；失败（只读、锁定、region 不合法等）时捕获错误、调用 `error-message` 并返回原 point 位置（不向外抛）。这是命令和扩展的安全插入入口；`insert` 不自动添加撤销边界。
+- `(insert-char character)`：把字符转字符串后调用 `insert`。
+- `(delete-region start end)`：在当前 point-region（Real 或 span）中删除 `[start, end)`，返回被删除的字符串；只读/锁定/越界/region 不匹配错误抛出。
+- `(insert-region buffer pos text region)`：显式 buffer + region（`#f` 表示 Real，整数表示虚拟 span id）的插入，返回新末尾位置；`region` 非法抛 `"region must be #f or a virtual span id"`。
+- `(delete-region-in buffer start end region)`：显式 region 删除，返回删除文本；`(delete-region-exact-in buffer start end region)` 同样删除但不吸收边界处的纯 fold span（`kill-sexp` 这类已经自行规划 span 的调用方使用）。
+- `(point-region buffer)`：point 所在 region，返回 `#f`（Real）或 span id。
+- `(set-point-region! buffer pos region)`：把 point 放到指定 region，返回归一化后的位置；不存在、不可进入或位置在 span 外时原生 `normalize_region` 会回退/夹到边界。
+- `(toggle-point-region! buffer)`：在虚拟边界切换 region，返回是否切换成功。
+- `(region-substring buffer start end region)`：读取 region 内切片；错误抛出。
+- `(region-line-bounds buffer pos region)`：返回该 region 中 `pos` 所在行的 `(start end)` 列表。
+- `(region-end buffer region)`：返回该 region 的末尾位置。
+- `(buffer-mark-region buffer)`：mark 所在 region（`#f` 或 span id）。
+- `(selection-region buffer)`：mark 与 point 所在共享 region；无 mark 或为 Real 时返回 `#f`，mark 与 point 在不同 region 时抛 `RegionMismatch`。
+- `(ensure-writable buffer)`：buffer 可写返回 `#t`，否则抛出 `(buffer-protection-message buffer)`。`ensure-region-writable`（顶层，未列入 provide）对虚拟 region 检查 `buffer-virtual-writable?`，对 Real region 检查 `ensure-writable`。
+
+### 撤销
+
+- `(undo-boundary)`：为当前 buffer 插入撤销组边界。
+- `(undo)` / `(redo)`：调用 `%buffer-undo!` / `%buffer-redo!`，成功回显 `Undo`/`Redo`，否则 `No further undo`/`No further redo`，返回回显字符串。
+- 撤销日志由原生 buffer 按 buffer 保存；`set-buffer-text!` 清空 undo。`run-command` 会在每条命令前插入边界（`yank-pop` 除外）；`self-insert` 连续输入共享一组；`query-replace` 每次替换前显式插入边界。
+
+### Scheme 模式编辑辅助
+
+`scm-mode` 除命令外还导出 `scm-indent-line`，并在顶层提供 `*scm-indent-specs*`。`forward-sexp`、`backward-sexp`、`mark-sexp`、`kill-sexp`、`beginning-of-defun`、`end-of-defun`、`mark-defun`、`comment-dwim`、`eval-defun`、`eval-region`、`eval-buffer`、`load-current-file`、`check-parens`、`match-paren`、`indent-region` 等命令也可直接作为函数调用，行为见[命令参考](reference-commands.md)。
+
+## Kill ring
+
+Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认最多 120 项，版本号在每次变化时递增，用于拒绝过期的 yank session。
+
+| 函数 | 契约 |
+|---|---|
+| `(kill-ring)` | 返回当前 ring 列表（最新在前）。 |
+| `(kill-ring-ref index)` | 返回第 `index` 项；空 ring 或越界返回 `#f`。 |
+| `(kill-ring-max)` / `(set-kill-ring-max! count)` | 读取/设置上限；设置时 `count < 1` 会被夹到 1，返回新上限。 |
+| `(kill-do-not-save-duplicates)` / `(set-kill-do-not-save-duplicates! value)` | 读取/设置跳过与最新项相同文本的开关；setter 规范化布尔值并返回结果。 |
+| `(kill-ring-version)` | 返回当前版本号。 |
+| `(kill-new text)` | 空串返回 `#f`；开启去重且等于当前首项时返回 `#f`；否则把 `text` 放到最前并按 max 截断，递增版本，返回 `text`。 |
+| `(kill-append text before?)` | 空串返回 `#f`；空 ring 时等同 `kill-new`；否则把 `text` 拼到当前首项前（`before?` 为真）或后，更新首项并递增版本，返回合并后的字符串。 |
+| `(yank-pop-command? command)` | 判断命令是否为 `'yank-pop`（用于让 `run-command` 跳过新撤销边界）。 |
+| `(kill-store text direction)` | 顶层/导出辅助：`last-command` 为 `kill-region` 时 `kill-append`（`direction` 为 `'backward` 时前拼），否则 `kill-new`。 |
+| `(kill-text text direction)` | 先 `ensure-writable` 再 `record-kill`。 |
+| `(kill-delete buffer start end region direction)` | 检查 region 可写后 `delete-region-in`，再 `record-kill`。 |
+
+`commands.scm` 中的 kill 命令用 `record-kill` 在写入 ring 后把 `this-command` 设为 `kill-region`，这样下一次 kill 会追加。`copy-region` 使用 `kill-store` 但不改写 `this-command`，因此只合并、不延续 kill 链。`yank` 空 ring 报错，成功时把 mark 设在插入起点并记录 session；`yank-pop` 只能在 `last-command` 为 `yank`/`yank-pop` 且 session 仍匹配时运行。
+
+## Minibuffer 与 echo
+
+- `(read-from-minibuffer prompt initial)`：用 `%set-minibuffer!` 激活小缓冲并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 调用无候选补全（`table` 为 `'()`，直接返回文本），`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。Esc 在该循环中不取消，只被当作无字符键忽略。
+- `(completing-read prompt initial table)`：同上，但 `Tab` 用 `table` 补全。`table` 是字符串列表；不会限制用户最终提交不在表中的文本。
+- `(minibuffer-complete text table)`：见上节命令参考的前缀补全规则；返回补全后的文本，不直接写回小缓冲。
+- `(minibuffer-finish)`：清空小缓冲状态（`%set-minibuffer! #f "" ""`）。
+- `(message text)`：把 `text` 前插到 `*messages*`，超过 `*message-limit*`（默认 200）时截断，设置普通 echo，返回 `text`。
+- `(error-message text)`：把 `text` 前插到 `*messages*` 并设置 error echo 标志，返回 `text`（不做 200 条截断）。
+- `(message* . parts)`：用 `value->string` 转换每个参数后直接 `string-append` 再 `message`。
+- `(clear-echo)`：清空 echo 区域（`%set-echo! "" #f`）。
+- `(current-message)`：返回 `*messages*` 最新一条，日志为空返回 `""`。
+- `(messages-list)`：返回最新在前的消息日志列表（`*messages*` 是顶层变量）。
+
+## Faces 与显示选项
+
+### Face 与 overlay
+
+Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`、`mode-line`、`mode-line-inactive`、`minibuffer`、`minibuffer-prompt`、`echo`、`echo-error`、`region`；用户 face 从 id 8 开始。同名重复定义保留原 id，因此已绘制 overlay 会跟随更新。`faces.scm` 在加载时定义：
+
+- 语法高亮：`keyword`、`string`、`comment`、`number`、`constant`、`function`、`operator`、`delimiter`、`type`、`fold`、`virtual`；
+- 手册/帮助：`doc-header`、`doc-heading-1`、`doc-heading-2`、`doc-heading-3`、`doc-code`、`doc-link`、`doc-strong`、`doc-em`、`doc-quote`、`doc-table-header`、`doc-rule`；
+- 诊断：`error`、`warning`、`info`；
+- 搜索：`isearch`、`isearch-lazy`、`isearch-fail`。
+
+并通过 `%set-diagnostic-face!` 把严重级别 1/2/3 映射到 `error`/`warning`/`info`（Rust 渲染诊断时按此表取 face，而不是硬编码名字）。
+
+直接使用原语时：
+
+- `(%define-face name fg bg bold italic underline dim)` → face id（用户 face 从 8 开始；`name` 已存在则重定义）。颜色接受颜色名（`black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`gray`/`grey`、`dark-gray`/`dark-grey`、`light-red`/`light-green`/`light-yellow`/`light-blue`/`light-magenta`/`light-cyan`、`white`）或 `#RRGGBB`；`""`、`default`、`none` 表示不设置（背景同理）。未知颜色名或畸形十六进制抛 `"invalid colour: ..."`。
+- `(%face-id name)` → id；未知 face 抛 `"unknown face: ..."`。
+- `(%overlay-add buffer start end face-name)` → overlay id；范围越界或未知 face 抛错。`(%overlay-remove buffer id)` → 是否移除（幂等，未知/已移除返回 `#f`）；`(%overlay-clear buffer)` 清空该 buffer 的 overlay。Overlay 是临时显示装饰，不改变文本；`set-buffer-text!` 会清空 overlay。
+- `(%buffer-diagnostics-count buffer)` 返回诊断数，`lsp-show-diagnostics` 使用它。
+
+### 显示选项
+
+- `(%set-display-option! name value)`：`name` 为 `"tab-width"` 时设置制表符宽度（非负整数，值 0 会被夹到 1，负数抛错）；为 `"truncate-lines"` 时设置截断开关（非负整数，0 为假、非 0 为真，负数抛错）；未知选项抛 `"unknown display option: ..."`。默认 `tab_width = 8`、`truncate_lines = #t`。v1 不支持 soft wrap，长行由截断/水平滚动处理。
+
+`%redisplay`、`%frame-text`、`%frame-snapshot`、`%frame-row`、`%frame-face`、`%frame-cursor`、`%frame-size`、`%resize-frame!` 等是显示/快照原语，详见[原语参考](reference-primitives.md)。
+
+## 虚拟内容作者 API
+
+虚拟内容分为 `Insert` span（在显示文本中额外插入文本，source 中不存在）与 `Replace` span（把 source 区间替换成显示文本，隐藏原文保留在 span 中）。Provider 操作不修改持久化 source，也不进入 undo；只有用户编辑或 `realize-virtual-region` 这类显式写回操作才走普通编辑/撤销路径。位置均为显示字符下标，除非名字含 `source-`；`region` 参数是 `#f`（Real）或 span id。
+
+| 函数 | 返回/契约 |
+|---|---|
+| `(virtual-insert buffer at text face editable enterable)` | 在显示位置 `at` 插入 `text`，返回 span id。`face` 是 face 名字符串（空串表示无 face，未知 face 报错）。`editable` 为真时必须同时 `enterable` 为真，否则抛 `"editable virtual content must be enterable"`。 |
+| `(virtual-replace buffer source-start source-end text face editable enterable)` | 用 `text` 替换 source 区间 `[source-start, source-end)` 的显示，返回 span id；访问策略约束同上。 |
+| `(virtual-remove buffer id)` | 删除 span，返回 `#t`；span 不存在/无效抛错（lock 语义由 Buffer 校验）。 |
+| `(virtual-policy! buffer id editable enterable)` | 更新 span 的访问策略；返回未指定（void）。 |
+| `(virtual-text buffer id)` | 返回 span 显示文本；未知 span 抛错。 |
+| `(virtual-range buffer id)` | 返回 span 显示范围向量 `#(start end)`；不存在时返回空向量 `#()`。 |
+| `(virtual-source-range buffer id)` | 返回对应 source 范围向量 `#(start end)`；不存在或无 source 位置时抛错。 |
+| `(virtual-spans buffer)` | 返回当前 buffer 的所有 span 行向量 `#(id start end enterable?)`（display 范围）。 |
+| `(virtual-span-at buffer pos)` | 返回位置 `pos` 处 span 的 id 或 `#f`。 |
+| `(source-text buffer)` | 返回 source 投影字符串（不含 Insert 文本，Replace 区间还原为隐藏原文）。 |
+| `(source-line-range buffer line)` | 返回 0-based source 行内容的 `#(start end)`（不含行尾换行）；越界返回 `#()`。 |
+| `(source-pos buffer display-pos)` | 显示位置 → source 字符位置；不可映射（例如只在 Insert span 内）返回 `#f`。 |
+| `(display-pos buffer source-pos)` | source 字符位置 → 显示位置；不可映射返回 `#f`。 |
+| `(point-region buffer)` | point 所在 region：`#f` 或 span id。 |
+| `(set-point-region! buffer pos region)` | 设置 point 与 region，返回归一化后的显示位置。 |
+| `(toggle-point-region! buffer)` | 在边界两侧切换 region，返回布尔值。 |
+| `(buffer-mark-region buffer)` | mark 所在 region：`#f` 或 span id。 |
+| `(selection-region buffer)` | mark/point 共享 region（`#f` 或 id）；无 mark 或 Real 返回 `#f`，mark 与 point 不同 region 时抛错。 |
+| `(region-substring buffer start end region)` | 返回 region 内切片；越界或 region 不匹配抛错。 |
+| `(region-line-bounds buffer pos region)` | 返回 `(start end)` 行范围列表。 |
+| `(region-end buffer region)` | 返回 region 末尾位置。 |
+| `(delete-region-in buffer start end region)` | 在指定 region 删除并返回被删文本；不自动吸收 fold span。 |
+| `(delete-region-exact-in buffer start end region)` | 同上，但不吸收边界处纯 fold span。 |
+| `(insert-region buffer pos text region)` | 在指定 region 插入并返回新末尾位置。 |
+
+交互作者命令封装在 `virtual-commands.scm`：`insert-virtual-content`（`C-c v i`，读 `"Virtual text: "`）、`virtualize-region`（`C-c v v`）、`realize-virtual-region`（`C-c v r`）、`delete-virtual-region`（`C-c v d`）、`toggle-virtual-region`（`C-c v t`）、`next-virtual-region`（`C-c v n`）、`previous-virtual-region`（`C-c v p`），另有可直接调用的 `(insert-virtual-text text)`：空文本回显 `"Virtual text is empty"`，否则在当前 point 插入可编辑/可进入、face 为 `"virtual"` 的 Insert span，把 point-region 放到文本末尾并返回 span id。`fold-toggle` 与 `fold-open-all` 使用 Replace span（文本 `"…"`、face `"fold"`、不可编辑但可进入）实现折叠；`fold-toggle` 的候选来自 `(folds)`。
+
+## 搜索与替换 helper
+
+### isearch
+
+导出的状态操作（`isearch.scm`）：
+
+- 状态是 9 元向量 `#(mode direction query origin match failing wrapped error status)`：`mode` 为 `'literal`/`'regexp`，`direction` 为 `'forward`/`'backward`，`query` 为字符串，`origin` 为起始显示位置，`match` 为 `#(start end)` 或 `#f`，`failing`/`wrapped` 为布尔值，`error` 为错误字符串或 `#f`，`status` 为 `'active`/`'accepted`/`'cancelled`。
+- 访问器：`isearch-state-mode`、`isearch-state-direction`、`isearch-state-query`、`isearch-state-origin`、`isearch-state-match`、`isearch-state-failing`、`isearch-state-wrapped`、`isearch-state-error`、`isearch-state-status`。
+- `(isearch-case-sensitive? query)`：query 中出现大写字母时为 `#t`，否则 `#f`（smart-case）。
+- `(isearch-initial-state mode direction origin)`：用该模式上次的搜索串构造初始状态，必要时自初始位置执行查找。
+- `(isearch-transition state key)`：按键转移；`C-g`/`Esc` → `'cancelled`，`Enter` → `'accepted`，`C-s`/`C-r` 重复正向/反向，`Backspace` 删除最后一个字素，可打印字符追加到 query，无字符键返回原状态。
+- 命令函数 `isearch-forward`、`isearch-backward`、`isearch-forward-regexp`、`isearch-backward-regexp` 运行完整嵌入式读键循环；接受后记住搜索串，取消抛 `"Quit"`，buffer 被切换时以 `"Search aborted: buffer changed"` 报错。高亮上限由顶层 `*isearch-highlight-limit*`（默认 1000）控制，两个方向的最近搜索串保存在 `*isearch-literal-string*`/`*isearch-regexp-string*`（box）。
+- 非交互辅助：`(search-forward query)`、`(search-backward query)`、`(search-forward-regexp query)`、`(search-backward-regexp query)`。它们在当前 point-region 内查找，不环绕、不建 overlay、不读键；找到时移动 point（向前到匹配末尾，向后到匹配开头）并返回匹配向量 `#(start end)`，找不到返回 `#f`；无效正则抛出错误。
+
+### query-replace
+
+- `(query-replace-all mode from to)`：`mode` 为 `'literal` 或 `'regexp`；在当前 buffer 的 point 开始、当前 `point-region` 内替换全部匹配，返回替换次数。smart-case 由 `from` 决定（`from` 无大写则大小写不敏感；字面替换会按匹配文本的大小写样式调整替换串，正则替换不调整大小写）。字面模式按一次快照从后往前替换，正则模式逐个查找替换。`query-replace` 与 `query-replace-regexp` 命令使用交互式逐匹配循环，详见[命令参考](reference-commands.md)。
+- `(query-replace-expand-regexp to groups matched)`：按 `\&`（整体匹配）、`\1`..`\9`、`\\`、`\?` 展开替换串；`groups` 是分组向量（下标 1 起）；非法转义或越界分组抛错。
+- `(query-replace-upcase-initials text)`：把每个词的首字母大写、其余保持（类似 Emacs `upcase-initials`）。
+- `(query-replace-case-action from matched)`：根据 `from` 与匹配文本决定 `'upcase`、`'capitalize` 或 `#f`。
+- `(query-replace-adjust-case action text)`：按上述 action 调整替换文本大小写。
+
+## 语言 profile、查询与语法消费者
+
+### Profile 注册
+
+- `(define-language id lsp-language-id grammar file-types queries capture-faces servers)`：注册/替换语言 profile，成功返回 `id`（注册失败时原生层抛错；wrapper 在原生返回假值时返回 `#f`）。参数：
+  - `id`：zako 语言 id（buffer 绑定与缓存键）；
+  - `lsp-language-id`：发给 LSP server 的 languageId；
+  - `grammar`：内置名 `"scheme"`，或共享库路径 `"/path/lib..."`，或 `"/path/custom.dll|tree_sitter_symbol"` 显式符号；相对路径按会话 cwd 解析；
+  - `file-types`：扩展名或裸文件名列表/向量（例如 `'("scm" "ss")`）；
+  - `queries`：`((name . source) ...)` 关联列表；`source` 以 `.scm` 结尾时按会话 cwd 读取文件，否则作为内联 query 文本；
+  - `capture-faces`：`((capture . face-name) ...)` 捕获名到 face 名的映射；
+  - `servers`：server 向量列表，每个 `#(name command [args language-id auto-start timeout settings-json initialization-options-json])`，至少含 name 和 command；默认 `auto_start = #t`、`timeout_ms = 3000`，`args` 为字符串列表，后两项为 JSON 字符串（空串忽略）。
+- 查询支持 `; inherits: parent` 继承与 `; extends` 扩展（同一 profile id 已有同名 query 时）；注册时会解析这些指令，失败抛错。同 id 注册是替换语义，并清除该 id 的旧 health 错误。
+- `(define-language-alias alias language)`：注册注入 query 使用的语言别名，返回 `alias`；目标语言可稍后注册。名称解析顺序：profile id → 显式 alias → `lsp_language_id`。
+- `(language-profiles)`：返回已注册 profile id 字符串列表。
+- `(language-id)`：当前 buffer 的 profile id；没有可用 profile 时原生返回 void。
+- `(language-health)`：返回并回显健康状态文本（`Language: OK` 或按行列出 `key: message`）；`%language-health` 原语返回排序后的 `#(key message)` 行向量。
+
+### 结构消费者与导航
+
+- `(folds)`：返回折叠候选行列表。若 `lsp.scm` 安装了 `*lsp-folds-source*` 且它返回真值则用 LSP 结果，否则返回 tree-sitter `%folds` 的列表；每行是 `#(start-line end-line kind)`，行号为 0-based source 行号。
+- `(textobjects)`：返回当前 buffer 文本对象列表，每行 `#(object inner? start end kind)`（display 坐标），由 profile 的 `textobjects` query 生成。
+- `(textobject-names)`：返回 `textobjects` 中出现过的对象名列表（去重，按首次出现顺序）。
+- `(symbols)`：返回符号列表；每行 `#(name kind start end selection-start selection-end)`（无 selection 时后两项为 -1）；优先使用 `*lsp-symbols-source*`，否则 `%symbols`。
+- `(symbol-at position)`：返回 point/位置处最小符号向量 `#(name kind start end)`，无则返回空向量 `#()`；优先使用 `*lsp-symbol-at-source*`，否则 `%symbol-at`。
+- `(set-lsp-folds-source! source)`、`(set-lsp-symbols-source! source)`、`(set-lsp-symbol-at-source! source)`：安装 LSP 优先的源函数；源函数返回 `#f` 时回退到 tree-sitter。`lsp.scm` 加载时自动安装三个源。
+- 命令：`language-health`、`check-syntax`、`mark-textobject`、`mark-textobject-inner`、`mark-symbol`、`show-folds`、`show-symbols`（见命令参考）。`check-syntax` 使用 `%syntax-errors` 的 `#(start end severity message source)` 行向量，跳到首个错误并回显 `Syntax: <message> at line N`。
+
+底层查询入口 `%query-run` 对当前 buffer 执行任意命名 query，返回 `#(pattern captures metadata)` 行，capture 行是 `#(name kind start end)`；其它 `%language-*`、`%tree-*`、`%parse-partial-sexp`、`%scan-sexps`、`%defun-bounds` 等原语详见[原语参考](reference-primitives.md)。`scm-mode` 用 `%set-buffer-language!` 把 buffer 绑定到 `"scheme"`；`*lsp-*` 源由 LSP host 管理。
+
+## LSP
+
+`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）：
+
+- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
+- `(lsp-stop)`：停止会话并回显 `"LSP: <status>"`。
+- `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。
+- `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... folding=..."`；出错时回显错误文本。
+- `(lsp-configuration section)`：向 server 查询 `workspace/configuration` 的指定 section（支持点路径，如 `"steel.diagnostics"`）；返回 JSON 字符串；捕获错误时回显 `"LSP: ..."` 并返回 `#f`。
+- `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
+- `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
+- `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
+- `(lsp-show-diagnostics)`：回显 `"Diagnostics: N"`。
+- 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
+- LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
+
+## 任务与异步事件
+
+- `(task-list)`：返回当前可见任务的列表，每项向量 `#(id kind status)`；`status` 字符串为 `"running"`、`"done"` 或 `"cancelled"`。`tasks.scm` 为 `zako-task/done` 注册了处理函数：若任务仍在表中则回显 `"Task <kind>: <status>"`；已被 await 取走结果的任务不在表中，回调为空操作。
+- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`。
+- `(on-async topic handler)`：注册主题处理函数 `(lambda (payload) ...)`；`topic` 可为字符串或 symbol，内部统一为 symbol；同一 topic 只保留一个 handler（覆盖旧的）；返回 symbol。
+- `(off-async topic)`：移除处理函数，返回 symbol。
+- `(dispatch-async! topic payload)`：调用该 topic 的 handler（在动态作用域内进入/离开 async scope 并结束 async 事件）；无 handler 时回显 `"Unhandled async event: <topic>"`。
+- `(next-event)`：唯一阻塞事件入口。在阻塞前调用扩展 `poll`、提交状态；优先处理已到的异步事件（`zako-client/eval` 在内部走客户端 eval 生命周期，其余交给 `dispatch-async!`），刷新 mode line 后继续等待，直到返回真正的输入事件。返回向量：`#("key" key kind)`（kind 为 `"press"`/`"repeat"`/`"release"`）、`#("resize" width height)`、`#("paste" text)`、`#("focus" "in"|"out")`、`#("mouse" x y kind)`、`#("quit")`。
+- `(key-triggers-command? event)`：key 事件且 kind 不是 `"release"` 时为真；用于过滤释放事件。
+- 顶层 `*async-handlers*` 保存主题到 handler 的 alist。后台线程/扩展通过运行时 `post(topic, payload)` 投递事件，`%post-async` 原语也可投递字符串主题与负载。
+
+## 状态文档与 CLI eval 辅助
+
+`state.scm` 导出的 `(zako-state)` 返回一个显式 JSON 形状的向量文档，所有对象都是 `#(object key value ...)`，空值是 `'null` 符号或显式向量，方便 Rust 序列化：
+
+- 顶层字段：`cwd`、`frame`（`#(object size #(width height))`）、`buffers`（`buffer-state` 列表）、`windows`（`window-state` 列表）、`tasks`（`task-state` 列表）、`echo`（`current-message`）、`minibuffer`（`null` 或 `#(object prompt input)`）、`lsp`（`#(object status <%extension-status "lsp" 或 "off">)`）。
+- `buffer-state` 字段：`id`、`name`、`file`（无文件为 `""`）、`modified`、`point`、`line`（1-based）、`col`（1-based grapheme 列）、`mode`（原生 mode 名）、`size`、`diagnostics`（诊断数量）。
+- `window-state` 字段：`id`、`buffer`、`selected`、`rect`（原生 `#(x y w h)`）、`start`、`modeline`、`width`、`height`。
+- `task-state` 字段：`id`、`kind`、`status`。
+- 顶层辅助 `json-object`、`buffer-state`、`window-state`、`minibuffer-state`、`task-state` 也定义在 `state.scm`（未列入 provide）。
+
+`--eval SRC` 与 `--load FILE` 在一次性会话中求值并打印结果；一次性状态读取可用 `zako --eval "(zako-state)"`。`--connect` 会把 `--eval` 发给正在运行的 daemon（不能同时带 `--init`）。CLI/REPL 与 `--batch` 的选项见上文“用户 init 与 headless 入口”。
+
+## 手册与帮助辅助
+
+`doc.scm` 从 `lisp/doc/*.scm`（由 `cargo xtask docs` 从 `docs/*.md` 生成）读取手册。`doc-dir` 通过 `%doc-dir` 取得 `lisp/doc` 目录（缺失时返回 `#f`）。手册节点 id 形如 `"manual"`、`"isearch"`、`"isearch/1-行为约定"`；`*Manual*` 与 `*Help*` buffer 在渲染后设为 `locked` 且 modified 为 `#f`。
+
+- `(doc-open-manual)`：打开 `manual` 节点；记录当前 buffer 与 point 以便 `doc-quit` 返回。
+- `(doc-open id)`：打开节点（不压入历史）；`(doc-show id push)`：`push` 为真且当前在手册节点时把当前节点压入 `*doc-history*` 后再渲染。
+- `(doc-node-text id)`：加载 index/章节后返回节点正文或 `#f`（索引缺失时抛 `"Manual is not installed"`，章节缺失抛 `"Manual chapter is missing: ..."`）。
+- `(doc-current-node)`：当前 buffer 是 `*Manual*` 时返回 `*doc-node*`，否则 `#f`；`(doc-manual-buffer?)` 判断当前 buffer 名是否为 `"*Manual*"`。
+- `(doc-meta id)`：返回节点元数据向量 `#(id title chapter source kind previous next up line)`；`(doc-order)` 返回扁平节点 id 列表；`(doc-history)` 返回历史栈；`(doc-links)` 返回当前手册 buffer 的链接列表 `(start end target)`；`(doc-link-at position)` 返回包含 position 的链接或 `#f`。
+- `(doc-mode)` / `(help-mode)`：设置 `'doc-mode`（`"Manual"`）或 `'help-mode`（`"Help"`），安装对应 local map 并运行 `after-change-major-mode-hook`。
+- `(doc-next)`、`(doc-prev)`、`(doc-up)`、`(doc-menu)`、`(doc-back)`、`(doc-quit)`、`(doc-follow-link)`、`(doc-next-link)`、`(doc-prev-link)`、`(doc-edit-source)`、`(doc-help)`、`(doc-goto-interactive)` 同时是注册命令函数，行为见[命令参考](reference-commands.md)。
+- `(describe-command symbol)`：在 `*Help*` 中显示命令文档、当前 local/global 键位与 `Manual: C-c h i` 提示；无文档时回显 `"No command: ..."`。`(describe-key)`、`(describe-bindings)`、`(apropos query)`、`(help-for-help)` 同样写入 `*Help*` 或回显帮助，契约见命令参考。
+
+## Rust 扩展边界
+
+### `Extension` trait
+
+`crates/zako-lisp/src/extension.rs` 定义：
+
+```rust
+pub trait Extension: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
+    fn load(&self, _engine: &mut Engine, _core_dir: &Path) -> Result<(), String> { Ok(()) }
+    fn poll(&self, _editor: &mut Editor) {}
+    fn status(&self) -> Option<String> { None }
+}
+
+pub type Extensions = Arc<[Arc<dyn Extension>]>;
+```
+
+- `name`：稳定扩展名，用于 `%extension-status` 与 `zako-state` 的 `lsp.status` 查询，也用于 `load` 失败时的错误前缀。
+- `register`：在 core 加载前调用，向 Steel `Engine` 注册本扩展的原语（此时 `native::register` 已注册完编辑器原语）；可保存 `Arc<Runtime>` 的弱引用供 `poll` 使用。当前 `LspExtension` 在此注册 `%lsp-*` 与 `%task-spawn-lsp`。
+- `load`：在 core 加载之后调用，用 `core_dir` 找到并加载扩展自己的 Scheme 层（`LspExtension` 加载 `core_dir/lsp.scm`）；返回 `Err(message)` 时运行时把 `"extension <name>: <message>"` 写入 echo 与 stderr 但继续启动。
+- `poll`：在事件边界被调用（`%next-event` 阻塞前以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、状态更新）；绝不在绘制/纯 view 阶段做 I/O。
+- `status`：返回扩展状态字符串，`None` 表示无状态；`%extension-status name` 把它暴露给 Scheme（无状态返回 `#f`）。
+
+### Host 扩展接线
+
+`crates/zako/src/main.rs` 的 `extensions()` 构造当前唯一的 host 扩展 `LspExtension`：
+
+```rust
+pub(crate) fn extensions() -> zako_lisp::Extensions {
+    Arc::from([Arc::new(zako_lsp_host::LspExtension::new()) as Arc<dyn zako_lisp::Extension>])
+}
+```
+
+该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)`。
+
+### 添加原生原语
+
+编辑器原生原语位于 `crates/zako-lisp/src/native/`，每个领域一个模块（`buffer.rs`、`window.rs`、`virtuals.rs`、`syntax.rs`、`tree.rs`、`language.rs`、`files.rs`、`search.rs`、`display.rs`、`events.rs`、`system.rs`、`tasks.rs`），由 `native.rs::register` 按固定顺序调用各模块的 `register`。新增步骤：
+
+1. 在现有或新的 `native/<domain>.rs` 编写 `pub fn register(engine: &mut Engine, rt: Arc<Runtime>)`；
+2. 使用 `crate::native::prim(engine, &rt, "%name", |rt| move |args...| -> Result<..., SteelErr> { ... })`（在 `zako-lisp` 外部写作 `zako_lisp::native::prim`；`prim` 会为闭包克隆独立 `Arc<Runtime>`，满足 Steel 的 `'static` 要求）；纯函数也可直接 `engine.register_fn`；
+3. 复用 `native.rs` 的辅助函数：`err`/`core_err`/`missing_id`/`buffer_id`/`window_id`/`usize_arg`、返回值构造 `s`/`n`/`i`/`b`/`vector`；对无效句柄按约定报错而非返回哨兵；
+4. 若新建模块，在 `native.rs` 声明 `pub mod` 并在 `register` 中调用；
+5. 在 `lisp/core` 的对应模块添加 Scheme 包装，按顺序 `require` 依赖、在文件末尾 `provide` 导出；命令用 `register-command!` 注册；
+6. Rust 侧不要持有 Scheme 值（闭包、SteelVal、hook 等语义状态都在 Scheme 侧）；原语只做数据操作并通过 `SteelErr` 把错误暴露给 Scheme；
+7. 扩展自己的原语也可像 `zako-lsp-host` 一样在 `Extension::register` 中注册，在 `Extension::load` 中加载自己的 `.scm`。
+
+### 构建与测试
+
+常用命令（来自 `README.md`）：
+
+| 命令 | 用途 |
+|---|---|
+| `cargo xtask build [--release]` | 构建 `zako` 二进制（Windows 会自动定位 clang-cl） |
+| `cargo xtask test [--release]` | `cargo test --workspace`，含 Rust 单测与 Scheme `--batch` 行为测试 |
+| `cargo xtask check` | `rustfmt --check` + `clippy -D warnings` |
+| `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
+| `cargo xtask lsp-smoke` | 对 fake LSP server 运行诊断/定义/悬停端到端检查 |
+| `cargo xtask smoke` | headless 端到端集成测试 |
+| `cargo xtask fmt` / `cargo xtask run [--release] [-- args]` | 格式化 / 运行编辑器 |
+| `cargo xtask docs [--check]` | 生成 / 校验内置手册 |
+| `cargo xtask dist` | 构建 release 发行归档 |
+| `cargo xtask version` | 打印 workspace 版本 |
+| `cargo xtask doctor` | 检查工具链、clang-cl、Python、core 目录等 |
+
+新增原语时在该模块内写 `#[cfg(test)]` Rust 单测；编辑器行为测试放在 `lisp/tests/<feature>/*.scm`，用 `--batch`/`--load` 运行，测试直接调用命令/业务函数并用 `lookup-key-exact` 断言键位，不模拟按键（更多约定见[测试策略](testing.md)）。
