@@ -122,8 +122,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
 TUI 与 CLI 都是 client：
 
 - 发送 `ClientMessage`：`Attach`、`Input`（仅 TUI）、`Eval`（仅 CLI）、`Query`、
-  `Interrupt`、`Detach`、`Quit`；
-- 接收 `ServerMessage`：`Attached`、`Frame`、`Reply`、`Status`、`Detached`。
+  `Interrupt`、`Probe`、`Detach`、`Quit`（仅 TUI）；
+- 接收 `ServerMessage`：`Attached`、`Frame`、`Reply`、`Status`、`Pong`、`Detached`。
 
 TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使用同一套消息，
 进程内只是换 transport 实现。
@@ -186,8 +186,9 @@ writer lease / read-only query / COW namespace，最终全部放弃，改为：
 - 不做租约、不做 capability、不做 per-client 安全沙箱；信任模型是“同一用户下的
   协作双方会沟通”。
 
-角色限制由 owner 侧校验：第二个 TUI 的 `Attach` 只收到 `Status` 并被忽略；CLI 的
-`Input` 回 `Status`，`Eval` 只接受 CLI。完整语义与生命周期见
+角色限制由 owner 侧校验：第二个 TUI 的 `Attach` 收到 `Status` 后连接被关闭；已附着
+连接再次 `Attach` 只回 `Status`，不新建 context buffer；未附着的 `Eval`/`Input`/
+`Quit` 被拒绝，不影响 session。完整语义与生命周期见
 [`collaboration.md`](collaboration.md)。
 
 ## 5. 多客户端与多会话（多会话不在本次范围）

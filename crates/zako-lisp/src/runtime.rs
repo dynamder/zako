@@ -28,6 +28,17 @@ pub struct ClientState {
     pub cwd: PathBuf,
 }
 
+/// Whether a connection has completed `Attach`, and as which role.
+///
+/// The owner is the only writer; a message with no matching `ClientState` is
+/// [`Attachment::Unattached`] and must be rejected instead of being queued as
+/// work or counted as a command-loop failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attachment {
+    Unattached,
+    Attached(ClientRole),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct EvalContext {
     request: PendingRequest,
@@ -87,6 +98,7 @@ pub struct Runtime {
     /// Set by the frontend when it asks for an interrupt. Native loops check
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
+    tui_only_quit: AtomicBool,
     /// Async work owned by the session. Handles stay here until awaited or
     /// taken, so Scheme only ever sees ids.
     tasks: Mutex<HashMap<u64, Arc<Task>>>,
@@ -136,6 +148,7 @@ impl Runtime {
             current_client: Mutex::new(None),
             eval_context: Mutex::new(None),
             interrupt_requested: AtomicBool::new(false),
+            tui_only_quit: AtomicBool::new(false),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
@@ -259,13 +272,24 @@ impl Runtime {
             client,
             body,
         } = envelope;
+        let previous = *self.current_client.lock();
+        *self.current_client.lock() = client;
+
         if let Some(id) = client
             && self.rejected.lock().contains(&id)
         {
+            if matches!(&body, ClientMessage::Detach) {
+                self.detach_client(id);
+            } else {
+                self.send_to(
+                    Some(id),
+                    ServerMessage::Status("connection was rejected".to_string()),
+                );
+            }
             return None;
         }
-        let previous = *self.current_client.lock();
-        *self.current_client.lock() = client;
+
+        let attachment = self.attachment(client);
         match body {
             ClientMessage::Attach { role, cwd, name } => {
                 let id = client
@@ -280,97 +304,171 @@ impl Runtime {
                 None
             }
             ClientMessage::Interrupt => {
-                self.request_interrupt();
+                if attachment == Attachment::Unattached {
+                    self.send_to(
+                        client,
+                        ServerMessage::Status("attach before interrupting".to_string()),
+                    );
+                } else {
+                    self.request_interrupt();
+                }
                 None
             }
             // The daemon listener answers `Probe` before it reaches the owner,
             // so a busy owner still reports liveness.
             ClientMessage::Probe => None,
-            ClientMessage::Input(event) => {
-                if self.client_role(client) != Some(ClientRole::Tui) {
+            ClientMessage::Input(event) => match attachment {
+                Attachment::Attached(ClientRole::Tui) => Some(event),
+                Attachment::Attached(ClientRole::Cli) => {
                     self.send_to(
                         client,
                         ServerMessage::Status("input is TUI-only".to_string()),
                     );
-                    return None;
+                    None
                 }
-                Some(event)
-            }
-            ClientMessage::Quit => {
-                self.request_quit();
-                Some(InputEvent::Quit)
-            }
+                Attachment::Unattached => {
+                    self.send_to(
+                        client,
+                        ServerMessage::Status("attach before sending input".to_string()),
+                    );
+                    None
+                }
+            },
+            ClientMessage::Quit => match attachment {
+                Attachment::Attached(ClientRole::Tui) => {
+                    self.request_quit();
+                    Some(InputEvent::Quit)
+                }
+                Attachment::Attached(ClientRole::Cli) => {
+                    self.send_to(
+                        client,
+                        ServerMessage::Status("quit is TUI-only".to_string()),
+                    );
+                    None
+                }
+                Attachment::Unattached => {
+                    self.send_to(
+                        client,
+                        ServerMessage::Status("attach before quitting".to_string()),
+                    );
+                    None
+                }
+            },
             ClientMessage::Query { id, query } => {
-                self.answer_query(client, id, query);
+                match attachment {
+                    Attachment::Unattached => self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("attach before querying".to_string()),
+                    ),
+                    Attachment::Attached(_) => self.answer_query(client, id, query),
+                }
                 None
             }
             ClientMessage::Eval { id, source } => {
-                if self.client_role(client) == Some(ClientRole::Tui) {
-                    self.send_to(
-                        client,
-                        ServerMessage::Reply {
-                            id,
-                            result: QueryResult::Error("eval is CLI-only".to_string()),
-                        },
-                    );
-                    return None;
-                }
-                self.pending_eval
-                    .lock()
-                    .push_back(PendingRequest { id, client });
                 // The eval handler installs its own context in
                 // `begin_client_eval`; restore the session's client until then.
                 *self.current_client.lock() = previous;
-                Some(InputEvent::Async {
-                    topic: "zako-client/eval".to_string(),
-                    payload: source,
-                })
+                match attachment {
+                    Attachment::Attached(ClientRole::Cli) => {
+                        if let Err(message) = crate::engine::ensure_eval_depth(&source) {
+                            self.reply(client, id, QueryResult::Error(message));
+                            return None;
+                        }
+                        self.pending_eval
+                            .lock()
+                            .push_back(PendingRequest { id, client });
+                        Some(InputEvent::Async {
+                            topic: "zako-client/eval".to_string(),
+                            payload: source,
+                        })
+                    }
+                    Attachment::Attached(ClientRole::Tui) => {
+                        self.reply(
+                            client,
+                            id,
+                            QueryResult::Error("eval is CLI-only".to_string()),
+                        );
+                        None
+                    }
+                    Attachment::Unattached => {
+                        self.reply(
+                            client,
+                            id,
+                            QueryResult::Error("attach before evaluating".to_string()),
+                        );
+                        None
+                    }
+                }
             }
         }
     }
 
+    fn attachment(&self, client: Option<ClientId>) -> Attachment {
+        match client.and_then(|id| self.clients.lock().get(&id).map(|state| state.role)) {
+            Some(role) => Attachment::Attached(role),
+            None => Attachment::Unattached,
+        }
+    }
+
+    #[cfg(test)]
     fn client_role(&self, client: Option<ClientId>) -> Option<ClientRole> {
-        client.and_then(|id| self.clients.lock().get(&id).map(|state| state.role))
+        match self.attachment(client) {
+            Attachment::Attached(role) => Some(role),
+            Attachment::Unattached => None,
+        }
     }
 
     fn attach_client(&self, id: ClientId, role: ClientRole, cwd: PathBuf, _name: String) {
-        if role == ClientRole::Tui
+        if self.clients.lock().contains_key(&id) {
+            self.send_to(
+                Some(id),
+                ServerMessage::Status("connection is already attached".to_string()),
+            );
+            return;
+        }
+        let role_conflict = role == ClientRole::Tui
             && self
                 .clients
                 .lock()
-                .values()
-                .any(|c| c.role == ClientRole::Tui)
-        {
-            self.rejected.lock().insert(id);
+                .iter()
+                .any(|(owner, state)| *owner != id && state.role == ClientRole::Tui);
+        if role_conflict {
             self.send_to(
                 Some(id),
                 ServerMessage::Status("only one TUI client is allowed".to_string()),
             );
+            self.rejected.lock().insert(id);
+            self.reply_routes.close(id);
             return;
         }
         let context = {
             let mut editor = self.editor.lock();
             editor.create_client_buffer(id, &format!(" *client-{}*", id.0))
         };
+        let reader_claimed = self.reply_routes.role_of(id) == Some(role);
         self.clients
             .lock()
             .insert(id, ClientState { role, context, cwd });
         self.reply_routes.set_role(id, role);
-        self.send_to(
-            Some(id),
-            ServerMessage::Attached {
-                client: id,
-                session: SessionId(0),
-            },
-        );
+        if !reader_claimed {
+            self.send_to(
+                Some(id),
+                ServerMessage::Attached {
+                    client: id,
+                    session: SessionId(0),
+                },
+            );
+        }
     }
 
     fn detach_client(&self, id: ClientId) {
         if let Some(state) = self.clients.lock().remove(&id) {
             let _ = self.editor.lock().kill_buffer_for(state.context, Some(id));
         }
+        self.rejected.lock().remove(&id);
+        self.reply_routes.clear_role(id);
         self.send_to(Some(id), ServerMessage::Detached);
-        self.reply_routes.remove(id);
     }
 
     fn send_to(&self, client: Option<ClientId>, message: ServerMessage) {
@@ -387,21 +485,28 @@ impl Runtime {
     }
 
     /// Set up the private context for the eval whose client is pending.
+    ///
+    /// A client that detached between queueing the eval and starting it is
+    /// answered with an error instead of raising a command-loop error: the
+    /// session must survive stale protocol state.
     pub fn begin_client_eval(&self) -> Result<bool, String> {
         let Some(request) = self.pending_eval.lock().pop_front() else {
             return Ok(false);
         };
         *self.current_eval.lock() = Some(request);
-        let client = request
-            .client
-            .or(*self.current_client.lock())
-            .ok_or_else(|| "eval has no client".to_string())?;
-        let buffer = self
-            .clients
-            .lock()
-            .get(&client)
-            .map(|state| state.context)
-            .ok_or_else(|| "eval client is not attached".to_string())?;
+        let Some(client) = request.client.or(*self.current_client.lock()) else {
+            self.reply_eval(QueryResult::Error("eval has no client".to_string()));
+            *self.current_eval.lock() = None;
+            return Ok(false);
+        };
+        let context = self.clients.lock().get(&client).map(|state| state.context);
+        let Some(buffer) = context else {
+            self.reply_eval(QueryResult::Error(
+                "eval client is not attached".to_string(),
+            ));
+            *self.current_eval.lock() = None;
+            return Ok(false);
+        };
         let previous_client = *self.current_client.lock();
         *self.current_client.lock() = Some(client);
         *self.eval_context.lock() = Some(EvalContext {
@@ -411,6 +516,15 @@ impl Runtime {
             previous_client,
         });
         Ok(true)
+    }
+
+    /// True for the buffer that holds a client's eval context. Killing it
+    /// would leave that client pointed at a dead buffer.
+    pub fn is_client_context_buffer(&self, id: BufferId) -> bool {
+        self.clients
+            .lock()
+            .values()
+            .any(|state| state.context == id)
     }
 
     pub fn end_client_eval(&self) {
@@ -540,6 +654,30 @@ impl Runtime {
         }
     }
 
+    pub fn set_tui_only_quit(&self, enabled: bool) {
+        self.tui_only_quit.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn try_quit(&self) -> Result<(), String> {
+        if self.tui_only_quit.load(Ordering::SeqCst) {
+            let viewer = self
+                .eval_context
+                .lock()
+                .map(|context| context.client)
+                .or_else(|| *self.current_client.lock());
+            if viewer.is_some_and(|client| {
+                self.clients
+                    .lock()
+                    .get(&client)
+                    .is_some_and(|state| state.role == ClientRole::Cli)
+            }) {
+                return Err("quit is TUI-only".to_string());
+            }
+        }
+        self.request_quit();
+        Ok(())
+    }
+
     pub fn request_quit(&self) {
         self.quit.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -649,6 +787,24 @@ mod tests {
         )
     }
 
+    fn runtime_with_replies() -> (Arc<Runtime>, Receiver<ServerEnvelope>) {
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, reply_rx) = crossbeam_channel::unbounded();
+        let runtime = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            zako_protocol::ReplyRoutes::new(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        (runtime, reply_rx)
+    }
+
     fn attach(rt: &Runtime, id: ClientId, role: ClientRole) {
         rt.handle_client(ClientEnvelope {
             session: SessionId(0),
@@ -665,6 +821,55 @@ mod tests {
     fn begin_client_eval_without_a_request_is_a_noop() {
         let rt = runtime();
         assert!(!rt.begin_client_eval().expect("eval begin"));
+    }
+
+    #[test]
+    fn eval_before_attach_is_answered_without_queueing() {
+        let (rt, reply_rx) = runtime_with_replies();
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Eval {
+                id: 4,
+                source: "(+ 1 2)".to_string(),
+            },
+        });
+        assert!(rt.pending_eval.lock().is_empty());
+        match reply_rx.try_recv().expect("eval reply").body {
+            ServerMessage::Reply {
+                id,
+                result: QueryResult::Error(message),
+            } => {
+                assert_eq!(id, 4);
+                assert!(message.contains("attach"));
+            }
+            other => panic!("unexpected reply: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn quit_before_attach_is_rejected() {
+        let rt = runtime();
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Quit,
+        });
+        assert!(!rt.is_quit());
+    }
+
+    #[test]
+    fn a_second_attach_keeps_the_original_context() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        let context = rt.clients.lock().get(&ClientId(1)).expect("state").context;
+        let visible = rt.visible_buffer_ids().len();
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        assert_eq!(
+            rt.clients.lock().get(&ClientId(1)).expect("state").context,
+            context
+        );
+        assert_eq!(rt.visible_buffer_ids().len(), visible);
     }
 
     #[test]
@@ -839,5 +1044,56 @@ mod tests {
 
         assert_eq!(rt.client_role(Some(ClientId(1))), Some(ClientRole::Tui));
         assert_eq!(rt.client_role(Some(ClientId(2))), None);
+    }
+
+    #[test]
+    fn tui_only_quit_rejects_cli_eval_but_allows_tui_input() {
+        let rt = runtime();
+        rt.set_tui_only_quit(true);
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Eval {
+                id: 1,
+                source: "(%quit!)".to_string(),
+            },
+        });
+        assert!(rt.begin_client_eval().expect("eval context"));
+        assert_eq!(
+            rt.try_quit().expect_err("cli eval must not quit"),
+            "quit is TUI-only"
+        );
+        assert!(!rt.is_quit());
+        rt.end_client_eval();
+
+        attach(&rt, ClientId(2), ClientRole::Tui);
+        rt.try_quit().expect("direct quit remains allowed");
+        assert!(rt.is_quit());
+    }
+
+    #[test]
+    fn reattaching_with_a_conflicting_role_keeps_the_original_attachment() {
+        let (rt, reply_rx) = runtime_with_replies();
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+        let context = rt.clients.lock().get(&ClientId(2)).expect("state").context;
+        while reply_rx.try_recv().is_ok() {}
+
+        attach(&rt, ClientId(2), ClientRole::Tui);
+
+        let envelope = reply_rx.try_recv().expect("reattach status");
+        match envelope.body {
+            ServerMessage::Status(message) => {
+                assert!(message.contains("already attached"), "{message}")
+            }
+            other => panic!("unexpected reply: {other:?}"),
+        }
+        assert_eq!(rt.client_role(Some(ClientId(2))), Some(ClientRole::Cli));
+        assert_eq!(
+            rt.clients.lock().get(&ClientId(2)).expect("state").context,
+            context
+        );
+        assert!(!rt.rejected.lock().contains(&ClientId(2)));
     }
 }

@@ -11,12 +11,66 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
+const READ_CHUNK: usize = 8 * 1024;
+const FRAME_TOO_LARGE: &str = "frame too large";
+
+#[derive(Debug)]
+struct FrameTooLarge;
+
+impl std::fmt::Display for FrameTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(FRAME_TOO_LARGE)
+    }
+}
+
+impl std::error::Error for FrameTooLarge {}
+
+fn frame_too_large() -> io::Error {
+    io::Error::other(FrameTooLarge)
+}
+
+/// True when `write_frame` refused a value before touching the stream.
+///
+/// The caller can still write a smaller replacement frame: no bytes of the
+/// rejected frame reached the connection.
+pub fn is_frame_too_large(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<FrameTooLarge>())
+}
+
+struct LimitedWriter {
+    bytes: Vec<u8>,
+    overflowed: bool,
+}
+
+impl Write for LimitedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > MAX_FRAME {
+            self.overflowed = true;
+            return Err(frame_too_large());
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> io::Result<()> {
-    let bytes = serde_json::to_vec(value).map_err(io::Error::other)?;
-    if bytes.len() > MAX_FRAME {
-        return Err(io::Error::other("frame too large"));
+    let mut limited = LimitedWriter {
+        bytes: Vec::new(),
+        overflowed: false,
+    };
+    if let Err(error) = serde_json::to_writer(&mut limited, value) {
+        if limited.overflowed {
+            return Err(frame_too_large());
+        }
+        return Err(io::Error::other(error));
     }
+    let bytes = limited.bytes;
     writer.write_all(&(bytes.len() as u32).to_le_bytes())?;
     writer.write_all(&bytes)?;
     writer.flush()
@@ -27,10 +81,17 @@ pub fn read_frame<R: Read, T: DeserializeOwned>(reader: &mut R) -> io::Result<T>
     reader.read_exact(&mut length)?;
     let length = u32::from_le_bytes(length) as usize;
     if length > MAX_FRAME {
-        return Err(io::Error::other("frame too large"));
+        return Err(frame_too_large());
     }
-    let mut bytes = vec![0u8; length];
-    reader.read_exact(&mut bytes)?;
+    let mut bytes = Vec::with_capacity(length.min(READ_CHUNK));
+    let mut remaining = length;
+    let mut chunk = [0u8; READ_CHUNK];
+    while remaining > 0 {
+        let take = remaining.min(READ_CHUNK);
+        reader.read_exact(&mut chunk[..take])?;
+        bytes.extend_from_slice(&chunk[..take]);
+        remaining -= take;
+    }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
@@ -182,6 +243,21 @@ impl Connection {
             Self::Pipe(pipe) => Ok(Self::Pipe(pipe.try_clone()?)),
         }
     }
+
+    /// Wake the peer and any thread blocked reading this connection.
+    pub fn shutdown(&self) {
+        match self {
+            Self::Tcp(stream) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            #[cfg(unix)]
+            Self::Unix(stream) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            #[cfg(windows)]
+            Self::Pipe(pipe) => pipe.disconnect(),
+        }
+    }
 }
 
 impl Read for Connection {
@@ -245,8 +321,8 @@ mod windows_pipe {
         PIPE_ACCESS_DUPLEX, ReadFile, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-        PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
+        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
@@ -359,6 +435,13 @@ mod windows_pipe {
             Ok(Self(duplicate))
         }
 
+        /// Disconnect the client end of this pipe instance. A server-side
+        /// `CloseHandle` alone leaves the other end connected, so shutdown
+        /// must go through `DisconnectNamedPipe`.
+        pub(super) fn disconnect(&self) {
+            unsafe { DisconnectNamedPipe(self.0) };
+        }
+
         pub(super) fn read_bytes(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let mut read = 0u32;
             let ok = unsafe {
@@ -419,6 +502,130 @@ mod tests {
         let mut cursor = std::io::Cursor::new(bytes);
         let value: String = read_frame(&mut cursor).expect("read");
         assert_eq!(value, "hello");
+    }
+
+    #[test]
+    fn oversized_write_stops_before_serializing_the_whole_value() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct Chunk<'a>(&'a str);
+        impl Serialize for Chunk<'_> {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.0)
+            }
+        }
+        struct Oversized {
+            chunk: String,
+            count: usize,
+            serialized: Arc<AtomicUsize>,
+        }
+        impl Serialize for Oversized {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeSeq;
+                let mut seq = serializer.serialize_seq(Some(self.count))?;
+                for _ in 0..self.count {
+                    self.serialized.fetch_add(1, Ordering::SeqCst);
+                    seq.serialize_element(&Chunk(&self.chunk))?;
+                }
+                seq.end()
+            }
+        }
+
+        let serialized = Arc::new(AtomicUsize::new(0));
+        let count = 80;
+        let value = Oversized {
+            chunk: "x".repeat(1024 * 1024),
+            count,
+            serialized: serialized.clone(),
+        };
+        let mut sink = Vec::new();
+        let error = write_frame(&mut sink, &value).expect_err("oversized frame must fail");
+        assert!(is_frame_too_large(&error), "unexpected error: {error}");
+        assert!(sink.is_empty(), "rejected frame wrote bytes to the stream");
+        assert!(
+            serialized.load(Ordering::SeqCst) < count,
+            "write_frame serialized all {count} chunks before rejecting"
+        );
+    }
+
+    #[test]
+    fn frame_too_large_detection_is_type_based() {
+        assert!(!is_frame_too_large(&io::Error::other("frame too large")));
+        assert!(is_frame_too_large(&frame_too_large()));
+    }
+
+    #[test]
+    fn oversized_read_is_rejected_before_reading_the_payload() {
+        let mut reader = std::io::Cursor::new(((MAX_FRAME + 1) as u32).to_le_bytes().to_vec());
+        let error = read_frame::<_, String>(&mut reader).expect_err("oversized frame must fail");
+        assert!(is_frame_too_large(&error), "unexpected error: {error}");
+    }
+
+    struct HeaderThenEof {
+        header: [u8; 4],
+        offset: usize,
+        max_request: usize,
+    }
+
+    impl Read for HeaderThenEof {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.max_request = self.max_request.max(buf.len());
+            if self.offset >= self.header.len() {
+                return Ok(0);
+            }
+            let available = &self.header[self.offset..];
+            let count = available.len().min(buf.len());
+            buf[..count].copy_from_slice(&available[..count]);
+            self.offset += count;
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn truncated_large_frame_does_not_preallocate_in_one_read() {
+        let mut reader = HeaderThenEof {
+            header: (MAX_FRAME as u32).to_le_bytes(),
+            offset: 0,
+            max_request: 0,
+        };
+        let error = read_frame::<_, String>(&mut reader).expect_err("truncated frame must fail");
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(
+            reader.max_request <= READ_CHUNK,
+            "read_frame requested {} bytes at once",
+            reader.max_request
+        );
+    }
+
+    struct TrackingReader {
+        inner: std::io::Cursor<Vec<u8>>,
+        max_request: usize,
+    }
+
+    impl Read for TrackingReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.max_request = self.max_request.max(buf.len());
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn read_frame_reads_incrementally() {
+        let payload = "x".repeat(READ_CHUNK * 2);
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &payload).expect("write");
+        let mut reader = TrackingReader {
+            inner: std::io::Cursor::new(bytes),
+            max_request: 0,
+        };
+        let value: String = read_frame(&mut reader).expect("read");
+        assert_eq!(value, payload);
+        assert!(
+            reader.max_request <= READ_CHUNK,
+            "read_frame requested {} bytes at once",
+            reader.max_request
+        );
     }
 
     #[test]

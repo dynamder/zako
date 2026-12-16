@@ -31,8 +31,8 @@
   command)
 
 (define (zako-quit)
-  (set-running! #f)
-  (%quit!))
+  (%quit!)
+  (set-running! #f))
 
 (define (run-command command)
   (if (yank-pop-command? command) #f (undo-boundary))
@@ -756,6 +756,7 @@
                               (number->string (line-number-at-pos start))
                               ": "
                               (value->string error))))
+            (%ensure-eval-depth text)
             (let ((value (eval (read (open-input-string text)))))
               (message (string-append "=> " (value->string value))))))
         (message "No sexp before point"))))
