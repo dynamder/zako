@@ -18,11 +18,11 @@
 (check "manual ret key" 'doc-follow-link (lookup-key-exact "Enter"))
 
 (doc-next)
-(check "next from manual" "isearch" (doc-current-node))
+(check "next from manual" "tutorial-start" (doc-current-node))
 (doc-next)
-(check "next section" "isearch/1-行为约定" (doc-current-node))
+(check "next section" "tutorial-start/1-终端编辑器是什么" (doc-current-node))
 (doc-prev)
-(check "prev section" "isearch" (doc-current-node))
+(check "prev section" "tutorial-start" (doc-current-node))
 (doc-up)
 (check "up to manual" "manual" (doc-current-node))
 
@@ -30,7 +30,7 @@
 (goto-char 0)
 (doc-next-link)
 (doc-follow-link)
-(check "follow link" "isearch" (doc-current-node))
+(check "follow link" "tutorial-start" (doc-current-node))
 
 (let ((before (buffer-text (current-buffer))))
   (insert "x")
@@ -62,7 +62,9 @@
    (check (string-append "chapter text " id)
           #t
           (> (buffer-size (current-buffer)) 0)))
- '("isearch" "query-replace" "kill-ring" "virtual-content" "scheme-mode"
+ '("tutorial-start" "tutorial-editing" "tutorial-scheme" "tutorial-extend"
+   "reference-primitives" "reference-commands" "reference-scheme-api"
+   "isearch" "query-replace" "kill-ring" "virtual-content" "scheme-mode"
    "design" "architecture" "language-architecture" "testing" "collaboration"
    "isearch-internals" "query-replace-internals" "kill-ring-internals"
    "virtual-content-internals" "scm-mode-internals"))
