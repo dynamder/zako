@@ -123,14 +123,29 @@ fn archive_name(name: &str) -> String {
 }
 
 #[cfg(windows)]
+fn powershell(script: &str) -> Command {
+    let shell = if Command::new("pwsh")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+    {
+        "pwsh"
+    } else {
+        "powershell.exe"
+    };
+    let mut command = Command::new(shell);
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+    command
+}
+
+#[cfg(windows)]
 fn create_archive(stage: &Path, archive: &Path) -> Result<(), String> {
     let script = format!(
         "Compress-Archive -Force -LiteralPath '{}' -DestinationPath '{}'",
         escape_powershell(stage),
         escape_powershell(archive)
     );
-    let mut command = Command::new("powershell.exe");
-    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    let mut command = powershell(&script);
     run_archiver(&mut command, "Compress-Archive")
 }
 
@@ -209,8 +224,7 @@ fn extract_archive(archive: &Path, to: &Path) -> Result<(), String> {
         escape_powershell(archive),
         escape_powershell(to)
     );
-    let mut command = Command::new("powershell.exe");
-    command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    let mut command = powershell(&script);
     run_archiver(&mut command, "Expand-Archive")
 }
 
