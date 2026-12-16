@@ -1,5 +1,7 @@
 ;;; C-M-x, C-c C-r and C-c C-b evaluate the defun, region and buffer.
 
+(test-start "eval-forms")
+
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "(+ 40 2)")

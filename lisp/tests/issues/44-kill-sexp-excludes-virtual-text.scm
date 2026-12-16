@@ -1,6 +1,8 @@
 ;;; Regression for #44: kill-sexp copies the source projection, so an inline
 ;;; virtual hint never reaches the kill ring.
 
+(test-start "kill-sexp-excludes-virtual-text")
+
 (let ((buffer (get-buffer-create "issue-44-target")))
   (set-buffer buffer)
   (insert "(a b) c")

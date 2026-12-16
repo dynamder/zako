@@ -1,5 +1,7 @@
 ;;; Regression for #45 follow-up: doc-quit fallback reuses the live scratch buffer
 
+(test-start "doc-quit-reuses-scratch")
+
 (set-buffer (find-buffer "*scratch*"))
 (define original-scratch (current-buffer))
 (let ((other (get-buffer-create "issue-45b-return")))

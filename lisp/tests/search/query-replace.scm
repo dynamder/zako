@@ -1,5 +1,7 @@
 ;;; query-replace case rules, regexp expansion and replace-all.
 
+(test-start "query-replace")
+
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 

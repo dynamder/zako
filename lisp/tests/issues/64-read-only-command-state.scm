@@ -1,6 +1,8 @@
 ;;; Regression for #64: read-only buffers must report the protection for
 ;;; comment/indent/yank instead of a false success or a moved mark.
 
+(test-start "read-only-command-state")
+
 (let ((buffer (get-buffer-create "issue-64-comment")))
   (set-buffer buffer)
   (insert "(foo)\n(bar)\n")

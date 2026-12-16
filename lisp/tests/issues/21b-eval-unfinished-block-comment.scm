@@ -1,5 +1,7 @@
 ;;; Regression for #21 follow-up: an unfinished block comment is an incomplete form
 
+(test-start "eval-unfinished-block-comment")
+
 (let ((buffer (get-buffer-create "issue-21b-comment")))
   (set-buffer buffer)
   (insert "#| unfinished")

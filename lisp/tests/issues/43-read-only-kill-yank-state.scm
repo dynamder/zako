@@ -1,6 +1,8 @@
 ;;; Regression for #43: failed kills and yanks on a read-only buffer must not
 ;;; mutate the kill ring or the mark.
 
+(test-start "read-only-kill-yank-state")
+
 (let ((buffer (get-buffer-create "issue-43-target")))
   (set-buffer buffer)
   (insert "hello world")
@@ -66,6 +68,55 @@
          "No mark set"
          (with-handler (lambda (error) (value->string error)) (kill-region)))
   (check-buffer "no-op kill commands leave the text unchanged" "abc")
+  (kill-buffer-object buffer))
+
+(let ((buffer (get-buffer-create "issue-43-empty-kill-region")))
+  (set-buffer buffer)
+  (insert "hello world")
+  (goto-char 4)
+  (set-mark-command)
+  (kill-region)
+  (check "empty kill-region reports nothing to kill"
+         "Nothing to kill"
+         (current-message))
+  (check "empty kill-region clears the mark" #f (mark))
+  (check-buffer "empty kill-region leaves the text unchanged" "hello world")
+  (kill-buffer-object buffer))
+
+(let ((buffer (get-buffer-create "issue-43-empty-kill-region-read-only")))
+  (set-buffer buffer)
+  (insert "hello world")
+  (kill-new "KEEP")
+  (set-buffer-read-only! buffer #t)
+  (goto-char 4)
+  (set-mark-command)
+  (let ((ring-before (kill-ring)))
+    (check "read-only empty kill-region reports read-only"
+           "Buffer is read-only"
+           (with-handler (lambda (error) (value->string error))
+                         (kill-region)
+                         (current-message)))
+    (check "read-only empty kill-region keeps the mark" 4 (mark))
+    (check "read-only empty kill-region keeps the ring" ring-before (kill-ring))
+    (check-buffer "read-only empty kill-region keeps the text" "hello world"))
+  (kill-buffer-object buffer))
+
+(let ((buffer (get-buffer-create "issue-43-empty-kill-region-locked")))
+  (set-buffer buffer)
+  (insert "hello world")
+  (kill-new "KEEP")
+  (set-buffer-edit-mode! buffer 'locked)
+  (goto-char 4)
+  (set-mark-command)
+  (let ((ring-before (kill-ring)))
+    (check "locked empty kill-region reports locked"
+           "Buffer is locked"
+           (with-handler (lambda (error) (value->string error))
+                         (kill-region)
+                         (current-message)))
+    (check "locked empty kill-region keeps the mark" 4 (mark))
+    (check "locked empty kill-region keeps the ring" ring-before (kill-ring))
+    (check-buffer "locked empty kill-region keeps the text" "hello world"))
   (kill-buffer-object buffer))
 
 (let ((buffer (get-buffer-create "issue-43-backward-kill")))

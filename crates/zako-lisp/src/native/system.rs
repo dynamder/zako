@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use steel::SteelVal;
 use steel::gc::shared::ShareableMut;
+use steel::parser::parser::Parser;
+use steel::parser::tryfrom_visitor::TryFromExprKindForSteelVal;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use zako_core::grapheme;
@@ -53,6 +55,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(true)
         },
     );
+    engine.register_fn(
+        "%read-datum",
+        |source: String| -> Result<SteelVal, steel::SteelErr> { parse_datum(&source).map_err(err) },
+    );
     engine.register_fn("%version", || -> String {
         zako_protocol::VERSION.to_string()
     });
@@ -96,6 +102,22 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             }
         }
     });
+}
+
+fn parse_datum(source: &str) -> Result<SteelVal, String> {
+    crate::engine::ensure_eval_depth(source)?;
+    let mut forms = Parser::parse_without_lowering(source)
+        .map_err(|error| format!("invalid datum: {error}"))?;
+    if forms.len() != 1 {
+        return Err(match forms.len() {
+            0 => "expected one datum, found none".to_string(),
+            count => format!("expected one datum, found {count}"),
+        });
+    }
+    let value = TryFromExprKindForSteelVal::try_from_expr_kind_quoted(forms.remove(0))
+        .map_err(|error| format!("invalid datum: {error}"))?;
+    crate::engine::ensure_value_depth(&value)?;
+    Ok(value)
 }
 
 fn format_value(value: &SteelVal) -> String {
@@ -156,6 +178,7 @@ fn needs_safe_format(root: &SteelVal) -> bool {
 
 fn identity(value: &SteelVal) -> Option<Identity> {
     match value {
+        SteelVal::ListV(list) if list.is_empty() => None,
         SteelVal::ListV(list) => Some(list.identity_tuple()),
         SteelVal::VectorV(_)
         | SteelVal::HashMapV(_)
@@ -388,6 +411,23 @@ mod tests {
         let rendered = format_value(&value);
         assert!(rendered.ends_with("..."));
         assert!(rendered.len() < 4096);
+    }
+
+    #[test]
+    fn formats_repeated_empty_lists_without_sharing() {
+        let empty = SteelVal::ListV(Vec::<SteelVal>::new().into());
+        let value = SteelVal::ListV(vec![empty.clone(), empty].into());
+        assert_eq!(format_value(&value), "(() ())");
+    }
+
+    #[test]
+    fn parses_exactly_one_datum_without_evaluating() {
+        assert_eq!(format_value(&parse_datum("42").unwrap()), "42");
+        assert_eq!(format_value(&parse_datum("(index)").unwrap()), "(index)");
+        assert!(parse_datum("").is_err());
+        assert!(parse_datum("(index) (index)").is_err());
+        assert!(parse_datum("(index").is_err());
+        assert!(parse_datum("(index) ) (define injected 1) (").is_err());
     }
 
     #[test]

@@ -365,11 +365,12 @@
                (shared (point-region buffer))
                (direction (if (< (point) (mark)) 'backward 'forward)))
           (cond
-            ((= start end)
-             (message "Nothing to kill")
-             (%clear-buffer-mark! buffer))
             ((not (equal? shared (%buffer-mark-region buffer)))
              (error "Region crosses virtual content"))
+            ((= start end)
+             (ensure-region-writable buffer shared)
+             (message "Nothing to kill")
+             (%clear-buffer-mark! buffer))
             (else
              (kill-delete buffer start end shared direction)
              (%clear-buffer-mark! buffer)
@@ -767,6 +768,21 @@
 
 ;; --- evaluate / extend ----------------------------------------------------
 
+(define (source-line-at-display position)
+  (let* ((buffer (current-buffer))
+         (source-position (source-pos buffer position)))
+    (if (number? source-position)
+        (let ((source (source-text buffer)))
+          (let loop ((index 0) (line 1))
+            (if (or (>= index source-position)
+                    (>= index (string-length source)))
+                line
+                (loop (+ index 1)
+                      (if (char=? (string-ref source index) #\newline)
+                          (+ line 1)
+                          line)))))
+        (line-number-at-pos position))))
+
 (define (eval-last-sexp)
   (let* ((buffer (current-buffer))
          (position (point))
@@ -778,7 +794,7 @@
             (lambda (error)
               (error-message
                (string-append "Eval error at line "
-                              (number->string (line-number-at-pos start))
+                              (number->string (source-line-at-display start))
                               ": "
                               (value->string error)))
               #f)
@@ -790,7 +806,8 @@
           (if (and state (vector-ref state 8))
               (error-message
                (string-append "Eval error at line "
-                              (number->string (line-number-at-pos position))
+                              (number->string
+                               (source-line-at-display position))
                               ": Unexpected EOF"))
               (message "No sexp before point"))))))
 

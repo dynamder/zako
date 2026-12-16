@@ -78,7 +78,8 @@ Enter 就是 `Enter`（终端发 CR），**不再**把它归一成 `C-m`：
 `Replace` span 的 hidden 原文完整参与求值，不会把 display 切片当源码。选区
 端点落在虚拟文本内部时报 `Cannot evaluate virtual text`。未闭合的 form、字符串
 或 `#|` 报 `Unexpected EOF`，且不会污染 Steel reader。错误行号取实际 form
-的起始行，跳过空白和 `;` / `#|` / `#;` 注释。
+的起始行，跳过空白和 `;` / `#|` / `#;` 注释。`eval-last-sexp` 的错误行号同样按
+source 位置计算，前置 `Replace` / `Insert` 隐藏或增加换行不影响行号。
 
 命令表存 `(symbol doc function)`，`run-command` 通过 `command-lookup` 取函数，
 闭包缺失时才 `(eval symbol)`。因此：

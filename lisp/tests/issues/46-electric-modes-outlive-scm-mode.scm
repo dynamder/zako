@@ -1,5 +1,7 @@
 ;;; Regression for #46: electric-pair/electric-indent stay on after leaving scm-mode
 
+(test-start "electric-modes-outlive-scm-mode")
+
 (let ((buffer (get-buffer-create "issue-46-text.txt")))
   (set-buffer buffer)
   (scm-mode)

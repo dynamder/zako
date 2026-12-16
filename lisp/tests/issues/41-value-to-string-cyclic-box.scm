@@ -18,6 +18,14 @@
        42
        (read (open-input-string "42")))
 
+(check "repeated empty lists format without a shared marker"
+       "(() ())"
+       (%value->string (list '() '())))
+(check "repeated empty lists stay distinct in safe formatting"
+       "((1) #<shared> () ())"
+       (let ((shared (list 1)))
+         (%value->string (list shared shared '() '()))))
+
 (define shared (box 7))
 (define repeated (%value->string (list shared shared)))
 (check "a repeated box stringifies without panicking" #t (string? repeated))

@@ -14,7 +14,8 @@ Scheme API 和文件依赖见 Hacking 中的 [kill ring 实现](kill-ring-intern
 - ring 只存字符串。zako 没有 text properties，因此没有 `yank-handler`。
 - 只有 kill 命令（以及 `M-w` 的保存）会写 ring；`yank` / `yank-pop` 只读 ring。
 - 任何失败的 kill 都不写 ring，失败的 yank / yank-pop 不移动 mark；只读/锁定 buffer
-  上的编辑命令报错（`Buffer is read-only` / `Buffer is locked`）而不是报告成功。
+  上的编辑命令报错（`Buffer is read-only` / `Buffer is locked`）而不是报告成功；
+  `kill-region` 的空 region 所在区域不可写时同样报错且不清 mark。
 - 空 ring 上 `yank` 必须报错，不能静默插入空串。
 - 空字符串 kill 不进入 ring（Emacs 在空 region / buffer 尾会留下空条目，这里有意
   跳过）。

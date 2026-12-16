@@ -1,6 +1,8 @@
 ;;; Regression for #63: repeating a zero-width regexp match at EOF must report
 ;;; failure instead of wrapping back to the same position forever.
 
+(test-start "zero-width-eof-isearch-repeat")
+
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "abc")

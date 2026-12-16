@@ -1,5 +1,7 @@
 ;;; Literal isearch state transitions and non-interactive search helpers.
 
+(test-start "isearch")
+
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "Alpha beta alpha beta\n")

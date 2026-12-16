@@ -987,7 +987,11 @@ mod tests {
         let path = dir.join("notes.txt");
         let mut editor = Editor::new((80, 24));
         let private = editor.create_client_buffer(ClientId(1), " *client-1*");
-        editor.buffer_mut(private).unwrap().set_text("secret");
+        editor
+            .buffer_mut(private)
+            .unwrap()
+            .set_text("secret")
+            .unwrap();
         editor.save_buffer_as(private, &path).unwrap();
 
         let shared = editor.open_file(&path).unwrap();

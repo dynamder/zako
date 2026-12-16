@@ -1,5 +1,7 @@
 ;;; Regression for #22: eval-defun/eval-buffer evaluate display text instead of source
 
+(test-start "eval-uses-source-not-display")
+
 (let ((buffer (get-buffer-create "issue-22-virtual.scm")))
   (set-buffer buffer)
   (insert "(define issue-22-x 1)")

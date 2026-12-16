@@ -1,5 +1,7 @@
 ;;; Regression for #21 follow-up: eval-last-sexp on an incomplete sexp does not poison the reader
 
+(test-start "eval-last-sexp-incomplete-reader")
+
 (let ((buffer (get-buffer-create "issue-21c-last-sexp")))
   (set-buffer buffer)
   (insert "(define issue-21c-b 1")

@@ -136,15 +136,104 @@
 (define (doc-dir)
   (with-handler (lambda (error) #f) (%doc-dir)))
 
+(define (doc-malformed label detail)
+  (error (string-append "Manual " label " is malformed: " detail)))
+
+(define (doc-proper-list? value)
+  (let loop ((rest value))
+    (cond ((null? rest) #t)
+          ((pair? rest) (loop (cdr rest)))
+          (else #f))))
+
+(define (doc-list-at-least? value count)
+  (and (doc-proper-list? value)
+       (>= (length value) count)))
+
+(define (doc-validate-node-meta node label)
+  (if (not (and (doc-list-at-least? node 4)
+                (equal? (car node) 'node)
+                (string? (list-ref node 1))
+                (string? (list-ref node 2))
+                (number? (list-ref node 3))))
+      (doc-malformed label "invalid node entry")
+      #t))
+
+(define (doc-validate-chapter-meta chapter label)
+  (if (not (and (doc-list-at-least? chapter 5)
+                (equal? (car chapter) 'chapter)
+                (string? (list-ref chapter 1))
+                (string? (list-ref chapter 2))
+                (string? (list-ref chapter 3))
+                (number? (list-ref chapter 4))))
+      (doc-malformed label "invalid chapter entry")
+      (begin
+        (for-each (lambda (node)
+                    (doc-validate-node-meta node label))
+                  (doc-drop chapter 5))
+        #t)))
+
+(define (doc-validate-index data label)
+  (if (not (and (doc-list-at-least? data 1)
+                (equal? (car data) 'index)))
+      (doc-malformed label "expected (index ...)")
+      (begin
+        (for-each (lambda (chapter)
+                    (doc-validate-chapter-meta chapter label))
+                  (cdr data))
+        #t)))
+
+(define (doc-validate-span span label)
+  (if (not (and (doc-list-at-least? span 3)
+                (number? (list-ref span 0))
+                (number? (list-ref span 1))
+                (string? (list-ref span 2))))
+      (doc-malformed label "invalid node span")
+      #t))
+
+(define (doc-validate-link link label)
+  (if (not (and (doc-list-at-least? link 3)
+                (number? (list-ref link 0))
+                (number? (list-ref link 1))
+                (string? (list-ref link 2))))
+      (doc-malformed label "invalid node link")
+      #t))
+
+(define (doc-validate-node node label)
+  (if (not (and (doc-list-at-least? node 5)
+                (equal? (car node) 'node)
+                (string? (list-ref node 1))
+                (string? (list-ref node 2))
+                (doc-proper-list? (list-ref node 3))
+                (doc-proper-list? (list-ref node 4))))
+      (doc-malformed label "invalid node entry")
+      (begin
+        (for-each (lambda (span)
+                    (doc-validate-span span label))
+                  (list-ref node 3))
+        (for-each (lambda (link)
+                    (doc-validate-link link label))
+                  (list-ref node 4))
+        #t)))
+
+(define (doc-validate-chapter data label)
+  (if (not (and (doc-list-at-least? data 2)
+                (equal? (car data) 'chapter)
+                (string? (list-ref data 1))))
+      (doc-malformed label "expected (chapter ...)")
+      (begin
+        (for-each (lambda (node)
+                    (doc-validate-node node label))
+                  (doc-drop data 2))
+        #t)))
+
 (define (doc-read-datum path label)
   (let ((result
          (with-handler
            (lambda (error) (cons 'error (value->string error)))
-           (cons 'ok
-                 (eval-string (string-append "(quote " (%read-file path) ")"))))))
+           (cons 'ok (%read-datum (%read-file path))))))
     (if (eq? (car result) 'ok)
         (cdr result)
-        (error (string-append "Manual " label " is malformed: " (cdr result))))))
+        (doc-malformed label (cdr result)))))
 
 (define (doc-file-path name)
   (let ((dir (doc-dir)))
@@ -159,8 +248,9 @@
       (let ((path (doc-file-path "index.scm")))
         (if (not path)
             (error "Manual is not installed")
-            (begin
-              (doc-register-index (doc-read-datum path "index"))
+            (let ((data (doc-read-datum path "index")))
+              (doc-validate-index data "index")
+              (doc-register-index data)
               (set! *doc-index-loaded* #t)
               #t)))))
 
@@ -170,9 +260,10 @@
       (let ((path (doc-file-path (string-append id ".scm"))))
         (if (not path)
             (error (string-append "Manual chapter is missing: " id))
-            (begin
-              (doc-register-chapter
-               (doc-read-datum path (string-append "chapter " id)))
+            (let* ((label (string-append "chapter " id))
+                   (data (doc-read-datum path label)))
+              (doc-validate-chapter data label)
+              (doc-register-chapter data)
               #t)))))
 
 (define (doc-node-text id)

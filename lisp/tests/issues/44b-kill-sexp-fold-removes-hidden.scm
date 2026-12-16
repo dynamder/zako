@@ -1,5 +1,7 @@
 ;;; Regression for #44 follow-up: killing a folded sexp removes its hidden source too
 
+(test-start "kill-sexp-fold-removes-hidden")
+
 (let ((buffer (get-buffer-create "issue-44b-fold")))
   (set-buffer buffer)
   (insert "(a (b c) d)")

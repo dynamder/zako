@@ -1,5 +1,7 @@
 ;;; Regression for #69: key kind is ignored, so Release events insert characters
 
+(test-start "key-kind-ignored")
+
 (let ((buffer (get-buffer-create "issue-69-keys")))
   (set-buffer buffer)
   (insert "ab")

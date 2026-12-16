@@ -1,5 +1,7 @@
 ;;; Regression for #21: eval-buffer on incomplete text reports success and poisons the Steel reader
 
+(test-start "incomplete-eval-buffer-reports-success")
+
 (let ((buffer (get-buffer-create "issue-21-incomplete")))
   (set-buffer buffer)
   (insert "(define issue-21-a 1)\n(define issue-21-b 2")

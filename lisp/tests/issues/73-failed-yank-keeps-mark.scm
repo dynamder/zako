@@ -1,5 +1,7 @@
 ;;; Regression for #73: a failed yank leaves the mark unchanged.
 
+(test-start "failed-yank-keeps-mark")
+
 (let ((buffer (get-buffer-create "issue-73-target")))
   (kill-new "payload")
   (set-buffer buffer)

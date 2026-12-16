@@ -156,6 +156,54 @@ fn malformed_index_is_actionable_and_keeps_reader_alive() {
 }
 
 #[test]
+fn malformed_index_wrong_shape_is_actionable_and_keeps_reader_alive() {
+    let fixture = copy_core_fixture("malformed-index-shape");
+    let doc = fixture.join("doc");
+    fs::create_dir_all(&doc).expect("create doc fixture");
+    fs::write(doc.join("index.scm"), "42").expect("write wrong-shape index");
+    run_with_core_fixture(
+        &fixture,
+        "lisp/tests/issues/56c-malformed-manual-reader.scm",
+        "malformed-index-shape",
+    );
+}
+
+#[test]
+fn malformed_chapter_wrong_shape_is_actionable_and_keeps_reader_alive() {
+    let fixture = copy_core_fixture("malformed-chapter-shape");
+    let doc = fixture.join("doc");
+    fs::create_dir_all(&doc).expect("create doc fixture");
+    fs::write(
+        doc.join("index.scm"),
+        "(index (chapter \"ghost\" \"Ghost\" \"ghost.md\" 1 (node \"ghost\" \"Ghost\" 1)))\n",
+    )
+    .expect("write index fixture");
+    fs::write(doc.join("ghost.scm"), "42").expect("write wrong-shape chapter");
+    run_with_core_fixture(
+        &fixture,
+        "lisp/tests/issues/56c-malformed-manual-reader.scm",
+        "malformed-chapter-shape",
+    );
+}
+
+#[test]
+fn malformed_index_injection_is_rejected_without_side_effects() {
+    let fixture = copy_core_fixture("malformed-index-injection");
+    let doc = fixture.join("doc");
+    fs::create_dir_all(&doc).expect("create doc fixture");
+    fs::write(
+        doc.join("index.scm"),
+        "(index (chapter \"manual\" \"Manual\" \"manual.md\" 1 (node \"manual\" \"Manual\" 1)))\n) (define doc-injected 42)\n(",
+    )
+    .expect("write injection index");
+    run_with_core_fixture(
+        &fixture,
+        "lisp/tests/issues/56c-malformed-manual-reader.scm",
+        "malformed-index-injection",
+    );
+}
+
+#[test]
 fn malformed_chapter_is_actionable_and_keeps_reader_alive() {
     let fixture = copy_core_fixture("malformed-chapter");
     let doc = fixture.join("doc");
