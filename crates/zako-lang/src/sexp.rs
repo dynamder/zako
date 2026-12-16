@@ -22,6 +22,8 @@ pub struct ParseState {
     pub in_string: bool,
     /// Point is inside a line/block/datum comment.
     pub in_comment: bool,
+    /// Point is inside a block comment that never closes.
+    pub unterminated_comment: bool,
     /// Complete datums after the head of the innermost list.
     pub arg_index: usize,
     /// Char position of the first argument after the head, if any.
@@ -39,7 +41,7 @@ pub fn parse_state(tree: &Tree, text: &str, char_pos: CharPos) -> ParseState {
         return ParseState::default();
     };
 
-    let (in_string, in_comment) = literal_context(node, byte);
+    let (in_string, in_comment, unterminated_comment) = literal_context(text, node, byte);
     let containers: Vec<Node> = ancestors_from(node)
         .into_iter()
         .filter(|node| {
@@ -54,6 +56,7 @@ pub fn parse_state(tree: &Tree, text: &str, char_pos: CharPos) -> ParseState {
             .map(|node| char_of(text, BytePos::new(node.start_byte()))),
         in_string,
         in_comment,
+        unterminated_comment,
         ..ParseState::default()
     };
 
@@ -102,12 +105,38 @@ pub fn scan_sexps(tree: &Tree, text: &str, from: CharPos, count: isize) -> Optio
     Some(char_of(text, byte))
 }
 
+/// Start of the next form at or after `from`, skipping whitespace and comments.
+pub fn form_start(tree: &Tree, text: &str, from: CharPos) -> Option<CharPos> {
+    let root = tree.root_node();
+    let byte = byte_of(text, from).min(BytePos::new(root.end_byte()));
+    next_form(root, byte).map(|node| char_of(text, BytePos::new(node.start_byte())))
+}
+
+/// Whether a standalone Scheme text ends with an unfinished form, string or
+/// block comment.
+pub fn text_incomplete(text: &str) -> bool {
+    let profile = crate::scheme::profile();
+    let Ok(mut document) = crate::parse::Document::new(profile.grammar.language(), profile.id)
+    else {
+        return true;
+    };
+    let Ok(tree) = document.reparse(text, 1).cloned() else {
+        return true;
+    };
+    if tree.root_node().has_error() {
+        return true;
+    }
+    let end = CharPos::new(text.chars().count());
+    let state = parse_state(&tree, text, end);
+    state.depth > 0 || state.in_string || state.unterminated_comment
+}
+
 /// Matching delimiter for `pos`, or `None`.
 pub fn matching_paren(tree: &Tree, text: &str, char_pos: CharPos) -> Option<CharPos> {
     let root = tree.root_node();
     let byte = byte_of(text, char_pos).min(BytePos::new(root.end_byte()));
     let node = deepest_named(root, byte)?;
-    let (in_string, in_comment) = literal_context(node, byte);
+    let (in_string, in_comment, _) = literal_context(text, node, byte);
     if in_string || in_comment {
         return None;
     }
@@ -224,21 +253,29 @@ fn ancestors_from(node: Node<'_>) -> Vec<Node<'_>> {
     ancestors
 }
 
-fn literal_context(node: Node<'_>, byte: BytePos) -> (bool, bool) {
+fn literal_context(text: &str, node: Node<'_>, byte: BytePos) -> (bool, bool, bool) {
     for ancestor in ancestors_from(node) {
         match ancestor.kind() {
             "string" if ancestor.start_byte() < byte.get() && byte.get() < ancestor.end_byte() => {
-                return (true, false);
+                return (true, false, false);
             }
             "comment"
                 if ancestor.start_byte() < byte.get() && byte.get() <= ancestor.end_byte() =>
             {
-                return (false, true);
+                return (false, true, false);
             }
-            "block_comment" | "sexp_comment" | "directive"
+            "block_comment"
+                if ancestor.start_byte() < byte.get() && byte.get() <= ancestor.end_byte() =>
+            {
+                let closed = block_comment_closed(ancestor, text);
+                if byte.get() < ancestor.end_byte() || !closed {
+                    return (false, true, !closed);
+                }
+            }
+            "sexp_comment" | "directive"
                 if ancestor.start_byte() < byte.get() && byte.get() < ancestor.end_byte() =>
             {
-                return (false, true);
+                return (false, true, false);
             }
             _ => {}
         }
@@ -250,16 +287,39 @@ fn literal_context(node: Node<'_>, byte: BytePos) -> (bool, bool) {
             let mut block_closes = Vec::new();
             collect_error_tokens(ancestor, &mut quotes, &mut block_opens, &mut block_closes);
             if quotes.iter().filter(|start| **start < byte).count() % 2 == 1 {
-                return (true, false);
+                return (true, false, false);
             }
             let opened = block_opens.iter().filter(|start| **start < byte).count();
             let closed = block_closes.iter().filter(|start| **start < byte).count();
             if opened > closed {
-                return (false, true);
+                return (false, true, true);
             }
         }
     }
-    (false, false)
+    (false, false, false)
+}
+
+fn block_comment_closed(node: Node<'_>, text: &str) -> bool {
+    let Some(fragment) = text.get(node.byte_range()) else {
+        return false;
+    };
+    let bytes = fragment.as_bytes();
+    let mut depth: usize = 0;
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        match &bytes[index..index + 2] {
+            b"#|" => {
+                depth += 1;
+                index += 2;
+            }
+            b"|#" => {
+                depth = depth.saturating_sub(1);
+                index += 2;
+            }
+            _ => index += 1,
+        }
+    }
+    depth == 0
 }
 
 fn collect_error_tokens(
@@ -305,7 +365,7 @@ fn next_form(node: Node<'_>, byte: BytePos) -> Option<Node<'_>> {
         }
         return Some(child);
     }
-    if node.start_byte() < byte.get() && byte.get() < node.end_byte() {
+    if node.kind() != "program" && node.start_byte() < byte.get() && byte.get() < node.end_byte() {
         return Some(node);
     }
     None
@@ -452,6 +512,20 @@ mod tests {
         let text = "(foo ; abc";
         let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
         assert!(state.in_comment);
+        assert!(!state.unterminated_comment);
+    }
+
+    #[test]
+    fn detects_unterminated_block_comment_at_eof() {
+        let text = "#| unfinished";
+        let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
+        assert!(state.in_comment);
+        assert!(state.unterminated_comment);
+
+        let text = "#| closed |#";
+        let state = parse_state(&parse_tree(text), text, CharPos::new(text.chars().count()));
+        assert!(!state.in_comment);
+        assert!(!state.unterminated_comment);
     }
 
     #[test]
@@ -582,5 +656,63 @@ mod tests {
         assert!(check_parens(&parse_tree(text), text).is_ok());
         let text = "#; (dead) (live)";
         assert!(check_parens(&parse_tree(text), text).is_ok());
+    }
+
+    #[test]
+    fn datum_comment_with_block_text_is_complete_at_eof() {
+        let text = "#;(foo \"#|\")";
+        let tree = parse_tree(text);
+        let end = CharPos::new(text.chars().count());
+        let state = parse_state(&tree, text, end);
+        assert!(!state.in_comment);
+        assert!(!state.unterminated_comment);
+
+        let state = parse_state(&tree, text, at(text, "foo"));
+        assert!(state.in_comment);
+        assert!(!state.unterminated_comment);
+    }
+
+    #[test]
+    fn directive_is_complete_at_eof() {
+        let text = "#!fold-case";
+        let tree = parse_tree(text);
+        let end = CharPos::new(text.chars().count());
+        let state = parse_state(&tree, text, end);
+        assert!(!state.in_comment);
+        assert!(!state.unterminated_comment);
+    }
+
+    #[test]
+    fn scan_sexps_stops_before_trailing_comment() {
+        let text = "(define a 1)\n#;(foo \"#|\")";
+        let tree = parse_tree(text);
+        let first_end = CharPos::new(text.find('\n').unwrap());
+        assert_eq!(scan_sexps(&tree, text, CharPos::new(0), 1), Some(first_end));
+        assert_eq!(scan_sexps(&tree, text, first_end, 1), None);
+    }
+
+    #[test]
+    fn form_start_skips_whitespace_and_comments() {
+        let text = ";; lead\n#| block |#\n  #;(dead) (a b)";
+        let tree = parse_tree(text);
+        assert_eq!(
+            form_start(&tree, text, CharPos::new(0)),
+            Some(at(text, "(a b)"))
+        );
+        assert_eq!(
+            form_start(&tree, text, CharPos::new(text.chars().count())),
+            None
+        );
+    }
+
+    #[test]
+    fn text_incomplete_requires_unfinished_syntax() {
+        assert!(text_incomplete("#| unfinished"));
+        assert!(!text_incomplete("#| closed |#"));
+        assert!(!text_incomplete(";; note\n"));
+        assert!(text_incomplete("(define x"));
+        assert!(text_incomplete("\"abc"));
+        assert!(text_incomplete("#;"));
+        assert!(!text_incomplete("#;(foo \"#|\")"));
     }
 }

@@ -179,6 +179,20 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             })
         }
     });
+    prim(engine, &rt, "%virtual-source-range", |rt| {
+        move |buffer: usize, id: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let id = span_id(id)?;
+            let editor = rt.editor.lock();
+            let target = editor.buffer(buffer).map_err(core_err)?;
+            let span = target.span(id).ok_or_else(|| err("no such virtual span"))?;
+            let start = target
+                .source_of_display(span.range.start)
+                .ok_or_else(|| err("virtual span has no source position"))?;
+            let end = start.get() + span.source_len();
+            Ok(vector(vec![n(start.get()), n(end)]))
+        }
+    });
     prim(engine, &rt, "%virtual-span-at", |rt| {
         move |buffer: i64, pos: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;

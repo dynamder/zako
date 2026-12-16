@@ -157,11 +157,14 @@ pub enum VirtualAccess {
   这条规则。
 - **Real 删除**：Real 文本不含任何 span 字符。删一个 grapheme 是单个 display
   区间；kill-word / kill-line / region 删除可能跨过 span，要拆成多段 display 删除
-  分别执行。被删的是 source 文本，span 内容不变，后续 span 左移。
+  分别执行。被删的是 source 文本，span 内容不变，后续 span 左移；例外是删除区间
+  覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖），纯 fold
+  的 span 和 hidden 原文会一起删除，避免留下零宽 hidden span。
 - **Virtual(s) 删除**：只收缩 span 文本；Insert 变空后保留空壳供 undo，provider
   负责回收。
-- **Replace**：Real 文本里没有替身字符，所以 Real 编辑永远不会删掉 Replace span；
-  Virtual 编辑只改替身。只有 provider 的 `%virtual-remove` 能让 hidden 回到 display。
+- **Replace**：Real 文本里没有替身字符，所以 Real 编辑不会删掉非空 Replace span；
+  纯 fold 在 Real 删除跨过其 gap 时按上一条整体删除。Virtual 编辑只改替身。只有
+  provider 的 `%virtual-remove` 能让 hidden 回到 display。
 
 由此，用户编辑**不可能**触及另一个 region 的内容；只读检查只发生在 Virtual(s) 的
 编辑上，Real 编辑不经过 span 文本。`apply_edits` 是唯一例外：LSP 的 source range
@@ -367,6 +370,7 @@ struct RoutedEdit {
 (%virtual-remove  buffer id) -> bool          ; Replace 恢复 hidden，Insert 直接删除
 (%virtual-policy! buffer id editable enterable)
 (%virtual-text    buffer id) -> string
+(%virtual-source-range buffer id) -> #(source-start source-end)
 (%virtual-span-at buffer pos) -> id | #f
 (%source-text     buffer) -> string
 (%source-pos      buffer display-pos) -> integer | #f
@@ -384,6 +388,8 @@ struct RoutedEdit {
   替身上被用户编辑过的文本会随 restore 丢弃，provider 需要保留的话应在移除前
   用 `%virtual-text` 读回。discard 作为独立的后续原语，需要单独设计
   undo/持久化语义。
+- `%virtual-source-range` 返回 span 在 source 投影里的区间：`Replace` 是 hidden
+  的起点和长度，`Insert` 是零宽插入点。
 - `%virtual-span-at` 只回答“这个 display 位置在哪个 span 里”；region 状态由
   `%point-region` 单独回答。
 
@@ -404,7 +410,9 @@ struct RoutedEdit {
 
 - `start` / `end` 是 display 位置；`%region-substring` / `%delete-region!` 只取
   这两个位置之间属于该 region 的文本：Real 跳过其他 span，Virtual 限定在 span 内。
-  两端必须同属该 region，否则报 `RegionMismatch`。
+  Real 删除覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖）
+  会连同该 fold 及 hidden 原文一起删除。两端必须同属该 region，否则报
+  `RegionMismatch`。
 - `%buffer-insert!` / `%buffer-delete!` 保留为 display 空间的 raw 操作，供 LSP、
   provider 和 undo 使用；交互命令（self-insert、Backspace、C-d、C-k、C-w、
   delete-region、yank）改用 `%insert-region!` / `%delete-region!`，从原语层面

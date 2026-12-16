@@ -157,8 +157,8 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - native 注册统一走 `native::register::prim(engine, &runtime, "名字", |rt| move |..| ..)`：
   每个闭包拿到自己的 `Arc<Runtime>` clone，不再手写 `let rt = rt.clone()`。
 - `eval` 可以定义全局变量/函数；`load` 会重新执行文件，热重载成立。
-- 没有 `read-string`；用 `(read (open-input-string s))`。`eval-last-sexp` 还需一个
-  “取 point 前一个 sexp”的扫描器。
+- 没有 `read-string`；`eval-last-sexp` 从语法树取 point 前一个 datum 的源码再
+  用 `eval-string` 求值，不完整输入报 `Unexpected EOF` 且不污染 reader。
 - `load` 错误有 file:line/列/代码片段；`eval` 错误没有 source span。scratch 报错
   显示 `at *scratch*` + error；文件/包走 `load`。
 - 启动：release `Engine::new()` 约 122–130ms；debug 约 1.35s。v1 整体启动预算先按
@@ -461,7 +461,7 @@ crossterm 在 raw 模式下对字节的改写：
 - hook 建议存 symbol；lambda 需要手动 remove/add。
 - `load-file` 用 Steel `load`，重新执行；实测同一文件改完再 load，定义会更新。
 - `define-package` / `unload-feature` 尚未实现，热重载目前只覆盖命令和 keymap。
-- `eval-last-sexp` 用 `read` + `open-input-string`；错误显示 `at *scratch*`。
+- `eval-last-sexp` 用 `eval-string`；错误显示 `Eval error at line N: ...`。
 
 ## 7. Crate 布局
 

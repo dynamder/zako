@@ -850,8 +850,32 @@ impl Buffer {
                 if self.spans.contains_strictly(start) || self.spans.contains_strictly(end) {
                     return Err(CoreError::RegionMismatch);
                 }
+                let end_reaches_end = end == self.end();
+                let folds: Vec<SpanId> = self
+                    .spans
+                    .iter()
+                    .filter(|span| {
+                        span.range.is_empty()
+                            && matches!(span.kind, SpanKind::Replace { .. })
+                            && start <= span.range.start
+                            && (span.range.start < end
+                                || (end_reaches_end && span.range.start == end))
+                    })
+                    .map(|span| span.id)
+                    .collect();
+                let mut extended_end = end;
+                for id in folds {
+                    let hidden_len = self
+                        .spans
+                        .get(id)
+                        .and_then(|span| span.kind.hidden())
+                        .map(|hidden| hidden.chars().count())
+                        .unwrap_or(0);
+                    self.remove_span(id)?;
+                    extended_end += hidden_len;
+                }
                 let segments: Vec<DeleteSegment> = self
-                    .delete_segments(start, end)?
+                    .delete_segments(start, extended_end)?
                     .into_iter()
                     .filter(|segment| matches!(segment.target, SegmentTarget::Source { .. }))
                     .collect();
@@ -2755,6 +2779,71 @@ mod tests {
         buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "abXYcd");
         assert_eq!(buffer.source_text(), "abcd");
+    }
+
+    #[test]
+    fn real_region_delete_removes_pure_fold_and_hidden_source() {
+        let mut buffer = Buffer::from_text("t", "abcde");
+        buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(3),
+                "",
+                None,
+                VirtualAccess::ReadOnly { enterable: true },
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "ade");
+        assert_eq!(buffer.source_text(), "abcde");
+        buffer.set_point(p(0));
+
+        buffer.delete_region(p(0), p(3), Region::Real).unwrap();
+        assert_eq!(buffer.text(), "");
+        assert_eq!(buffer.source_text(), "");
+        assert_eq!(buffer.spans.len(), 0);
+        assert!(buffer.modified);
+    }
+
+    #[test]
+    fn real_region_delete_removes_fold_at_the_buffer_end() {
+        let mut buffer = Buffer::from_text("t", "abc");
+        buffer
+            .add_replace_span(
+                SourcePos::new(2),
+                SourcePos::new(3),
+                "",
+                None,
+                VirtualAccess::ReadOnly { enterable: true },
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "ab");
+        buffer.set_point(p(0));
+
+        buffer.delete_region(p(0), p(2), Region::Real).unwrap();
+        assert_eq!(buffer.text(), "");
+        assert_eq!(buffer.source_text(), "");
+        assert_eq!(buffer.spans.len(), 0);
+    }
+
+    #[test]
+    fn real_region_delete_keeps_fold_outside_the_range() {
+        let mut buffer = Buffer::from_text("t", "abcde");
+        buffer
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(2),
+                "",
+                None,
+                VirtualAccess::ReadOnly { enterable: true },
+            )
+            .unwrap();
+        assert_eq!(buffer.text(), "acde");
+        buffer.set_point(p(2));
+
+        buffer.delete_region(p(2), p(4), Region::Real).unwrap();
+        assert_eq!(buffer.text(), "ac");
+        assert_eq!(buffer.source_text(), "abc");
+        assert_eq!(buffer.spans.len(), 1);
     }
 
     #[test]

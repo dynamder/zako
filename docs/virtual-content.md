@@ -84,6 +84,12 @@
   没有左侧优先或重力规则。
 - `C-k` / `C-w` / `M-w` / `delete-region` 也 region 局部；mark 记录
   `(point, region)`，mark 与 point 不在同一 region 时报错，不做跨层选区。
+  `delete-region` 按当前 region 走 `%delete-region!`，不再 raw 删除 display
+  文本：Real 删除会跳过多字符 span，但删除区间覆盖纯 fold 的 gap 时（起点算覆盖；
+  终点仅在删除到 buffer 末尾时算覆盖）会把该 span 及其 hidden 原文一起删除，因此
+  不会留下零宽 hidden span。`kill-sexp`
+  在 source 坐标上扫描 sexp 并删除范围内完整的 span（含 `Replace` 的 hidden 和
+  纯 fold），只部分覆盖 span 时拒绝。
 - 跨层复制/删除当前不支持：先 `C-c v` 切到另一层再操作。这是明确限制。
 - Virtual 只读 → 编辑报错（echo），文本不变；不可进入 span 无法成为 region，
   所以 Real 编辑只会跳过它，不会误删。

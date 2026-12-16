@@ -1,0 +1,22 @@
+;;; Deleting real text over a pure fold removes its hidden source and span.
+
+(test-start "delete-region-pure-fold")
+
+(let ((buffer (get-buffer-create "delete-pure-fold")))
+  (set-buffer buffer)
+  (%buffer-set-text! buffer "(a (b c) d)")
+  (scm-mode)
+  (%virtual-replace buffer 3 8 "" "fold" #f #t)
+  (check "folded display" "(a  d)" (buffer-text buffer))
+  (check "folded source" "(a (b c) d)" (source-text buffer))
+  (goto-char 0)
+  (delete-region 0 (point-max))
+  (check "display cleared" "" (buffer-text buffer))
+  (check "hidden source cleared" "" (source-text buffer))
+  (check "fold span removed" 0 (vector-length (virtual-spans buffer)))
+  (let ((path (string-append (test-dir "delete-pure-fold") "saved.scm")))
+    (set-buffer-file-name! buffer path)
+    (set-buffer-modified! buffer #t)
+    (save-current-buffer)
+    (check "saved file is empty" "" (file-text path)))
+  (kill-buffer-object buffer))
