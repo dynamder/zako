@@ -39,8 +39,9 @@ display 中，所以两份存储互补，不是全文复制。
 
 不 fork ropey：ropey 的 chunk 是存储结构，把 tag 塞进去需要按区间切 chunk，
 等于长期维护一个 fork；tag 只是本功能使用。标准做法是文本 + 侧表，和现有
-`OverlaySet` / `MarkerSet` 同构。真的需要成千上万个 span 时，把侧表换成
-interval tree，`VirtualSet` 的接口不变。
+`OverlaySet` / `MarkerSet` 同构。`VirtualSet` 用分块有序数组和惰性绝对坐标快照，
+`OverlaySet` 用增量排序块和惰性 max-end 线段树；两者都把排序与索引重建移出常规
+编辑路径，查询按区间二分/剪枝，接口保持稳定。
 
 ## 3. 数据结构
 
@@ -111,6 +112,31 @@ pub enum VirtualAccess {
   `Replace` 可以在同一 display gap 按 source 顺序共存（Real 删除夹在它们之间的
   文本时会合并到同一 gap）；同一 start 上，空 span 排在非空 span 之前。
 - id 单调递增、不复用；删除后的 id 视为不存在。
+- 空的 `Insert` 不放在可见有序表里，而是单独存在 `VirtualSet.tombstones`；它们不参与
+  `iter`、`len`、source 投影、坐标映射和冲突校验，只在按 id 查询/删除/undo 恢复时
+  出现。可见 span 的块内用相对坐标加 chunk shift，全部后缀平移只改全局
+  `global_shift`（O(1)）；chunk 保存每个 span 的 display 长度减 source 长度的累计前缀
+  `source_prefix`/prefix（span 插入删除只重算所在 chunk，免去全表后缀更新），快照里
+  的 prefix 等价于每个 span 之前的累计 display-minus-source 长度，用于
+  source_of_display 与 source 投影。
+- `VirtualSet` 的可见有序表按 (start, 空 span 在前) 分成 256 项左右的块（超过 512
+  拆分）；两端/固定 gap 插入只改动首尾块与区块偏移，逆序插入退化为每项 O(chunk +
+  chunk 数)，整体近线性。通用删除/虚拟 span 扩张仍会重建有序块（O(n)）；按区间查询
+  `span_at`/`strictly_containing`/`overlapping`/`boundary_spans` 在快照上有序二分
+  （O(log n + k)），`iter`/`get`/`remove` 仍按顺序或 id 线性查找。绝对坐标快照
+  `SpanSnapshot` 由 `OnceLock` 惰性构建，任何 span/坐标变更只失效快照，不在热查询
+  路径复制全表；`iter`/`get` 返回快照里的引用。
+- `OverlaySet` 的 `items` 保持插入（paint）顺序；另维护按 start 排序的 `SortedOrder`
+  块索引：`add` 用块内二分插入 + 拆分（不再全量排序），`remove` 修正块内下标，
+  `after_insert`/`after_delete` 的坐标变换单调，排序块保持不变。查询索引
+  `OverlayIndex` 在第一次非稠密区间查询时构建静态 start 顺序并惰性建立 max-end
+  线段树，任何增删/文本变更只 O(1) 失效该索引，下一次冷帧重建 O(n)（不再排序）并在
+  需要时构建线段树；整段覆盖或稠密命中走 paint 顺序快路径，跳过排序与线段树遍历。
+  单次区间查询 O(log n + k)，返回结果保持 paint/id 顺序；100k sparse 暖帧和首帧均在
+  16ms 预算内。
+- 渲染时 `build_lines` 对可见视口只查一次 overlay 区间，用反向 paint 的并查集在
+  视口字符网格上一次写入每个位置最顶层 overlay face，再交给 `render_line` 按 cell
+  合成 face；避免逐行查询/排序和逐条 overlay 重复覆盖同一 cell。
 
 ### 3.1 编辑与区间调整
 
@@ -288,6 +314,9 @@ struct RoutedEdit {
 - span 的 face 作为 `render_line` 的一个额外层。绘制顺序：
   base → span face → highlight → diagnostics → overlays（后画覆盖先画）。
   虚拟文本通常没有语法高亮，所以实际效果就是 span face；诊断和 isearch 仍能覆盖它。
+- overlay 的可见视口查询与顶层 face 计算集中在 `build_lines`：视口字符网格记录每个
+  字符被最后绘制的 overlay face（并查集跳过已赋值位置），`render_line` 只按 cell
+  取网格里的 face；同一 cell 多字符取 id 最大的 overlay 覆盖结果。
 - 默认主题的 `virtual` / `fold` face 带背景色，用背景（而不只是前景或斜体）把
   虚拟内容和真实文本区分开；face 本身仍由 Scheme 在 `lisp/core/faces.scm` 定义，
   渲染器不特判 span。

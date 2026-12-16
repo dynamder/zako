@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
-use zako_core::overlay::Overlay;
 use zako_core::pos::{
     BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, SourcePos, SourceRange,
 };
@@ -201,18 +200,62 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
         .flatten()
         .and_then(|_| buffer.region())
         .map(|(start, end)| (start.get(), end.get()));
+    let bounds: Vec<Option<(CharPos, CharPos)>> = (0..rows)
+        .map(|row| {
+            let line_index = start_line + row;
+            (line_index < buffer.line_count()).then(|| buffer.line_bounds(line_index))
+        })
+        .collect();
+    let viewport =
+        bounds
+            .iter()
+            .flatten()
+            .fold(None::<(CharPos, CharPos)>, |acc, &(start, end)| {
+                Some(match acc {
+                    Some((first, last)) => (first.min(start), last.max(end)),
+                    None => (start, end),
+                })
+            });
+    let overlay_start = viewport.map(|(start, _)| start).unwrap_or(CharPos::ZERO);
+    let mut overlay_grid: Vec<Option<(u32, u16)>> = Vec::new();
+    if let Some((viewport_start, viewport_end)) = viewport
+        && viewport_start < viewport_end
+    {
+        let overlays = buffer.overlays.overlapping(viewport_start, viewport_end);
+        if !overlays.is_empty() {
+            let span = viewport_end - viewport_start;
+            overlay_grid = vec![None; span];
+            let mut next_cell: Vec<usize> = (0..=span).collect();
+            let grid_start = viewport_start.get();
+            let grid_end = viewport_end.get();
+            for overlay in overlays.iter().rev() {
+                if dsu_find(&mut next_cell, 0) >= span {
+                    break;
+                }
+                let clip_start = overlay.start.get().max(grid_start);
+                let clip_end = overlay.end.get().min(grid_end);
+                if clip_start >= clip_end {
+                    continue;
+                }
+                let mut index = dsu_find(&mut next_cell, clip_start - grid_start);
+                let end = clip_end - grid_start;
+                while index < end {
+                    overlay_grid[index] = Some((overlay.id, overlay.face));
+                    next_cell[index] = dsu_find(&mut next_cell, index + 1);
+                    index = dsu_find(&mut next_cell, index);
+                }
+            }
+        }
+    }
     let mut lines = Vec::with_capacity(rows);
 
     for row in 0..rows {
-        let line_index = start_line + row;
-        let (text, faces, region) = if line_index < buffer.line_count() {
-            let (start, end) = buffer.line_bounds(line_index);
+        let (text, faces, region) = if let Some((start, end)) = bounds[row] {
             let region = selection.and_then(|(region_start, region_end)| {
                 let start = region_start.max(start.get());
                 let end = region_end.min(end.get());
                 (start < end).then_some(start..end)
             });
-            let overlays = buffer.overlays.overlapping(start, end);
             let segments = line_source_segments(buffer, start, end);
             let mut highlight = Vec::new();
             if let (Some(bounds), Some(layer)) =
@@ -241,7 +284,8 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                 span_faces: &span_faces,
                 highlight: &highlight,
                 diagnostics: &diagnostics,
-                overlays: &overlays,
+                overlay_grid: &overlay_grid,
+                overlay_grid_start: overlay_start,
                 region,
                 hscroll: window.hscroll().get(),
                 width,
@@ -272,7 +316,8 @@ struct LineRender<'a> {
     span_faces: &'a [DisplayRun],
     highlight: &'a [DisplayRun],
     diagnostics: &'a [DisplayRun],
-    overlays: &'a [Overlay],
+    overlay_grid: &'a [Option<(u32, u16)>],
+    overlay_grid_start: CharPos,
     region: Option<std::ops::Range<usize>>,
     hscroll: usize,
     width: usize,
@@ -294,7 +339,8 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>, Option<CellRange>
         span_faces,
         highlight,
         diagnostics,
-        overlays,
+        overlay_grid,
+        overlay_grid_start,
         region,
         hscroll,
         width,
@@ -358,13 +404,13 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>, Option<CellRange>
             && span_faces.is_empty()
             && highlight.is_empty()
             && diagnostics.is_empty()
-            && overlays.is_empty())
+            && overlay_grid.is_empty())
     {
         return (out, Vec::new(), region_cells);
     }
 
     let mut faces = vec![None; cell_cursor];
-    let layers = span_faces
+    let base_layers = span_faces
         .iter()
         .map(|run| (run.start.get()..run.end.get(), run.face))
         .chain(
@@ -376,17 +422,41 @@ fn render_line(line: LineRender<'_>) -> (String, Vec<FaceRun>, Option<CellRange>
             diagnostics
                 .iter()
                 .map(|run| (run.start.get()..run.end.get(), run.face)),
-        )
-        .chain(
-            overlays
-                .iter()
-                .map(|overlay| (overlay.start.get()..overlay.end.get(), FaceId(overlay.face))),
         );
-    for (buffer, face) in layers {
+    for (buffer, face) in base_layers {
         paint_cells(&mut faces, &cells, buffer, face);
+    }
+    if !overlay_grid.is_empty() {
+        let grid_start = overlay_grid_start.get();
+        for cell in &cells {
+            let start = cell.buffer.start.saturating_sub(grid_start);
+            let end = (cell.buffer.end.saturating_sub(grid_start)).min(overlay_grid.len());
+            if start >= end {
+                continue;
+            }
+            let mut best: Option<(u32, u16)> = None;
+            for entry in &overlay_grid[start..end] {
+                if let Some(value) = entry
+                    && best.is_none_or(|(best_id, _)| value.0 > best_id)
+                {
+                    best = Some(*value);
+                }
+            }
+            if let Some((_, face)) = best {
+                faces[cell.cells.clone()].fill(Some(FaceId(face)));
+            }
+        }
     }
 
     (out, face_runs(&cells, &faces), region_cells)
+}
+
+fn dsu_find(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        parent[index] = parent[parent[index]];
+        index = parent[index];
+    }
+    index
 }
 
 /// Cell span covered by a buffer-char selection range on this line.
