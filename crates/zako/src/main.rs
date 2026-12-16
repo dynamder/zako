@@ -63,6 +63,7 @@ fn run_batch(core_dir: Option<PathBuf>, options: BatchOptions) -> Result<(), Str
         init: options.init,
         script: options.script,
         open_file: None,
+        size: options.size,
         extensions: extensions(),
     })?;
     print_outcome(&outcome, &options.output);
@@ -208,7 +209,7 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
         return result;
     }
 
-    let session = start_session(options.file, None, core_dir, (80, 24), ClientRole::Cli)?;
+    let session = start_session(options.file, None, core_dir, options.size, ClientRole::Cli)?;
     let result = cli::run(session.client.clone());
     session.shutdown();
     let owner_result = session
@@ -266,9 +267,14 @@ fn one_shot_result(
             },
         ),
         OneShotAction::Load(paths) => {
-            for path in paths {
-                zako_lisp::engine::ensure_file_depth(path)?;
-            }
+            let paths = paths
+                .iter()
+                .map(|path| {
+                    zako_lisp::engine::ensure_file_depth(path)?;
+                    std::path::absolute(path)
+                        .map_err(|error| format!("{}: {error}", path.display()))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             let loads = paths
                 .iter()
                 .map(|path| {
@@ -385,6 +391,7 @@ struct TuiOptions {
 #[derive(Debug, PartialEq, Eq)]
 struct CliOptions {
     file: Option<PathBuf>,
+    size: (u16, u16),
     connect: bool,
 }
 
@@ -409,6 +416,7 @@ enum OneShotAction {
 struct BatchOptions {
     script: PathBuf,
     init: Option<PathBuf>,
+    size: (u16, u16),
     output: HeadlessOutput,
 }
 
@@ -568,6 +576,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             core_dir: raw.core_dir,
             mode: Mode::Cli(CliOptions {
                 file: raw.file,
+                size: raw.size.unwrap_or((80, 24)),
                 connect: raw.connect,
             }),
         }));
@@ -585,6 +594,7 @@ fn parse_args(args: &[String]) -> Result<Invocation, CliError> {
             mode: Mode::Batch(BatchOptions {
                 script,
                 init: raw.init,
+                size: raw.size.unwrap_or((80, 24)),
                 output,
             }),
         }));
@@ -856,6 +866,7 @@ mod tests {
             mode(&["--cli", "notes.scm"]),
             Mode::Cli(CliOptions {
                 file: Some(PathBuf::from("notes.scm")),
+                size: (80, 24),
                 connect: false,
             })
         );
@@ -867,6 +878,18 @@ mod tests {
             parse(&["--cli", "--dump-frame"]),
             Err(CliError::CliTakesNoOption("--dump-frame/--dump-buffer"))
         );
+    }
+
+    #[test]
+    fn size_is_carried_by_headless_modes() {
+        let Mode::Cli(cli) = mode(&["--cli", "--size", "120x40"]) else {
+            panic!("expected cli");
+        };
+        assert_eq!(cli.size, (120, 40));
+        let Mode::Batch(batch) = mode(&["--batch", "t.scm", "--size", "120x40"]) else {
+            panic!("expected batch");
+        };
+        assert_eq!(batch.size, (120, 40));
     }
 
     #[test]

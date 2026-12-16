@@ -11,10 +11,9 @@ use std::time::{Duration, Instant};
 
 use zako_protocol::{
     Client, ClientEnvelope, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage,
-    SessionId,
 };
 
-use crate::issues_support::{root, run_command_with_timeout};
+use crate::issues_support::root;
 use crate::support;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,10 +46,15 @@ pub struct TestDaemon {
     pub child: Child,
     pub endpoint: String,
     pub log_path: PathBuf,
+    home: PathBuf,
 }
 
 impl TestDaemon {
     pub fn start(cwd: &Path, label: &str) -> Self {
+        Self::start_with_env(cwd, label, &[])
+    }
+
+    pub fn start_with_env(cwd: &Path, label: &str, envs: &[(&str, String)]) -> Self {
         let logs = root().join("target/issues-logs");
         fs::create_dir_all(&logs).expect("create issues log dir");
         let log_path = logs.join(format!("daemon-{label}-{}.log", std::process::id()));
@@ -64,6 +68,10 @@ impl TestDaemon {
             .stdout(Stdio::null())
             .stderr(stderr);
         isolate(&mut command, label);
+        let home = isolated_home(label);
+        for (key, value) in envs {
+            command.env(key, value);
+        }
         let mut child = command.spawn().expect("spawn daemon");
 
         let deadline = Instant::now() + START_TIMEOUT;
@@ -79,6 +87,7 @@ impl TestDaemon {
                     child,
                     endpoint,
                     log_path,
+                    home,
                 };
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -125,6 +134,7 @@ impl Drop for TestDaemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.home);
     }
 }
 

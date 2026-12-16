@@ -30,33 +30,37 @@
 
 ;; The only blocking point in the editor: skip async events (dispatching them)
 ;; until real input arrives, so background work never starves the keyboard.
-(define (next-event)
-  (let loop ((event (%next-event)))
-    (if (string=? (vector-ref event 0) "async")
-        (begin
-          (dispatch-async! (vector-ref event 1) (vector-ref event 2))
-          ;; Async work can change the buffer; refresh before the next check
-          ;; or commit sees the cached mode-line text.
-          (refresh-modelines)
-          (loop (%next-event)))
-        event)))
-
-;; CLI / AI eval requests. The eval runs in the client's private context
-;; buffer; the request id stays in the runtime and the result is sent back
-;; through the transport.
-(on-async 'zako-client/eval
-  (lambda (source)
-    ;; A C-g can unwind before the matching eval starts; the owner replies to
-    ;; the pending request and leaves a stale async event behind. Ignore it.
-    (if (%client-eval-begin!)
-        (with-handler
-          (lambda (error)
-            (%client-eval-failed! (value->string error))
-            (%client-eval-end!))
-          (begin
-            (%client-eval-result! (value->string (eval-string source)))
-            (%client-eval-end!)))
-        #f)))
+;; Client eval lifecycle primitives live only in this closure; the names are
+;; scrubbed from the global environment after the core loads.
+(define next-event
+  (let ((begin-eval %client-eval-begin!)
+        (end-eval %client-eval-end!)
+        (result-eval %client-eval-result!)
+        (failed-eval %client-eval-failed!))
+    (define (run-client-eval! token)
+      (let ((source (with-handler (lambda (error) #f) (begin-eval token))))
+        (if source
+            (with-handler
+              (lambda (error)
+                (failed-eval token (value->string error))
+                (end-eval token))
+              (begin
+                (result-eval token (value->string (eval-string source)))
+                (end-eval token)))
+            #f)))
+    (lambda ()
+      (let loop ((event (%next-event)))
+        (if (string=? (vector-ref event 0) "async")
+            (let ((topic (vector-ref event 1))
+                  (payload (vector-ref event 2)))
+              (if (string=? topic "zako-client/eval")
+                  (run-client-eval! payload)
+                  (dispatch-async! topic payload))
+              ;; Async work can change the buffer; refresh before the next check
+              ;; or commit sees the cached mode-line text.
+              (refresh-modelines)
+              (loop (%next-event)))
+            event)))))
 
 (provide
   on-async off-async next-event dispatch-async!)

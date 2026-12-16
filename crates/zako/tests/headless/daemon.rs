@@ -67,8 +67,15 @@ fn daemon_serves_private_context_to_remote_clients() {
     assert_eq!(eval(&first, 5, "(buffer-text (current-buffer))"), "AI");
 
     let second = connect(&endpoint);
-    let visible = eval(&second, 3, "(map buffer-name (buffer-list))");
-    assert!(visible.contains(" *client-2*"), "second context: {visible}");
+    assert_eq!(
+        eval(&second, 3, "(buffer-name (current-buffer))"),
+        " *client-2*"
+    );
+    let visible = eval(&second, 6, "(map buffer-name (buffer-list))");
+    assert!(
+        !visible.contains("client-"),
+        "private contexts must not be listed: {visible}"
+    );
     assert!(!visible.contains(" *client-1*"), "private leak: {visible}");
 
     first.send(ClientMessage::Detach);

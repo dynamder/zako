@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::ids::buffer_from_u64;
 use zako_core::pos::{CharPos, CharRange, RealPos};
 use zako_core::{Bias, Buffer, Region};
 
+use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
@@ -136,10 +136,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
               query: String,
               case_sensitive: bool|
               -> Result<SteelVal, SteelErr> {
+            let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
-            let target = editor
-                .buffer(buffer_from_u64(buffer as u64))
-                .map_err(core_err)?;
+            let target = editor.buffer(id).map_err(core_err)?;
             let text = target
                 .region_substring(
                     CharPos::new(start),
@@ -166,10 +165,9 @@ fn search(
     mode: SearchMode,
     direction: Direction,
 ) -> Result<SteelVal, SteelErr> {
+    let id = visible_buffer_id(rt, buffer)?;
     let editor = rt.editor.lock();
-    let target = editor
-        .buffer(buffer_from_u64(buffer as u64))
-        .map_err(core_err)?;
+    let target = editor.buffer(id).map_err(core_err)?;
     let found = match target.point_region() {
         Region::Real => {
             let Some(from) = target.real_of_display(CharPos::new(start)) else {
@@ -270,7 +268,7 @@ fn search_all(
     mode: SearchMode,
     limit: usize,
 ) -> Result<SteelVal, SteelErr> {
-    let id = buffer_from_u64(buffer as u64);
+    let id = visible_buffer_id(rt, buffer)?;
     let editor = rt.editor.lock();
     let target = editor.buffer(id).map_err(core_err)?;
     let found: Vec<CharRange> = match target.point_region() {

@@ -7,8 +7,8 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 use serde_json::json;
 use steel::steel_vm::engine::Engine;
-use zako_core::Editor;
 use zako_core::ids::BufferId;
+use zako_core::{BufferVisibility, Editor};
 use zako_lisp::{Extension, Runtime};
 use zako_lsp::Event;
 
@@ -237,6 +237,9 @@ impl Extension for LspExtension {
                 editor.chrome.echo = Some(message.clone());
                 self.state.set_exit(message);
                 for (_, buffer) in editor.buffers_mut() {
+                    if buffer.visibility != BufferVisibility::Shared {
+                        continue;
+                    }
                     buffer
                         .diagnostics
                         .retain(|diagnostic| diagnostic.source.as_deref() != Some(&session.name));
@@ -303,6 +306,9 @@ impl LspExtension {
             let Ok(buffer) = editor.buffer(id) else {
                 continue;
             };
+            if buffer.visibility != BufferVisibility::Shared {
+                continue;
+            }
             let Some(language) = Self::language_of(runtime, buffer) else {
                 continue;
             };
@@ -325,7 +331,20 @@ impl LspExtension {
     fn detach_stale_languages(&self, editor: &mut Editor, runtime: Option<&Runtime>) {
         let bindings = self.state.bindings.lock().clone();
         for (id, entries) in bindings {
-            let Ok(buffer) = editor.buffer(id) else {
+            let buffer = editor.buffer(id).ok();
+            let shared = buffer.is_some_and(|buffer| buffer.visibility == BufferVisibility::Shared);
+            if !shared {
+                let language = buffer.and_then(|buffer| Self::language_of(runtime, buffer));
+                for binding in entries {
+                    let stale = buffer.is_none()
+                        || language.as_deref() != Some(binding.language_id.as_str());
+                    if stale {
+                        self.state.unbind(id, &binding.language_id);
+                    }
+                }
+                continue;
+            }
+            let Some(buffer) = buffer else {
                 continue;
             };
             let Some(language) = Self::language_of(runtime, buffer) else {
@@ -351,9 +370,10 @@ impl LspExtension {
                     session.queue_close(&uri);
                     continue;
                 };
-                let open = editor
-                    .buffers()
-                    .any(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()));
+                let open = editor.buffers().any(|(_, buffer)| {
+                    buffer.visibility == BufferVisibility::Shared
+                        && buffer.file.as_deref() == Some(path.as_path())
+                });
                 if !open {
                     session.queue_close(&uri);
                 }
@@ -368,6 +388,9 @@ impl LspExtension {
             let Ok(buffer) = editor.buffer(id) else {
                 continue;
             };
+            if buffer.visibility != BufferVisibility::Shared {
+                continue;
+            }
             let Some(path) = buffer.file.as_ref() else {
                 continue;
             };

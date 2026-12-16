@@ -29,6 +29,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(key_to_u64(id) as usize)
         }
     });
+    prim(engine, &rt, "%load-path-enter!", |rt| {
+        move |path: String| -> String {
+            let full = rt.resolve_load_path(&path);
+            rt.push_load_path(full.clone());
+            full.to_string_lossy().into_owned()
+        }
+    });
+    prim(engine, &rt, "%load-path-leave!", |rt| {
+        move || {
+            rt.pop_load_path();
+        }
+    });
     prim(engine, &rt, "%expand-file-name", |rt| {
         move |path: String| -> String { absolute(&path, &rt.cwd).to_string_lossy().into_owned() }
     });

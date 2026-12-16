@@ -7,6 +7,7 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::{key_to_u64, window_from_u64};
 use zako_core::pos::CharPos;
 
+use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::{core_err, n, vector};
 use crate::runtime::Runtime;
@@ -43,12 +44,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
     prim(engine, &rt, "%set-window-buffer!", |rt| {
         move |window: usize, buffer: usize| -> Result<(), SteelErr> {
+            let id = visible_buffer_id(&rt, buffer)?;
             rt.editor
                 .lock()
-                .set_window_buffer(
-                    win_of(window),
-                    zako_core::ids::buffer_from_u64(buffer as u64),
-                )
+                .set_window_buffer(win_of(window), id)
                 .map_err(core_err)
         }
     });
