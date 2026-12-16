@@ -48,7 +48,11 @@ pub(crate) fn stage_bundle(
         &stage.join("lisp"),
         &["tests"],
     )?;
-    copy_tree(&workspace.root.join("docs"), &stage.join("docs"), &[])?;
+    copy_tree(
+        &workspace.root.join("docs"),
+        &stage.join("docs"),
+        &["tmp", "assets"],
+    )?;
     for file in ["README.md", "README.zh-CN.md", "LICENSE"] {
         copy_file(&workspace.root.join(file), &stage.join(file))?;
     }
