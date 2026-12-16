@@ -8,9 +8,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::BufferId;
 use zako_core::ids::key_to_u64;
 use zako_core::pos::{CharPos, CharRange};
+use zako_core::{BufferId, BufferVisibility};
 use zako_lang::fold::FoldRange;
 use zako_lang::profile::ServerSpec;
 use zako_lang::symbol::Symbol;
@@ -25,7 +25,13 @@ use crate::session::{
 
 fn visible_buffer(rt: &Runtime, value: i64) -> Result<BufferId, SteelErr> {
     let buffer = buffer_id(value).map_err(|_| err("no such buffer"))?;
-    if !rt.buffer_visible_to_current(buffer) {
+    let shared = rt
+        .editor
+        .lock()
+        .buffer(buffer)
+        .map(|buffer| buffer.visibility == BufferVisibility::Shared)
+        .unwrap_or(false);
+    if !shared || !rt.buffer_visible_to_current(buffer) {
         return Err(err("no such buffer"));
     }
     Ok(buffer)

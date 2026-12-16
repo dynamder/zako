@@ -334,12 +334,12 @@ impl LspExtension {
             let buffer = editor.buffer(id).ok();
             let shared = buffer.is_some_and(|buffer| buffer.visibility == BufferVisibility::Shared);
             if !shared {
-                let language = buffer.and_then(|buffer| Self::language_of(runtime, buffer));
                 for binding in entries {
-                    let stale = buffer.is_none()
-                        || language.as_deref() != Some(binding.language_id.as_str());
-                    if stale {
-                        self.state.unbind(id, &binding.language_id);
+                    self.state.unbind(id, &binding.language_id);
+                    if let Some(session) = self.state.session(&binding.key)
+                        && let Some(path) = buffer.as_ref().and_then(|buffer| buffer.file.as_ref())
+                    {
+                        session.queue_close(&path_to_uri(path));
                     }
                 }
                 continue;

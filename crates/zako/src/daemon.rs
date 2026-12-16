@@ -264,6 +264,12 @@ impl Clients {
                         &envelope.body,
                     ) {
                         ReaderAction::Forward => {}
+                        ReaderAction::Detach => {
+                            let _ = outbound.send(RouteMessage::Message(ServerEnvelope {
+                                session: SessionId(0),
+                                body: ServerMessage::Detached,
+                            }));
+                        }
                         ReaderAction::Drop => continue,
                         ReaderAction::Status(message) => {
                             let _ = outbound.send(RouteMessage::Message(status_envelope(message)));
@@ -287,6 +293,7 @@ impl Clients {
                         break;
                     }
                 }
+                routes.clear_role(id);
                 let _ = requests.send(ClientEnvelope {
                     session: SessionId(0),
                     client: Some(id),
@@ -301,6 +308,7 @@ impl Clients {
 #[derive(Debug, PartialEq, Eq)]
 enum ReaderAction {
     Forward,
+    Detach,
     Drop,
     Status(String),
     Reject(String),
@@ -332,9 +340,8 @@ fn handle_reader_message(
                 },
             };
             match routes.claim_role(id, *role, attached) {
-                RoleClaim::Claimed | RoleClaim::AlreadyClaimed | RoleClaim::Unavailable => {
-                    ReaderAction::Forward
-                }
+                RoleClaim::Claimed | RoleClaim::AlreadyClaimed => ReaderAction::Forward,
+                RoleClaim::Unavailable => ReaderAction::Drop,
                 RoleClaim::TuiConflict => {
                     ReaderAction::Reject("only one TUI client is allowed".to_string())
                 }
@@ -353,7 +360,7 @@ fn handle_reader_message(
         }
         ClientMessage::Detach => {
             routes.clear_role(id);
-            ReaderAction::Forward
+            ReaderAction::Detach
         }
         // A TUI quit must unblock a spinning eval: the owner
         // cannot read its mailbox while Scheme is running.
@@ -500,7 +507,7 @@ mod tests {
                 id,
                 &ClientMessage::Detach,
             ),
-            ReaderAction::Forward
+            ReaderAction::Detach
         );
         assert_eq!(routes.role_of(id), None);
         assert_eq!(

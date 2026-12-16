@@ -696,6 +696,21 @@ fn cli_eval_cannot_quit_the_daemon_session() {
         assert_eq!(pid, daemon.pid());
     }
     assert_eq!(eval(&cli, 4, "(+ 1 2)"), "3");
+    for (id, topic, handler) in [
+        (5, "quit-async-bang", "(%quit!)"),
+        (6, "quit-async-save", "(save-buffers-and-quit \"n\" '())"),
+    ] {
+        let source = format!(
+            "(begin (on-async '{topic} (lambda (_) {handler})) \
+             (%post-async \"{topic}\" \"\") \"posted\")"
+        );
+        assert_eq!(eval(&cli, id, &source), "posted");
+        std::thread::sleep(Duration::from_millis(200));
+        let pid = zako_protocol::probe_daemon(&daemon.endpoint)
+            .expect("async quit handler must not stop the daemon");
+        assert_eq!(pid, daemon.pid());
+        assert_eq!(eval(&cli, id + 100, "(+ 1 2)"), "3");
+    }
     tui.send(ClientMessage::Quit);
     assert!(
         daemon.wait_exit(Duration::from_secs(5)),

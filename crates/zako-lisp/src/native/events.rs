@@ -13,7 +13,7 @@ use zako_protocol::QueryResult;
 
 use super::register::prim;
 use super::{err, n, s, vector};
-use crate::runtime::Runtime;
+use crate::runtime::{AsyncEvent, Runtime};
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%next-event", |rt| {
@@ -24,15 +24,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             rt.poll_extensions();
             rt.commit();
             if rt.is_quit() {
+                rt.set_task_viewer(None);
                 return Ok(event_value(&rt, InputEvent::Quit));
             }
             // Async events are dispatched before the next input event, so
             // background work that already arrived is observed first.
-            if let Ok(event) = rt.async_rx.try_recv() {
-                return Ok(event_value(&rt, event));
+            if let Ok(posted) = rt.async_rx.try_recv() {
+                return Ok(posted_event_value(&rt, posted));
             }
             while let Ok(envelope) = rt.mailbox.try_recv() {
                 if let Some(event) = rt.handle_client(envelope) {
+                    rt.set_task_viewer(None);
                     let event = if rt.is_quit() || matches!(event, InputEvent::Quit) {
                         rt.request_quit();
                         InputEvent::Quit
@@ -44,19 +46,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             }
 
             rt.waiting.store(true, Ordering::SeqCst);
-            let event = loop {
+            let (event, task_owner) = loop {
                 if rt.is_quit() {
-                    break InputEvent::Quit;
+                    break (InputEvent::Quit, None);
                 }
-                if let Ok(event) = rt.async_rx.try_recv() {
-                    break event;
+                if let Ok(posted) = rt.async_rx.try_recv() {
+                    break (posted.event, posted.task_owner);
                 }
                 select! {
                     recv(rt.async_rx) -> message => match message {
-                        Ok(event) => break event,
+                        Ok(posted) => break (posted.event, posted.task_owner),
                         Err(_) => {
                             rt.request_quit();
-                            break InputEvent::Quit;
+                            break (InputEvent::Quit, None);
                         }
                     },
                     recv(rt.mailbox) -> message => match message {
@@ -64,21 +66,22 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                             if let Some(event) = rt.handle_client(envelope) {
                                 break if rt.is_quit() || matches!(event, InputEvent::Quit) {
                                     rt.request_quit();
-                                    InputEvent::Quit
+                                    (InputEvent::Quit, None)
                                 } else {
-                                    event
+                                    (event, None)
                                 };
                             }
                         }
                         Err(_) => {
                             rt.request_quit();
-                            break InputEvent::Quit;
+                            break (InputEvent::Quit, None);
                         }
                     },
                     default(Duration::from_millis(100)) => {}
                 }
             };
             rt.waiting.store(false, Ordering::SeqCst);
+            rt.set_task_viewer(task_owner);
             let event = if rt.is_quit() || matches!(event, InputEvent::Quit) {
                 rt.request_quit();
                 InputEvent::Quit
@@ -91,6 +94,21 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%post-async", |rt| {
         move |topic: String, payload: String| {
             rt.post(topic, payload);
+        }
+    });
+    prim(engine, &rt, "%end-async-event!", |rt| {
+        move || {
+            rt.set_task_viewer(None);
+        }
+    });
+    prim(engine, &rt, "%async-scope-enter!", |rt| {
+        move || {
+            rt.enter_non_tui_scope();
+        }
+    });
+    prim(engine, &rt, "%async-scope-leave!", |rt| {
+        move || {
+            rt.leave_non_tui_scope();
         }
     });
     prim(engine, &rt, "%client-eval-begin!", |rt| {
@@ -126,6 +144,11 @@ fn eval_token(token: &str) -> Result<u64, SteelErr> {
     token
         .parse()
         .map_err(|_| err(format!("invalid eval event token: {token}")))
+}
+
+fn posted_event_value(rt: &Runtime, posted: AsyncEvent) -> SteelVal {
+    rt.set_task_viewer(posted.task_owner);
+    event_value(rt, posted.event)
 }
 
 fn event_value(rt: &Runtime, event: InputEvent) -> SteelVal {

@@ -931,13 +931,13 @@ mod tests {
         let private = editor.create_client_buffer(zako_core::ClientId(1), " *client-1*");
         {
             let buffer = editor.buffer_mut(private).unwrap();
-            buffer.set_text("secret\n");
+            buffer.set_text("secret\n").unwrap();
             buffer.file = Some(path.clone());
         }
         let shared = editor.create_buffer("private-diagnostics.scm");
         {
             let buffer = editor.buffer_mut(shared).unwrap();
-            buffer.set_text("shared\n");
+            buffer.set_text("shared\n").unwrap();
             buffer.file = Some(path.clone());
         }
 

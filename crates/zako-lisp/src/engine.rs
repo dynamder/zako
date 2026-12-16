@@ -63,6 +63,11 @@ fn scrub_client_eval_primitives(engine: &mut Engine) {
         "%client-eval-end!",
         "%client-eval-result!",
         "%client-eval-failed!",
+        "%end-async-event!",
+        "%async-scope-enter!",
+        "%async-scope-leave!",
+        "%load-path-enter!",
+        "%load-path-leave!",
     ] {
         engine.register_value(name, steel::SteelVal::Void);
     }
@@ -83,6 +88,7 @@ fn capture_raw_eval_primitives(engine: &mut Engine) -> Result<(), String> {
         ("%raw-emit-expanded-primitive", "emit-expanded"),
         ("%raw-load-expanded-primitive", "load-expanded"),
         ("%raw-engine-add-module-primitive", "Engine::add-module"),
+        ("%raw-expand-syntax-primitive", "#%expand"),
     ] {
         let value = base
             .try_get_ref(name)
@@ -115,6 +121,8 @@ fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
         ("emit-expanded", "%guarded-emit-expanded"),
         ("load-expanded", "%guarded-load-expanded"),
         ("Engine::add-module", "%guarded-engine-add-module"),
+        ("Engine::new", "%guarded-engine-new"),
+        ("#%expand", "%guarded-expand-syntax"),
     ]
     .into_iter()
     .map(|(name, guarded)| {
@@ -126,7 +134,9 @@ fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
     .collect::<Result<Vec<_>, String>>()?;
 
     for (name, value) in &bindings {
-        engine.update_value(name, value.clone());
+        if engine.update_value(name, value.clone()).is_none() {
+            engine.register_value(name, value.clone());
+        }
     }
 
     const BLOCKED_READER_BINDINGS: &[&str] = &[
@@ -136,6 +146,12 @@ fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
         "reader-empty?",
         "reader-read-one-syntax-object",
     ];
+    let is_alias_of = |name: &str, base: &str| {
+        name == base
+            || name
+                .rsplit_once('.')
+                .is_some_and(|(_, suffix)| suffix == base)
+    };
 
     let module_names = engine
         .builtin_modules()
@@ -168,6 +184,30 @@ fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
             }
         }
         engine.register_module(module);
+    }
+
+    let globals = engine
+        .globals()
+        .iter()
+        .map(|name| name.resolve().to_string())
+        .collect::<Vec<_>>();
+    for name in globals {
+        let replacement = bindings
+            .iter()
+            .find(|(base, _)| is_alias_of(&name, base))
+            .map(|(_, value)| value.clone())
+            .or_else(|| {
+                BLOCKED_READER_BINDINGS
+                    .iter()
+                    .any(|base| is_alias_of(&name, base))
+                    .then_some(steel::SteelVal::Void)
+            });
+        let Some(value) = replacement else {
+            continue;
+        };
+        if engine.update_value(&name, value.clone()).is_none() {
+            engine.register_value(&name, value);
+        }
     }
     Ok(())
 }
@@ -293,17 +333,11 @@ fn ensure_required_files(
     base_dir: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
-    if !source.contains("require") && !source.contains("(load") {
-        return Ok(());
-    }
     let base = base_dir.unwrap_or_else(|| Path::new(""));
     for (directive, raw) in source_paths(source) {
         let path = PathBuf::from(&raw);
-        let candidate = if path.is_absolute() {
-            path
-        } else {
-            base.join(path)
-        };
+        let absolute = path.is_absolute();
+        let candidate = if absolute { path } else { base.join(&path) };
         match directive {
             Directive::Require => {
                 if candidate.is_file() {
@@ -313,7 +347,7 @@ fn ensure_required_files(
             Directive::Load => {
                 if candidate.is_file() {
                     ensure_file_depth_inner(&candidate, visited)?;
-                } else {
+                } else if absolute || base_dir.is_some() {
                     ensure_readable_file(&candidate)?;
                 }
             }
@@ -1023,6 +1057,218 @@ mod tests {
     }
 
     #[test]
+    fn prefixed_eval_aliases_are_guarded_and_fresh_engines_are_disabled() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+        let deep_quotes = r#"(string-append (make-string 100000 #\') "1")"#;
+        let deep_parens = r#"(string-append (make-string 50000 #\() "1" (make-string 50000 #\)))"#;
+        let deep_value = r#"(let loop ((n 2000) (x '1)) (if (= n 0) x (loop (- n 1) (list x))))"#;
+        let exploit = r#"(eval! "(eval-string (string-append (make-string 100000 (integer->char 39)) (string (integer->char 49))))")"#;
+
+        for (label, source, expected) in [
+            (
+                "eval-string",
+                format!("(#%prim.eval-string {deep_quotes})"),
+                "source nests 100000 levels deep",
+            ),
+            (
+                "read!",
+                format!("(#%prim.read! {deep_quotes})"),
+                "source nests 100000 levels deep",
+            ),
+            (
+                "parens",
+                format!("(#%prim.eval-string {deep_parens})"),
+                "source nests 50000 levels deep",
+            ),
+            (
+                "eval",
+                format!("(#%prim.eval {deep_value})"),
+                "value nests 1025 levels deep",
+            ),
+            (
+                "expand!",
+                format!("(#%prim.expand! (list {deep_value}))"),
+                "value nests",
+            ),
+            (
+                "expand-syntax",
+                format!("(#%prim.#%expand {deep_value})"),
+                "value nests",
+            ),
+            (
+                "run!",
+                format!("(#%prim.run! 'engine {deep_quotes})"),
+                "source nests 100000 levels deep",
+            ),
+            (
+                "eval!",
+                format!("(#%prim.eval! {deep_quotes})"),
+                "source nests 100000 levels deep",
+            ),
+        ] {
+            let error = engine
+                .run(source.clone())
+                .expect_err(&format!("{label} accepted deep input"));
+            assert!(
+                error.to_string().contains(expected),
+                "unexpected {label} error for {source}: {error}"
+            );
+        }
+
+        for (label, source) in [
+            ("global eval!", exploit.to_string()),
+            ("prefixed eval!", "(#%prim.eval! \"1\")".to_string()),
+            (
+                "required eval!",
+                format!("(require-builtin steel/meta)\n{exploit}"),
+            ),
+            ("prefixed Engine::new", "(#%prim.Engine::new)".to_string()),
+            (
+                "global Engine::new",
+                "(let ((engine (Engine::new))) (run! engine \"1\"))".to_string(),
+            ),
+            (
+                "aliased Engine::new",
+                "(require-builtin steel/meta as meta.)\n(meta.Engine::new)".to_string(),
+            ),
+            (
+                "aliased eval-string",
+                format!("(require-builtin steel/meta as meta.)\n(meta.eval-string {deep_quotes})"),
+            ),
+        ] {
+            let error = engine
+                .run(source.clone())
+                .expect_err(&format!("{label} must not create an unguarded engine"));
+            let message = error.to_string();
+            assert!(
+                message.contains("disabled") || message.contains("source nests 100000 levels deep"),
+                "unexpected {label} error: {message}"
+            );
+            assert!(
+                !message.contains("overflowed its stack"),
+                "{label} overflowed: {message}"
+            );
+        }
+
+        assert!(
+            engine
+                .run("(procedure? reader.new-reader)".to_string())
+                .is_err()
+        );
+        assert!(
+            engine
+                .run(
+                    "(require-builtin #%private/steel/reader as r.)\n(r.reader-read-one)"
+                        .to_string()
+                )
+                .is_err()
+        );
+        assert!(engine.run("(eval-string \"(+ 1 2)\")".to_string()).is_ok());
+        assert!(
+            engine
+                .run("(#%prim.eval-string \"(+ 1 2)\")".to_string())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn guarded_read_preserves_ports_and_ignores_later_deep_forms() {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+        engine
+            .run(
+                r#"
+                (let* ((p1 (open-input-string "(a) (b)"))
+                       (p2 (open-input-string "(c)")))
+                  (list (read p1) (read p2) (read p2)))
+                "#
+                .to_string(),
+            )
+            .expect("multi-port reads");
+        let value = engine
+            .run(
+                r#"
+                (let ((p (open-input-string "(a) (b) (c)")))
+                  (list (read p) (read p) (read p)))
+                "#
+                .to_string(),
+            )
+            .expect("sequential reads")
+            .pop()
+            .expect("one value");
+        let steel::SteelVal::ListV(items) = value else {
+            panic!("unexpected read result: {value:?}");
+        };
+        let rendered: Vec<String> = items.iter().map(ToString::to_string).collect();
+        assert_eq!(rendered, vec!["(a)", "(b)", "(c)"]);
+
+        let shallow_then_deep = r#"
+            (define deep-tail
+              (string-append (make-string 50000 #\() "1" (make-string 50000 #\))))
+            (define p (open-input-string (string-append "(a) " deep-tail)))
+            (list (read p)
+                  (with-handler (lambda (e) (value->string e)) (read p) #f))
+        "#;
+        let value = engine
+            .run(shallow_then_deep.to_string())
+            .expect("shallow read should succeed before the deep tail")
+            .pop()
+            .expect("one value");
+        let rendered = value.to_string();
+        assert!(rendered.contains("(a)"), "{rendered}");
+        assert!(
+            rendered.contains("source nests 50000 levels deep"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn guarded_read_returns_a_complete_form_from_a_streaming_port() {
+        use std::io::Write;
+        use std::sync::mpsc;
+
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let address = listener.local_addr().expect("local address").to_string();
+        let (release_tx, release_rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream.write_all(b"(a)").expect("write form");
+            stream.flush().expect("flush");
+            let _ = release_rx.recv_timeout(Duration::from_secs(3));
+        });
+        let (runtime, _tx, _replies) = test_runtime();
+        let mut engine = create_engine(&runtime);
+        load_core(&mut engine, None).expect("core from disk");
+        let started = Instant::now();
+        let value = engine
+            .run(format!(
+                r#"
+                (require-builtin steel/tcp)
+                (let* ((stream (tcp-connect "{address}"))
+                       (port (tcp-stream-buffered-reader stream)))
+                  (read port))
+                "#
+            ))
+            .expect("streaming read")
+            .pop()
+            .expect("one value");
+        assert_eq!(value.to_string(), "(a)");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "read waited for EOF or extra bytes: {:?}",
+            started.elapsed()
+        );
+        let _ = release_tx.send(());
+        server.join().expect("server");
+    }
+
+    #[test]
     fn require_paths_ignore_literals_and_comments() {
         assert_eq!(
             super::require_paths("(require \"a.scm\" (only-in \"b.scm\" x))"),
@@ -1063,6 +1309,21 @@ mod tests {
         );
         assert!(super::ensure_eval_depth(&format!("(require \"{shallow_path}\")")).is_ok());
         assert!(super::ensure_eval_depth("(require \"does-not-exist.scm\")").is_ok());
+        for source in [
+            format!("( load \"{deep_path}\")"),
+            format!("(\nload \"{deep_path}\")"),
+            format!("(\trequire \"{deep_path}\")"),
+        ] {
+            let error = super::ensure_eval_depth(&source)
+                .expect_err("whitespace-separated nested target must be checked");
+            assert!(
+                error.contains(&format!(
+                    "source nests {} levels deep",
+                    super::MAX_EVAL_DEPTH + 1
+                )),
+                "unexpected error for {source:?}: {error}"
+            );
+        }
 
         let _ = std::fs::remove_file(&deep);
         let _ = std::fs::remove_file(&shallow);

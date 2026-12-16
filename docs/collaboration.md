@@ -121,11 +121,12 @@ enum BufferVisibility {
   - `find-buffer`/`switch-to-buffer` 按名字找不到它；
   - 不参与共享 `unique_buffer_name`，杀最后一个共享 buffer 的 `*scratch*`
     回退仍能得到可被 `find-buffer` 找到的共享 `*scratch*`。
-- owner 在 Eval 内仍通过 `(current-buffer)` 和接收 buffer id 的原语访问自己的
-  context buffer；其他 client 按 id 访问任何 buffer 原语（含 `%lsp-*`）都按
-  不存在处理，`Query::BufferText` 也拒绝。
-- LSP 绑定、自动 adopt、文档同步、诊断落地与关闭只处理 `Shared` buffer；
-  私有 context 不进入共享会话，也不被共享会话写入诊断。
+- owner 在 Eval 内仍通过 `(current-buffer)` 和接收 buffer id 的普通原语访问自己的
+  context buffer；其他 client 按 id 访问任何 buffer 原语都按不存在处理，
+  `Query::BufferText` 也拒绝。
+- LSP 原语（`%lsp-start`、`%lsp-request` 等）只接受 `Shared` buffer，私有 context
+  即使是 owner 自己的也按不存在处理；LSP 绑定、自动 adopt、文档同步、诊断落地与
+  关闭只处理 `Shared` buffer；私有 context 不进入共享会话，也不被共享会话写入诊断。
 - 这是可见性规则，不是安全边界；同一用户下不防恶意客户端。
 
 ### 4.3 生命周期
@@ -160,10 +161,13 @@ CLI 的 `Eval`：
 - 要操作共享文件必须显式 `set-buffer` / `with-buffer` / 传 buffer id；
 - eval 中 `set-buffer` 到别处不会改变 session 的当前 buffer（外层恢复）。
 - daemon 中 CLI 的 eval 调用 `%quit!` / `save-buffers-and-quit` 返回
-  `quit is TUI-only`，不会结束 session 或跳过 TUI 的保存/确认流程；进程内临时
+  `quit is TUI-only`，不会结束 session 或跳过 TUI 的保存/确认流程；CLI 注册的
+  async handler 在派发时同样处于非 TUI 范围，调用退出原语也被拒绝；进程内临时
   session 仍允许脚本调用。
 - 全局任务记录发起时的 viewer（`ClientId` 或 `None`）；`%task-list` /
   `%task-await` / `%task-take-result` / `%task-cancel` 只对同一 viewer 可见。
+  只有在派发真实 `zako-task/done` 完成事件时才为该事件临时打开 owner 的任务可见
+  范围；伪造的 async 事件没有 owner 范围，其他 client 的 eval 也不受影响。
 
 ### 5.2 TUI Input
 
@@ -176,10 +180,11 @@ CLI 的 `Eval`：
 `buffer-list`、`zako-state`、`switch-to-buffer`、`Query::BufferText` 与扩展
 原语需要“当前 client”：
 
-- viewer 只由激活的 `Runtime.eval_contexts` 栈顶推导；不在 eval 中时为
-  `None`（只可见共享 buffer）；
+- buffer 可见性的 viewer 只由激活的 `Runtime.eval_contexts` 栈顶推导；不在 eval
+  中时为 `None`（只可见共享 buffer）；任务原语在 eval 外额外读取当前真实任务完成
+  事件携带的 owner 范围（见 §5.1），但不会影响 buffer 可见性；
 - 消息处理不再写全局 `current_client`，异步 handler 在 eval 外不会继承任何
-  client 的 viewer；
+  client 的 buffer viewer；
 - 可见性解析统一在 `Runtime::visible_buffer_id`，`zako-lisp` 与 `zako-lsp-host`
   的按 id 入口都走它；私有 id 对不可见 client 与不存在 id 返回同一种
   `no such buffer` 错误。
@@ -240,7 +245,9 @@ per-client writer thread
   初次 `Attach` 握手（预占角色并回 `Attached`，`Attach` 仍入队交给 owner 创建
   context buffer，owner 不再重复回复），所以 owner 忙时仍能证明 daemon 活着、
   也能让迟到的 TUI 附着。第二个 TUI 的 `Attach` 由 reader 直接回 `Status` 并关闭
-  连接。
+  连接。`Detach` 由 reader 立即释放角色并发回 `Detached` 后再入队，owner 只清理
+  context；同一连接 Detach→Attach 以及旧 TUI Detach 未处理时的新 TUI Attach 不会
+  被 owner 的旧 `clients` 表误判冲突，也不会重复或乱序回复握手。
 - owner 线程仍是唯一执行 Scheme 的地方。
 - 每个 client 一个 reply sender；`Runtime` 持有 `ClientId -> Sender<RouteMessage>`
   （`Message` 走 socket，`Close` 由 writer 关闭连接）。
@@ -262,12 +269,20 @@ per-client writer thread
   深层 Scheme 值在 `eval`/`expand!` 等入口也用深度守卫拒绝。
 - 所有内置模块（含 `steel/base`、`steel/meta`）里的 `eval`/`eval-string`/`load`/
   `eval!`/`read!`/`run!`/`expand!`/`emit-expanded`/`load-expanded`/
-  `Engine::add-module` 以及对应的全局绑定都替换为带守卫的包装；
-  `#%private/steel/reader` 不再导出解析函数，全局 `read`/`read-syntax-object`
-  在解析前检查输入字符串深度。
+  `Engine::add-module`/`#%expand` 以及对应的全局绑定和 `#%prim.*`/前缀别名都替换
+  为带守卫的包装或移除；`#%private/steel/reader` 不再导出解析函数，全局
+  `reader.*` 别名被移除。`read`/`read-syntax-object` 按需从端口逐个字符读取一个
+  datum（保留多端口与流式语义，不预读后续数据，也不因端口后部的深层 form 拒绝浅层
+  读取），在扫描过程中计数嵌套深度并在构造值前校验。
+- 新建裸 Steel Engine 的入口被禁用：`eval!` 与 `Engine::new`（含模块/别名入口）
+  返回明确错误，避免在未安装守卫的新 Engine 中执行动态构造的深层源码。
+- `%load-path-enter!`/`%load-path-leave!` 等内部生命周期原语在 core 加载后从全局
+  环境移除，只存在于 `load`/async 派发闭包内；每个 client eval 结束/中断时清理
+  load path 栈，避免跨 eval 或跨 client 污染相对 `load` 解析。
 - 客户端 `--load --connect` 在发送前按客户端文件目录递归校验嵌套 `require` 与
-  `load`；Scheme `load` 相对当前加载文件目录解析，顶层交互 eval 的相对路径
-  按当前 client cwd（无 viewer 时按 session cwd）解析，与客户端校验一致。
+  `load`（不依赖空白/换行的文本快速路径）；Scheme `load` 相对当前加载文件目录解析，
+  顶层交互 eval 的相对路径按当前 client cwd（无 viewer 时按 session cwd）解析，
+  与客户端校验一致。
 - 绑定是独占的：Unix 端点先 connect 探测，还活着就拒绝；Windows 的 bind 实例带
   `FILE_FLAG_FIRST_PIPE_INSTANCE`。第二个 `--daemon` 打印
   `daemon already running (pid …)` 后退出。
@@ -314,7 +329,9 @@ CLI 是 eval 客户端，不是编辑器前端：
 
 - `zako --cli`：REPL，裸行 = eval。
 - `zako --eval SRC`：一次性 eval。
-- `zako --load FILE`：读取文件内容后作为 Eval 发送（不调用 Scheme `load`）。
+- `zako --load FILE`：客户端先按文件路径递归校验嵌套深度，再把
+  `(load "绝对路径")`（多个文件合并为一个 `(begin ...)`）作为 Eval 发送；相对路径
+  由 Scheme `load` 按文件所在目录解析。
 - `:frame`、`:version` 可保留为 display/transport 查询。
 - 删除 `:state`、`:tasks`、`:keys` 专用命令；状态走 `(zako-state)`、`(task-list)`。
 - CLI 不发 `Input`；按键回放已删除，keymap 绑定用 `lookup-key-exact` 断言。

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crossbeam_channel::{Receiver, Sender};
@@ -26,6 +26,7 @@ pub struct ClientState {
     pub role: ClientRole,
     pub context: BufferId,
     pub cwd: PathBuf,
+    routed: bool,
 }
 
 /// Whether a connection has completed `Attach`, and as which role.
@@ -56,6 +57,12 @@ struct EvalContext {
 
 type OwnedTask = (Option<ClientId>, Arc<Task>);
 
+#[derive(Clone, Debug)]
+pub(crate) struct AsyncEvent {
+    pub event: InputEvent,
+    pub task_owner: Option<ClientId>,
+}
+
 #[derive(Debug)]
 struct PendingEval {
     token: u64,
@@ -74,8 +81,8 @@ pub struct Runtime {
     reply_routes: ReplyRoutes,
     /// Background events (`%post-async`, LSP, timers). They are delivered
     /// before the next scripted event so tests can observe them in order.
-    pub(crate) async_rx: Receiver<InputEvent>,
-    async_tx: Sender<InputEvent>,
+    pub(crate) async_rx: Receiver<AsyncEvent>,
+    async_tx: Sender<AsyncEvent>,
     pub render: Arc<RenderSlot>,
     /// True while the owner is blocked in `%next-event`.
     pub waiting: Arc<AtomicBool>,
@@ -107,6 +114,10 @@ pub struct Runtime {
     /// this; the VM safepoint handles Scheme code.
     interrupt_requested: AtomicBool,
     tui_only_quit: AtomicBool,
+    non_tui_scopes: AtomicUsize,
+    /// Viewer for task primitives while a real task-completion event is
+    /// dispatched outside an eval. Normal evals always take precedence.
+    task_viewer: Mutex<Option<ClientId>>,
     /// Async work owned by the session, tagged with the viewer that spawned
     /// it so another client cannot list, await, cancel or take its result.
     tasks: Mutex<HashMap<u64, OwnedTask>>,
@@ -157,6 +168,8 @@ impl Runtime {
             load_paths: Mutex::new(Vec::new()),
             interrupt_requested: AtomicBool::new(false),
             tui_only_quit: AtomicBool::new(false),
+            non_tui_scopes: AtomicUsize::new(0),
+            task_viewer: Mutex::new(None),
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
@@ -169,10 +182,55 @@ impl Runtime {
     /// Inject an asynchronous event into the owner's stream. Callable from
     /// any thread; ordering is preserved by the channel.
     pub fn post(&self, topic: impl Into<String>, payload: impl Into<String>) {
-        let _ = self.async_tx.send(InputEvent::Async {
-            topic: topic.into(),
-            payload: payload.into(),
+        let _ = self.async_tx.send(AsyncEvent {
+            event: InputEvent::Async {
+                topic: topic.into(),
+                payload: payload.into(),
+            },
+            task_owner: None,
         });
+    }
+
+    pub(crate) fn post_task_done(
+        &self,
+        owner: Option<ClientId>,
+        topic: impl Into<String>,
+        payload: impl Into<String>,
+    ) {
+        let _ = self.async_tx.send(AsyncEvent {
+            event: InputEvent::Async {
+                topic: topic.into(),
+                payload: payload.into(),
+            },
+            task_owner: owner,
+        });
+    }
+
+    pub fn set_task_viewer(&self, owner: Option<ClientId>) {
+        *self.task_viewer.lock() = owner;
+    }
+
+    fn current_task_viewer(&self) -> Option<ClientId> {
+        self.current_viewer().or_else(|| *self.task_viewer.lock())
+    }
+
+    pub fn enter_non_tui_scope(&self) {
+        self.non_tui_scopes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn leave_non_tui_scope(&self) {
+        let mut depth = self.non_tui_scopes.load(Ordering::SeqCst);
+        while depth > 0 {
+            match self.non_tui_scopes.compare_exchange_weak(
+                depth,
+                depth - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return,
+                Err(actual) => depth = actual,
+            }
+        }
     }
 
     /// Remember where the generated manual lives. `core_dir` is `lisp/core`, so
@@ -213,7 +271,7 @@ impl Runtime {
     pub fn start_task(&self, kind: impl Into<String>) -> (u64, Arc<Task>) {
         let id = self.next_task.fetch_add(1, Ordering::SeqCst) + 1;
         let task = Arc::new(Task::new(kind));
-        let owner = self.current_viewer();
+        let owner = self.current_task_viewer();
         let mut tasks = self.tasks.lock();
         if tasks.len() >= 64 {
             let finished: Vec<u64> = tasks
@@ -230,18 +288,22 @@ impl Runtime {
     }
 
     pub fn finish_task(&self, id: u64, result: TaskResult) {
-        let task = self.tasks.lock().get(&id).map(|(_, task)| task.clone());
-        if let Some(task) = task
+        let task = self
+            .tasks
+            .lock()
+            .get(&id)
+            .map(|(owner, task)| (*owner, task.clone()));
+        if let Some((owner, task)) = task
             && task.finish(result)
         {
-            self.post("zako-task/done", id.to_string());
+            self.post_task_done(owner, "zako-task/done", id.to_string());
         }
     }
 
     fn owned_task(&self, id: u64) -> Option<Arc<Task>> {
         let tasks = self.tasks.lock();
         let (owner, task) = tasks.get(&id)?;
-        (*owner == self.current_viewer()).then(|| task.clone())
+        (*owner == self.current_task_viewer()).then(|| task.clone())
     }
 
     /// Wait for a task without reading input. Mirrors Emacs
@@ -269,7 +331,7 @@ impl Runtime {
     }
 
     pub fn task_list(&self) -> Vec<(u64, String, TaskStatus)> {
-        let viewer = self.current_viewer();
+        let viewer = self.current_task_viewer();
         let mut tasks: Vec<(u64, String, TaskStatus)> = self
             .tasks
             .lock()
@@ -442,17 +504,22 @@ impl Runtime {
             return;
         }
         let role_conflict = role == ClientRole::Tui
-            && self
-                .clients
-                .lock()
-                .iter()
-                .any(|(owner, state)| *owner != id && state.role == ClientRole::Tui);
+            && self.clients.lock().iter().any(|(owner, state)| {
+                if *owner == id || state.role != ClientRole::Tui {
+                    return false;
+                }
+                if !state.routed {
+                    return true;
+                }
+                self.reply_routes.role_of(*owner) == Some(ClientRole::Tui)
+            });
         if role_conflict {
             self.send_to(
                 Some(id),
                 ServerMessage::Status("only one TUI client is allowed".to_string()),
             );
             self.rejected.lock().insert(id);
+            self.reply_routes.clear_role(id);
             self.reply_routes.close(id);
             return;
         }
@@ -460,10 +527,17 @@ impl Runtime {
             let mut editor = self.editor.lock();
             editor.create_client_buffer(id, &format!(" *client-{}*", id.0))
         };
+        let routed = self.reply_routes.role_state(id).is_some();
         let reader_claimed = self.reply_routes.role_of(id) == Some(role);
-        self.clients
-            .lock()
-            .insert(id, ClientState { role, context, cwd });
+        self.clients.lock().insert(
+            id,
+            ClientState {
+                role,
+                context,
+                cwd,
+                routed,
+            },
+        );
         self.reply_routes.set_role(id, role);
         if !reader_claimed {
             self.send_to(
@@ -481,8 +555,9 @@ impl Runtime {
             let _ = self.editor.lock().kill_buffer_for(state.context, Some(id));
         }
         self.rejected.lock().remove(&id);
-        self.reply_routes.clear_role(id);
-        self.send_to(Some(id), ServerMessage::Detached);
+        if self.reply_routes.role_state(id).is_none() {
+            self.send_to(Some(id), ServerMessage::Detached);
+        }
     }
 
     fn send_to(&self, client: Option<ClientId>, message: ServerMessage) {
@@ -505,6 +580,7 @@ impl Runtime {
     /// between queueing the eval and starting it is answered with an error
     /// instead of raising a command-loop error.
     pub fn begin_client_eval(&self, token: u64) -> Result<Option<String>, String> {
+        self.clear_load_paths();
         let mut contexts = self.eval_contexts.lock();
         if !contexts.is_empty() {
             return Err("eval context already active".to_string());
@@ -569,6 +645,7 @@ impl Runtime {
             _ => return Err(format!("eval context token mismatch: {token}")),
         }
         drop(contexts);
+        self.clear_load_paths();
         self.requeue_pending_eval_events();
         Ok(())
     }
@@ -729,6 +806,7 @@ impl Runtime {
     /// before resuming the command loop.
     pub fn fail_interrupted_eval(&self, message: &str) {
         self.clear_load_paths();
+        self.set_task_viewer(None);
         let active = self.eval_contexts.lock().pop();
         if let Some(context) = active {
             if !context.replied {
@@ -773,15 +851,16 @@ impl Runtime {
     }
 
     pub fn try_quit(&self) -> Result<(), String> {
-        if self.tui_only_quit.load(Ordering::SeqCst)
-            && self.current_viewer().is_some_and(|client| {
+        if self.tui_only_quit.load(Ordering::SeqCst) {
+            let cli_viewer = self.current_viewer().is_some_and(|client| {
                 self.clients
                     .lock()
                     .get(&client)
                     .is_some_and(|state| state.role == ClientRole::Cli)
-            })
-        {
-            return Err("quit is TUI-only".to_string());
+            });
+            if cli_viewer || self.non_tui_scopes.load(Ordering::SeqCst) > 0 {
+                return Err("quit is TUI-only".to_string());
+            }
         }
         self.request_quit();
         Ok(())
@@ -924,6 +1003,48 @@ mod tests {
                 name: format!("client-{}", id.0),
             },
         });
+    }
+
+    fn detached_envelope() -> ServerEnvelope {
+        ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Detached,
+        }
+    }
+
+    fn attached_envelope(client: ClientId) -> ServerEnvelope {
+        ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Attached {
+                client,
+                session: SessionId(0),
+            },
+        }
+    }
+
+    fn routed_runtime() -> (
+        Arc<Runtime>,
+        zako_protocol::ReplyRoutes,
+        crossbeam_channel::Receiver<zako_protocol::RouteMessage>,
+    ) {
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, _reply_rx) = crossbeam_channel::unbounded();
+        let routes = zako_protocol::ReplyRoutes::new();
+        let (outbound, inbound) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), outbound);
+        let rt = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            routes.clone(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        (rt, routes, inbound)
     }
 
     #[test]
@@ -1204,6 +1325,164 @@ mod tests {
         attach(&rt, ClientId(2), ClientRole::Tui);
         rt.try_quit().expect("direct quit remains allowed");
         assert!(rt.is_quit());
+    }
+
+    #[test]
+    fn stale_detached_tui_does_not_reject_a_new_tui_attach() {
+        let (rt, routes, _rx1) = routed_runtime();
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached_envelope(ClientId(1))),
+            zako_protocol::RoleClaim::Claimed
+        );
+        attach(&rt, ClientId(1), ClientRole::Tui);
+
+        let (outbound, inbound) = crossbeam_channel::unbounded();
+        routes.register(ClientId(2), outbound);
+        routes.clear_role(ClientId(1));
+        assert_eq!(
+            routes.claim_role(ClientId(2), ClientRole::Tui, attached_envelope(ClientId(2))),
+            zako_protocol::RoleClaim::Claimed
+        );
+        attach(&rt, ClientId(2), ClientRole::Tui);
+
+        assert_eq!(rt.client_role(Some(ClientId(2))), Some(ClientRole::Tui));
+        assert!(!rt.rejected.lock().contains(&ClientId(2)));
+        assert!(matches!(
+            inbound.try_recv(),
+            Ok(zako_protocol::RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Attached {
+                    client: ClientId(2),
+                    ..
+                },
+                ..
+            }))
+        ));
+        assert!(inbound.try_recv().is_err());
+
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Detach,
+        });
+        assert_eq!(rt.client_role(Some(ClientId(1))), None);
+        assert_eq!(rt.client_role(Some(ClientId(2))), Some(ClientRole::Tui));
+        assert_eq!(routes.role_of(ClientId(2)), Some(ClientRole::Tui));
+    }
+
+    #[test]
+    fn closed_tui_without_owner_detach_does_not_block_a_new_tui() {
+        let (rt, routes, _rx1) = routed_runtime();
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached_envelope(ClientId(1))),
+            zako_protocol::RoleClaim::Claimed
+        );
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        let (outbound, _rx2) = crossbeam_channel::unbounded();
+        routes.register(ClientId(2), outbound);
+        routes.remove(ClientId(1));
+        assert_eq!(
+            routes.claim_role(ClientId(2), ClientRole::Tui, attached_envelope(ClientId(2))),
+            zako_protocol::RoleClaim::Claimed
+        );
+        attach(&rt, ClientId(2), ClientRole::Tui);
+        assert_eq!(rt.client_role(Some(ClientId(2))), Some(ClientRole::Tui));
+        assert!(!rt.rejected.lock().contains(&ClientId(2)));
+    }
+
+    #[test]
+    fn owner_detach_after_reattach_preserves_the_new_claim_and_reply_order() {
+        let (rt, routes, inbound) = routed_runtime();
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached_envelope(ClientId(1))),
+            zako_protocol::RoleClaim::Claimed
+        );
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        assert!(matches!(
+            inbound.try_recv(),
+            Ok(zako_protocol::RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Attached { .. },
+                ..
+            }))
+        ));
+
+        routes.clear_role(ClientId(1));
+        assert!(routes.send(ClientId(1), detached_envelope()));
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached_envelope(ClientId(1))),
+            zako_protocol::RoleClaim::Claimed
+        );
+
+        rt.handle_client(ClientEnvelope {
+            session: SessionId(0),
+            client: Some(ClientId(1)),
+            body: ClientMessage::Detach,
+        });
+        assert_eq!(rt.client_role(Some(ClientId(1))), None);
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+
+        attach(&rt, ClientId(1), ClientRole::Tui);
+        assert_eq!(rt.client_role(Some(ClientId(1))), Some(ClientRole::Tui));
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+
+        let mut bodies = Vec::new();
+        while let Ok(zako_protocol::RouteMessage::Message(envelope)) = inbound.try_recv() {
+            bodies.push(envelope.body);
+        }
+        assert_eq!(
+            bodies,
+            vec![
+                ServerMessage::Detached,
+                ServerMessage::Attached {
+                    client: ClientId(1),
+                    session: SessionId(0),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn non_tui_async_scope_rejects_quit_even_without_an_eval_viewer() {
+        let rt = runtime();
+        rt.set_tui_only_quit(true);
+        rt.enter_non_tui_scope();
+        assert_eq!(
+            rt.try_quit().expect_err("async dispatch must not quit"),
+            "quit is TUI-only"
+        );
+        assert!(!rt.is_quit());
+        rt.leave_non_tui_scope();
+        rt.try_quit().expect("TUI input path may still quit");
+        assert!(rt.is_quit());
+    }
+
+    #[test]
+    fn task_completion_event_scopes_visibility_to_its_owner() {
+        let rt = runtime();
+        attach(&rt, ClientId(1), ClientRole::Cli);
+        attach(&rt, ClientId(2), ClientRole::Cli);
+        let token = eval_token(&rt, ClientId(1), 1);
+        assert!(rt.begin_client_eval(token).expect("eval").is_some());
+        let (id, _task) = rt.start_task("sleep");
+        rt.end_client_eval(token).expect("end eval");
+        rt.finish_task(id, crate::task::TaskResult::Done);
+        let posted = rt.async_rx.try_recv().expect("task done event");
+        assert_eq!(posted.task_owner, Some(ClientId(1)));
+        assert!(matches!(
+            posted.event,
+            InputEvent::Async { topic, .. } if topic == "zako-task/done"
+        ));
+
+        rt.set_task_viewer(Some(ClientId(2)));
+        assert!(rt.task_list().is_empty());
+        assert!(rt.take_task(id).is_none());
+        rt.set_task_viewer(Some(ClientId(1)));
+        assert_eq!(rt.task_list().len(), 1);
+        assert_eq!(
+            rt.take_task(id).map(|(_, result)| result),
+            Some(crate::task::TaskResult::Done)
+        );
+        rt.set_task_viewer(Some(ClientId(2)));
+        assert!(rt.task_list().is_empty());
     }
 
     #[test]

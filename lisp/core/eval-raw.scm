@@ -11,19 +11,19 @@
 (define %guarded-emit-expanded #f)
 (define %guarded-load-expanded #f)
 (define %guarded-engine-add-module #f)
+(define %guarded-expand-syntax #f)
+(define %guarded-engine-new #f)
 
 (define (install-raw-eval-guards!)
   (let ((raw-eval-string %raw-eval-string-primitive)
         (raw-load %raw-load-primitive)
-        (raw-eval-bang %raw-eval-bang-primitive)
         (raw-read-bang %raw-read-bang-primitive)
-        (raw-read %raw-read-primitive)
-        (raw-read-syntax-object %raw-read-syntax-object-primitive)
         (raw-run-bang %raw-run-bang-primitive)
         (raw-expand-bang %raw-expand-bang-primitive)
         (raw-emit-expanded %raw-emit-expanded-primitive)
         (raw-load-expanded %raw-load-expanded-primitive)
-        (raw-engine-add-module %raw-engine-add-module-primitive))
+        (raw-engine-add-module %raw-engine-add-module-primitive)
+        (raw-expand-syntax %raw-expand-syntax-primitive))
     (set! %raw-eval-string
           (lambda (source)
             (%ensure-eval-depth source)
@@ -35,25 +35,17 @@
     (set! %guarded-eval-bang
           (lambda (source)
             (%ensure-eval-depth source)
-            (raw-eval-bang source)))
+            (error "eval! is disabled: fresh engines do not install depth guards")))
     (set! %guarded-read-bang
           (lambda (source)
             (%ensure-eval-depth source)
             (raw-read-bang source)))
     (set! %guarded-read
           (lambda args
-            (let* ((text (if (null? args)
-                             (read-port-to-string)
-                             (read-port-to-string (car args)))))
-              (%ensure-eval-depth text)
-              (raw-read (open-input-string text)))))
+            (%read-port-datum (if (null? args) (current-input-port) (car args)))))
     (set! %guarded-read-syntax-object
           (lambda args
-            (let* ((text (if (null? args)
-                             (read-port-to-string)
-                             (read-port-to-string (car args)))))
-              (%ensure-eval-depth text)
-              (raw-read-syntax-object (open-input-string text)))))
+            (%read-port-syntax-object (if (null? args) (current-input-port) (car args)))))
     (set! %guarded-run-bang
           (lambda (engine expression)
             (if (string? expression)
@@ -85,6 +77,14 @@
           (lambda (engine path)
             (%ensure-file-depth path)
             (raw-engine-add-module engine path)))
+    (set! %guarded-expand-syntax
+          (lambda (value)
+            (%ensure-value-depth value)
+            (%ensure-eval-depth (%value->string value))
+            (raw-expand-syntax value)))
+    (set! %guarded-engine-new
+          (lambda args
+            (error "Engine::new is disabled: fresh engines do not install depth guards")))
     (set! %raw-eval-string-primitive %raw-eval-string)
     (set! %raw-load-primitive %raw-load)
     (set! %raw-eval-bang-primitive %guarded-eval-bang)
@@ -95,6 +95,7 @@
     (set! %raw-expand-bang-primitive %guarded-expand-bang)
     (set! %raw-emit-expanded-primitive %guarded-emit-expanded)
     (set! %raw-load-expanded-primitive %guarded-load-expanded)
-    (set! %raw-engine-add-module-primitive %guarded-engine-add-module)))
+    (set! %raw-engine-add-module-primitive %guarded-engine-add-module)
+    (set! %raw-expand-syntax-primitive %guarded-expand-syntax)))
 
 (install-raw-eval-guards!)

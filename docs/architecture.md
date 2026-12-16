@@ -143,6 +143,10 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 - `%task-await` 是 Emacs `accept-process-output` 语义：只等目标任务，不读键盘，
   输入留在队列里；C-g 可中止。
 - 完成也会投递 `zako-task/done`，未 await 的任务由 Scheme 的 async handler 处理。
+  真实的完成事件在派发时临时把任务可见范围绑定到发起该任务的 viewer（仅任务原语；
+  普通 eval 的 viewer 优先级更高），因此 owner 的 handler 能看到并取走自己的结果；
+  其他 client 的 eval 仍按自己的 viewer 过滤，伪造的 `%post-async "zako-task/done"`
+  不带 owner 范围。
 - 任务记录发起时的 viewer；其他 client 看不到、不能 await/cancel/take 其结果。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
 - 未知或已取走的任务 id 在 `%task-await` / `%task-take-result` / `%task-cancel` 都报
@@ -166,9 +170,10 @@ fn status(&self) -> Option<String>;
 - `status` 供 `(zako-state)` 一类通用观测使用。
 
 LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载
-`lisp/core/lsp.scm`、在事件边界泵会话。LSP 原语按 `Runtime::visible_buffer_id`
-过滤，绑定/同步/诊断只处理 Shared buffer。完整的扩展框架（多服务依赖、热重载、
-权限边界）与 LSP 的后续设计单独记录；本轮只保证新增服务不需要改 `zako-lisp`。
+`lisp/core/lsp.scm`、在事件边界泵会话。LSP 原语只接受 Shared buffer：私有 context
+（即使是 owner 自己的）按不存在处理；绑定/adopt/同步/诊断/关闭也只处理 Shared
+buffer。完整的扩展框架（多服务依赖、热重载、权限边界）与 LSP 的后续设计单独记录；
+本轮只保证新增服务不需要改 `zako-lisp`。
 
 ### 3.5 尺寸
 
@@ -192,10 +197,12 @@ writer lease / read-only query / COW namespace，最终全部放弃，改为：
 - 不做租约、不做 capability、不做 per-client 安全沙箱；信任模型是“同一用户下的
   协作双方会沟通”。
 
-角色限制由 owner 侧校验：第二个 TUI 的 `Attach` 收到 `Status` 后连接被关闭；已附着
-连接再次 `Attach` 只回 `Status`，不新建 context buffer；未附着的 `Eval`/`Input`/
-`Quit` 被拒绝，不影响 session。完整语义与生命周期见
-[`collaboration.md`](collaboration.md)。
+角色限制由 reader 侧在 `Attach` 时原子预占并校验：第二个 TUI 的 `Attach` 由 reader
+直接回 `Status` 后关闭；已附着连接再次 `Attach` 只回 `Status`，不新建 context
+buffer；未附着的 `Eval`/`Input`/`Quit` 在 owner 侧被拒绝，不影响 session。角色释放
+由 reader 在 `Detach` 时完成并立即发送 `Detached`，owner 只同步 context buffer 与
+client 状态，不再清理或重复回复，避免 owner 忙碌时 `Attach`/`Detach` 竞态产生
+重复或乱序握手。完整语义与生命周期见 [`collaboration.md`](collaboration.md)。
 
 ## 5. 多客户端与多会话（多会话不在本次范围）
 

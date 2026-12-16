@@ -22,16 +22,28 @@
   (set! *async-handlers* (alist-remove (async-topic topic) *async-handlers*))
   (async-topic topic))
 
-(define (dispatch-async! topic payload)
-  (let ((handler (alist-get (async-topic topic) *async-handlers* #f)))
-    (if handler
-        (handler payload)
-        (message (string-append "Unhandled async event: " topic)))))
+(define dispatch-async!
+  (let ((end-async %end-async-event!)
+        (enter-scope %async-scope-enter!)
+        (leave-scope %async-scope-leave!))
+    (lambda (topic payload)
+      (let ((handler (alist-get (async-topic topic) *async-handlers* #f)))
+        (if handler
+            (dynamic-wind
+              (lambda () (enter-scope))
+              (lambda () (handler payload))
+              (lambda ()
+                (leave-scope)
+                (end-async)))
+            (begin
+              (message (string-append "Unhandled async event: " topic))
+              (end-async)))))))
 
 ;; The only blocking point in the editor: skip async events (dispatching them)
 ;; until real input arrives, so background work never starves the keyboard.
-;; Client eval lifecycle primitives live only in this closure; the names are
-;; scrubbed from the global environment after the core loads.
+;; Client eval lifecycle primitives and async dispatch primitives live only in
+;; these closures; the names are scrubbed from the global environment after the
+;; core loads.
 (define next-event
   (let ((begin-eval %client-eval-begin!)
         (end-eval %client-eval-end!)

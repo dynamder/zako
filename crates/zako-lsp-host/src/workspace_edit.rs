@@ -541,7 +541,7 @@ mod tests {
         {
             let buffer = editor.buffer_mut(private).unwrap();
             buffer.file = Some(path.clone());
-            buffer.set_text("secret");
+            buffer.set_text("secret").unwrap();
         }
         let params = json!({
             "edit": { "changes": { uri: [

@@ -153,6 +153,34 @@ fn issue_24_private_buffer_is_invisible_through_every_primitive() {
             "%set-window-buffer!",
             format!("(%set-window-buffer! (car (window-list)) {secret})"),
         ),
+        (
+            "%parse-partial-sexp",
+            format!("(%parse-partial-sexp {secret} 0)"),
+        ),
+        ("%scan-sexps", format!("(%scan-sexps {secret} 0 1)")),
+        (
+            "%source-scan-sexps",
+            format!("(%source-scan-sexps {secret} 0 1)"),
+        ),
+        (
+            "%source-form-start",
+            format!("(%source-form-start {secret} 0)"),
+        ),
+        (
+            "%source-incomplete",
+            format!("(%source-incomplete {secret} 0 1)"),
+        ),
+        ("%matching-paren", format!("(%matching-paren {secret} 0)")),
+        ("%defun-bounds", format!("(%defun-bounds {secret} 0)")),
+        (
+            "%defun-source-bounds",
+            format!("(%defun-source-bounds {secret} 0)"),
+        ),
+        (
+            "%buffer-sexp-before",
+            format!("(%buffer-sexp-before {secret} 0)"),
+        ),
+        ("%check-parens", format!("(%check-parens {secret})")),
     ];
     let mut leaks = Vec::new();
     for (index, (name, source)) in probes.iter().enumerate() {
@@ -571,34 +599,240 @@ fn task_results_are_visible_only_to_their_owning_client() {
     let daemon = TestDaemon::start_with_env(&root(), "task-owner", &lsp_env(python));
     let a = connect(&daemon.endpoint, ClientRole::Cli);
     let b = connect(&daemon.endpoint, ClientRole::Cli);
-    eval(&a, 1, "(insert \"TOPSECRET-TASK\")");
-    let secret = eval_usize(&a, 2, "(%current-buffer)");
-    eval(
+    let shared = eval_usize(
         &a,
-        3,
-        &format!("(%set-buffer-file-name! {secret} (expand-file-name \"task-secret.scm\"))"),
+        1,
+        "(begin (define t (get-buffer-create \"task-secret.scm\")) \
+         (%set-buffer-file-name! t (expand-file-name \"task-secret.scm\")) \
+         (%set-buffer-language! t \"scheme\") (%lsp-start t) t)",
     );
-    eval(
-        &a,
-        4,
-        &format!("(%set-buffer-language! {secret} \"scheme\")"),
-    );
-    eval(&a, 5, &format!("(%lsp-start {secret})"));
-    eval(&a, 6, "(begin (%redisplay) #t)");
+    eval(&a, 2, "(begin (%redisplay) #t)");
     wait_for_lsp();
-    let task = eval_usize(&a, 7, &format!("(%task-spawn-lsp \"hover\" {secret} 0)"));
+    let task = eval_usize(&a, 3, &format!("(%task-spawn-lsp \"hover\" {shared} 0)"));
     wait_for_lsp();
     assert_eq!(eval(&b, 1, "(%task-list)"), "#()");
-    assert_eq!(eval(&b, 2, &format!("(%task-take-result {task})")), "#()");
+    let take_error = try_eval(&b, 2, &format!("(%task-take-result {task})"))
+        .expect_err("another client took the task result");
+    assert!(take_error.contains("no such task"), "{take_error}");
     let await_error = try_eval(&b, 3, &format!("(%task-await {task})"))
         .expect_err("another client awaited the task");
     assert!(await_error.contains("no such task"), "{await_error}");
     let _ = try_eval(&b, 4, &format!("(%task-cancel {task})"));
-    let result = eval(&a, 8, &format!("(%task-await {task})"));
+    let result = eval(&a, 4, &format!("(%task-await {task})"));
     assert!(
         result.contains("\"hover\"") && result.contains("\"ok\""),
         "{result}"
     );
+}
+
+#[test]
+fn task_completion_notifies_owner_but_not_other_clients() {
+    let daemon = TestDaemon::start(&root(), "task-done");
+    let a = connect(&daemon.endpoint, ClientRole::Cli);
+    let b = connect(&daemon.endpoint, ClientRole::Cli);
+    eval(&a, 1, "(clear-echo)");
+    let task = eval_usize(&a, 2, "(%task-spawn-sleep 30)");
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        eval(&a, 3, "(current-message)"),
+        "Task sleep: done",
+        "completion handler did not see the owner's task"
+    );
+    assert_eq!(eval(&a, 4, "(vector-length (%task-list))"), "1");
+    assert_eq!(eval(&b, 1, "(%task-list)"), "#()");
+    let take_error = try_eval(&b, 2, &format!("(%task-take-result {task})"))
+        .expect_err("another client took the completed task result");
+    assert!(take_error.contains("no such task"), "{take_error}");
+    assert_eq!(
+        eval(
+            &b,
+            3,
+            &format!("(begin (clear-echo) (%post-async \"zako-task/done\" \"{task}\") \"posted\")")
+        ),
+        "posted"
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        eval(&a, 5, "(vector-length (%task-list))"),
+        "1",
+        "a spoofed completion event changed task visibility"
+    );
+    let result = eval(&a, 6, &format!("(%task-take-result {task})"));
+    assert!(
+        result.contains("\"sleep\"") && result.contains("\"ok\""),
+        "{result}"
+    );
+    eval(&a, 7, "(define done-taken #f)");
+    eval(
+        &a,
+        8,
+        "(begin (on-async 'zako-task/done \
+           (lambda (id) \
+             (set! done-taken \
+                   (vector-ref (%task-take-result (string->number id)) 1)))) \
+           (%task-spawn-sleep 30))",
+    );
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(
+        eval(&a, 9, "done-taken"),
+        "ok",
+        "task completion handler could not take its owner's result"
+    );
+    assert_eq!(eval(&a, 10, "(vector-length (%task-list))"), "0");
+}
+
+#[test]
+fn buffer_text_query_enforces_private_buffer_visibility() {
+    let daemon = TestDaemon::start(&root(), "buffer-query");
+    let a = connect(&daemon.endpoint, ClientRole::Cli);
+    let b = connect(&daemon.endpoint, ClientRole::Cli);
+    eval(&a, 1, "(insert \"TOPSECRET-QUERY\")");
+    let secret = eval_usize(&a, 2, "(%current-buffer)");
+    let ghost = secret + 1_000_000;
+    let query = |client: &std::sync::Arc<zako_protocol::RemoteClient>, id: u64, buffer: u64| {
+        client.send(ClientMessage::Query {
+            id,
+            query: Query::BufferText {
+                buffer,
+                start: 0,
+                end: usize::MAX,
+            },
+        });
+        recv_reply(client, id)
+    };
+    let own = query(&a, 1, secret as u64);
+    assert!(matches!(own, QueryResult::Text(text) if text.contains("TOPSECRET-QUERY")));
+    let hidden = query(&b, 2, secret as u64);
+    let missing = query(&b, 3, ghost as u64);
+    assert_eq!(hidden, QueryResult::Error("no such buffer".to_string()));
+    assert_eq!(hidden, missing);
+}
+
+#[test]
+fn lsp_primitives_reject_private_buffers_even_for_the_owner() {
+    let Some(python) = test_python() else {
+        return;
+    };
+    let daemon = TestDaemon::start_with_env(&root(), "lsp-owner-private", &lsp_env(python));
+    let owner = connect(&daemon.endpoint, ClientRole::Cli);
+    eval(&owner, 1, "(insert \"TOPSECRET-OWNER-LSP\")");
+    let secret = eval_usize(&owner, 2, "(%current-buffer)");
+    eval(
+        &owner,
+        3,
+        &format!(
+            "(%set-buffer-file-name! {secret} (expand-file-name \"target/lsp-owner-secret.scm\"))"
+        ),
+    );
+    eval(
+        &owner,
+        4,
+        &format!("(%set-buffer-language! {secret} \"scheme\")"),
+    );
+    let ghost = secret + 1_000_000;
+    let ghost_error = try_eval(&owner, 10, &format!("(%lsp-start {ghost})"))
+        .expect_err("ghost %lsp-start must fail");
+    let private_error = try_eval(&owner, 11, &format!("(%lsp-start {secret})"))
+        .expect_err("owner %lsp-start must reject a private context buffer");
+    assert_eq!(private_error, ghost_error);
+    assert!(private_error.contains("no such buffer"), "{private_error}");
+    for (index, probe) in [
+        format!("(%lsp-hover {secret} 0)"),
+        format!("(%lsp-definition {secret} 0)"),
+        format!("(%lsp-capabilities {secret})"),
+        format!("(%lsp-supports? {secret} \"textDocument/hover\")"),
+        format!("(%lsp-request {secret} \"textDocument/hover\" \"{{}}\")"),
+        format!("(%task-spawn-lsp \"hover\" {secret} 0)"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let error = try_eval(&owner, 100 + index as u64, probe)
+            .expect_err("owner reached LSP with a private buffer");
+        assert!(error.contains("no such buffer"), "{probe}: {error}");
+    }
+}
+
+#[test]
+fn load_path_primitives_are_hidden_and_clients_resolve_relative_loads_independently() {
+    let fixture = root()
+        .join("target")
+        .join(format!("issues-load-paths-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&fixture);
+    let dir_a = fixture.join("a");
+    let dir_b = fixture.join("b");
+    fs::create_dir_all(&dir_a).expect("create client a dir");
+    fs::create_dir_all(&dir_b).expect("create client b dir");
+    fs::write(dir_a.join("helper.scm"), "(error \"loaded-from-a\")\n").expect("write a helper");
+    fs::write(dir_b.join("helper.scm"), "(error \"loaded-from-b\")\n").expect("write b helper");
+    let daemon = TestDaemon::start(&root(), "load-paths");
+    let connect_cwd = |cwd: &std::path::Path| {
+        for _ in 0..100 {
+            if let Ok(client) = zako_protocol::RemoteClient::connect(
+                &daemon.endpoint,
+                ClientRole::Cli,
+                cwd.to_path_buf(),
+                "cwd".to_string(),
+                std::sync::Arc::new(|| {}),
+            ) {
+                return client;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("failed to connect daemon client");
+    };
+    let a = connect_cwd(&dir_a);
+    let b = connect_cwd(&dir_b);
+    assert_eq!(eval(&a, 1, "(procedure? %load-path-enter!)"), "#false");
+    assert_eq!(eval(&a, 2, "(procedure? %load-path-leave!)"), "#false");
+    assert!(try_eval(&a, 3, "(%load-path-enter! \"x\")").is_err());
+    assert!(try_eval(&a, 4, "(%load-path-leave!)").is_err());
+    let load_error = |client: &std::sync::Arc<zako_protocol::RemoteClient>, id: u64| {
+        eval(
+            client,
+            id,
+            "(with-handler (lambda (e) (value->string e)) (load \"helper.scm\"))",
+        )
+    };
+    assert_eq!(load_error(&a, 5), "loaded-from-a");
+    assert_eq!(load_error(&b, 1), "loaded-from-b");
+    let _ = fs::remove_dir_all(&fixture);
+}
+
+#[test]
+fn connect_load_whitespace_nested_target_is_validated_before_connecting() {
+    let fixture = root()
+        .join("target")
+        .join(format!("issues-load-precheck-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&fixture);
+    fs::create_dir_all(&fixture).expect("create fixture dir");
+    fs::write(
+        fixture.join("deep.scm"),
+        format!("{}1{}", "(".repeat(2000), ")".repeat(2000)),
+    )
+    .expect("write deep helper");
+    fs::write(fixture.join("main.scm"), "( load \"deep.scm\")\n").expect("write main");
+    let mut command = zako();
+    command
+        .current_dir(&fixture)
+        .args(["--load", "main.scm", "--connect"])
+        .env("ZAKO_ENDPOINT", "tcp://127.0.0.1:1");
+    isolate(&mut command, "load-precheck");
+    let output = run_command_with_timeout(&mut command, "load-precheck", EVAL_TIMEOUT);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "deep nested load succeeded:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("source nests 2000 levels deep"),
+        "client-side prevalidation missed the spaced nested load:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("no running daemon"),
+        "--load connected before validating the client file:\n{stderr}"
+    );
+    let _ = fs::remove_dir_all(&fixture);
 }
 
 #[test]

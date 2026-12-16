@@ -227,6 +227,11 @@ fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<()
     {
         return print_one_shot(QueryResult::Text(VERSION.to_string()), &options);
     }
+    if let OneShotAction::Load(paths) = &options.action {
+        for path in paths {
+            zako_lisp::engine::ensure_file_depth(path)?;
+        }
+    }
     if options.connect {
         let client: Arc<dyn Client> = connect(ClientRole::Cli, "one-shot")?;
         let result = one_shot_result(&client, &options)?;
@@ -270,7 +275,6 @@ fn one_shot_result(
             let paths = paths
                 .iter()
                 .map(|path| {
-                    zako_lisp::engine::ensure_file_depth(path)?;
                     std::path::absolute(path)
                         .map_err(|error| format!("{}: {error}", path.display()))
                 })

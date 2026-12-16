@@ -148,8 +148,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 ### 2.4 夹具
 
-- 纯文本 fixture 与两个 fake LSP server（`fake-lsp.py`、`hostile-lsp.py`）放
-  `lisp/tests/fixtures/`。
+- 纯文本 fixture 与三个 fake LSP server（`fake-lsp.py`、`hostile-lsp.py`、
+  `echo-lsp.py`）放 `lisp/tests/fixtures/`。
 - 二进制编码、超大文件由 Rust 测试先写进 `target/`，再调用对应脚本；
   脚本用 `file-exists?` 判断是否执行，这样单独跑整个目录也不会失败。
 - 临时目录统一 `target/`，CI 不提交。

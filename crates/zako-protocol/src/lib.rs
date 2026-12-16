@@ -35,10 +35,11 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Per-client reply routes shared by the daemon transport and the owner.
 ///
-/// The transport registers a sender when a connection is accepted and clears
-/// the route role as soon as it sees `Detach`; the owner sets the role on an
-/// accepted `Attach`. The runtime's client map remains the authority for
-/// per-client state.
+/// The transport registers a sender when a connection is accepted. The reader
+/// owns role claims and releases: it claims a role on `Attach` (atomically
+/// rejecting a second TUI and sending `Attached`), and releases it on `Detach`.
+/// The runtime's client map tracks context buffers and attachment state for the
+/// owner thread, and defers to the route role for routed clients.
 #[derive(Clone, Default)]
 pub struct ReplyRoutes {
     clients: Arc<Mutex<HashMap<ClientId, Route>>>,
@@ -122,10 +123,13 @@ impl ReplyRoutes {
     /// The attached role of `client`, or `None` before `Attach` and after
     /// `Detach`.
     pub fn role_of(&self, client: ClientId) -> Option<ClientRole> {
-        self.clients
-            .lock()
-            .get(&client)
-            .and_then(|route| route.role)
+        self.role_state(client).flatten()
+    }
+
+    /// Distinguishes an absent route (`None`) from a registered connection
+    /// without a role (`Some(None)`) and an attached role (`Some(Some(role))`).
+    pub fn role_state(&self, client: ClientId) -> Option<Option<ClientRole>> {
+        self.clients.lock().get(&client).map(|route| route.role)
     }
 
     pub fn clear_role(&self, client: ClientId) {
