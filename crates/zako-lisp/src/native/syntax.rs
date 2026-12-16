@@ -185,14 +185,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         move |id: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let bounds = with_tree(&rt, id, Some(position), |tree, source, _, handle| {
                 let position = tree_position(source, handle, position)?;
-                Ok::<_, SteelErr>(
-                    sexp::defun_bounds(tree, source.text(), position).map(|(start, end)| {
+                Ok::<_, SteelErr>(sexp::defun_bounds(tree, source.text(), position).map(
+                    |(start, end)| {
                         vector(vec![
                             n(source.to_source(start).get()),
                             n(source.to_source(end).get()),
                         ])
-                    }),
-                )
+                    },
+                ))
             })?
             .transpose()?
             .flatten();

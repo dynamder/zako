@@ -19,8 +19,8 @@ mod window;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use unicode_width::UnicodeWidthChar;
-use window::{CachedWindow, choose_window, signature};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use window::{CachedWindow, WindowChoice, choose_window, signature};
 use zako_core::highlight::{HighlightLayer, HighlightRun};
 use zako_core::ids::BufferId;
 use zako_core::pos::{CharPos, CharRange, SourcePos, SourceRange};
@@ -39,6 +39,13 @@ const FULL_TREE_CHARS: usize = 1 << 18;
 /// Bound on injection ranges per buffer. A broken grammar can otherwise ask
 /// for an unbounded number of child parsers.
 const MAX_INJECTIONS: usize = 64;
+const MAX_CACHED_WINDOWS: usize = 16;
+
+struct HighlightCoverage {
+    language_id: String,
+    source_version: u64,
+    ranges: Vec<SourceRange>,
+}
 
 struct ChildDocument {
     language_id: String,
@@ -58,9 +65,10 @@ struct ParsedText {
 pub struct LangState {
     registry: LanguageRegistry,
     documents: HashMap<BufferId, Document>,
-    windows: HashMap<BufferId, CachedWindow>,
+    windows: HashMap<BufferId, Vec<CachedWindow>>,
     /// Child parsers for embedded languages, rebuilt from the injection query.
     children: HashMap<BufferId, Vec<ChildDocument>>,
+    coverage: HashMap<BufferId, HighlightCoverage>,
     query: QueryEngine,
     highlighters: HashMap<String, Highlighter>,
     /// `language:consumer` → error. Kept until the profile is re-registered so
@@ -75,6 +83,7 @@ impl Default for LangState {
             documents: HashMap::new(),
             windows: HashMap::new(),
             children: HashMap::new(),
+            coverage: HashMap::new(),
             query: QueryEngine::default(),
             highlighters: HashMap::new(),
             errors: HashMap::new(),
@@ -98,6 +107,7 @@ impl LangState {
         self.documents.clear();
         self.windows.clear();
         self.children.clear();
+        self.coverage.clear();
         self.query.clear();
         self.highlighters.clear();
         self.registry.register(profile);
@@ -153,34 +163,33 @@ impl LangState {
     pub fn refresh(&mut self, editor: &mut Editor) {
         // Highlighting is viewport-scoped: only what is on screen is queried
         // again, so cost tracks the window instead of the file size.
-        let mut visible: HashMap<BufferId, CharRange> = HashMap::new();
+        let mut visible: HashMap<BufferId, Vec<CharRange>> = HashMap::new();
         let tab_width = editor.options.tab_width;
         for (_, window) in editor.windows() {
             let Some(buffer) = editor.buffer(window.buffer()).ok() else {
                 continue;
             };
-            let range = visible_range(buffer, window, tab_width);
-            let entry = visible.get_mut(&window.buffer());
-            match entry {
-                Some(current) => {
-                    current.start = current.start.min(range.start);
-                    current.end = current.end.max(range.end);
-                }
-                None => {
-                    visible.insert(window.buffer(), range);
-                }
+            let ranges = visible_ranges(buffer, window, tab_width);
+            let entry = visible.entry(window.buffer()).or_default();
+            for range in ranges {
+                entry.push(range);
             }
+        }
+        for ranges in visible.values_mut() {
+            *ranges = merge_char_ranges(std::mem::take(ranges));
         }
 
         let live: Vec<BufferId> = editor.buffer_ids().collect();
         self.documents.retain(|id, _| live.contains(id));
         self.windows.retain(|id, _| live.contains(id));
         self.children.retain(|id, _| live.contains(id));
+        self.coverage.retain(|id, _| live.contains(id));
         for id in live {
             match visible.get(&id) {
-                Some(range) => self.refresh_buffer(id, editor, *range),
+                Some(ranges) => self.refresh_buffer(id, editor, ranges),
                 None => {
                     self.children.remove(&id);
+                    self.coverage.remove(&id);
                     if let Ok(buffer) = editor.buffer_mut(id) {
                         buffer.highlight = None;
                     }
@@ -267,16 +276,36 @@ impl LangState {
                 column_offset: 0,
             };
         }
-        if let Some(choice) = self.windows.get_mut(&id).and_then(|cache| {
-            cache.try_reuse(
-                buffer,
-                language_id,
-                buffer.source_version,
-                focus,
-                required_end,
-                tab_width,
-            )
-        }) {
+        let mut best: Option<WindowChoice> = None;
+        if let Some(entries) = self.windows.get_mut(&id) {
+            for cache in entries.iter_mut() {
+                if let Some(choice) = cache.try_reuse(
+                    buffer,
+                    language_id,
+                    buffer.source_version,
+                    focus,
+                    required_end,
+                    tab_width,
+                ) {
+                    let better = match best {
+                        None => true,
+                        Some(current) => {
+                            let covers = choice.range.end >= required_end;
+                            let current_covers = current.range.end >= required_end;
+                            covers && !current_covers
+                                || (covers == current_covers
+                                    && (choice.range.end > current.range.end
+                                        || (choice.range.end == current.range.end
+                                            && choice.range.len() < current.range.len())))
+                        }
+                    };
+                    if better {
+                        best = Some(choice);
+                    }
+                }
+            }
+        }
+        if let Some(choice) = best {
             return ParsedText {
                 text: buffer.source_range_text(choice.range),
                 window: choice.range,
@@ -286,16 +315,18 @@ impl LangState {
         let choice = choose_window(buffer, focus, required_end, tab_width);
         let text = buffer.source_range_text(choice.range);
         let start_signature = signature(&text);
-        self.windows.insert(
-            id,
-            CachedWindow::new(
-                language_id.to_string(),
-                buffer.source_version,
-                len,
-                choice,
-                start_signature,
-            ),
+        let cache = CachedWindow::new(
+            language_id.to_string(),
+            buffer.source_version,
+            len,
+            choice,
+            start_signature,
         );
+        let entries = self.windows.entry(id).or_default();
+        if entries.len() >= MAX_CACHED_WINDOWS {
+            entries.remove(0);
+        }
+        entries.push(cache);
         ParsedText {
             text,
             window: choice.range,
@@ -516,35 +547,17 @@ impl LangState {
         )?
     }
 
-    fn refresh_buffer(&mut self, id: BufferId, editor: &mut Editor, range: CharRange) {
-        let Some((profile, version, source_len, source_range, char_range, covered)) = ({
+    fn refresh_buffer(&mut self, id: BufferId, editor: &mut Editor, ranges: &[CharRange]) {
+        let Some((profile, version, source_len)) = ({
             match editor.buffer(id) {
-                Ok(buffer) => self.profile_for_buffer(buffer).map(|profile| {
-                    let projection = buffer.projection();
-                    let start = projection.source_of_display_clamped(range.start).get();
-                    let end = projection.source_of_display_clamped(range.end).get();
-                    let (start, end) = if start <= end {
-                        (start, end)
-                    } else {
-                        (0, buffer.source_len())
-                    };
-                    let source_range = SourceRange::new(SourcePos::new(start), SourcePos::new(end));
-                    let char_range = CharRange::new(CharPos::new(start), CharPos::new(end));
-                    (
-                        profile,
-                        buffer.source_version,
-                        buffer.source_len(),
-                        source_range,
-                        char_range,
-                        buffer.highlight.as_ref().is_some_and(|layer| {
-                            layer.is_current(buffer.source_version) && layer.covers(source_range)
-                        }),
-                    )
-                }),
+                Ok(buffer) => self
+                    .profile_for_buffer(buffer)
+                    .map(|profile| (profile, buffer.source_version, buffer.source_len())),
                 Err(_) => None,
             }
         }) else {
             self.children.remove(&id);
+            self.coverage.remove(&id);
             if let Ok(buffer) = editor.buffer_mut(id) {
                 buffer.highlight = None;
             }
@@ -552,81 +565,146 @@ impl LangState {
         };
         if source_len > MAX_HIGHLIGHT_CHARS {
             self.children.remove(&id);
+            self.coverage.remove(&id);
             if let Ok(buffer) = editor.buffer_mut(id) {
                 buffer.highlight = None;
             }
             return;
         }
-        if covered {
+        let mut source_ranges = {
+            let Ok(buffer) = editor.buffer(id) else {
+                self.children.remove(&id);
+                return;
+            };
+            let projection = buffer.projection();
+            let mut mapped = Vec::new();
+            for range in ranges {
+                let start = projection.source_of_display_clamped(range.start).get();
+                let end = projection.source_of_display_clamped(range.end).get();
+                let (start, end) = if start <= end {
+                    (start, end)
+                } else {
+                    (0, buffer.source_len())
+                };
+                let source_range = SourceRange::new(SourcePos::new(start), SourcePos::new(end));
+                if source_range.start < source_range.end {
+                    mapped.push(source_range);
+                }
+            }
+            mapped
+        };
+        source_ranges = merge_source_ranges(source_ranges);
+        let covered = self.coverage.get(&id).is_some_and(|coverage| {
+            coverage.language_id == profile.id
+                && coverage.source_version == version
+                && source_ranges
+                    .iter()
+                    .all(|required| coverage_covers(&coverage.ranges, required))
+        });
+        let layer_current = editor
+            .buffer(id)
+            .ok()
+            .and_then(|buffer| buffer.highlight.as_ref())
+            .is_some_and(|layer| layer.is_current(version));
+        if covered && layer_current {
             return;
         }
 
         let windowed = source_len > FULL_TREE_CHARS;
-        let source = match editor.buffer(id) {
-            Ok(buffer) if windowed => self.source_for(
-                id,
-                buffer,
-                &profile.id,
-                char_range.start,
-                char_range.end,
-                editor.options.tab_width,
-            ),
-            Ok(buffer) => ParsedText {
+        let mut runs = Vec::new();
+        if windowed {
+            let Ok(buffer) = editor.buffer(id) else {
+                self.children.remove(&id);
+                return;
+            };
+            let tab_width = editor.options.tab_width;
+            for source_range in &source_ranges {
+                let end = source_range.end.get();
+                let mut cursor = source_range.start.get();
+                while cursor < end {
+                    let source = self.source_for(
+                        id,
+                        buffer,
+                        &profile.id,
+                        CharPos::new(cursor),
+                        CharPos::new(end),
+                        tab_width,
+                    );
+                    let window_start = source.window.start.get();
+                    let window_end = source.window.end.get();
+                    let window_len = source.window.len();
+                    let local_start = cursor.saturating_sub(window_start).min(window_len);
+                    let local_end = end
+                        .min(window_end)
+                        .saturating_sub(window_start)
+                        .min(window_len)
+                        .max(local_start);
+                    if local_start >= local_end {
+                        break;
+                    }
+                    let local = CharRange::new(CharPos::new(local_start), CharPos::new(local_end));
+                    if let Ok(found) =
+                        self.highlight_primary(id, &profile, &source, version, local, &editor.faces)
+                    {
+                        runs.extend(rebase_runs(found, source.window.start));
+                    }
+                    let next = window_end.min(end);
+                    if next <= cursor {
+                        break;
+                    }
+                    cursor = next;
+                }
+            }
+            self.children.remove(&id);
+        } else {
+            let Ok(buffer) = editor.buffer(id) else {
+                self.children.remove(&id);
+                return;
+            };
+            let source = ParsedText {
                 text: buffer.source_text(),
                 window: CharRange::new(CharPos::ZERO, CharPos::new(source_len)),
                 column_offset: 0,
-            },
-            Err(_) => {
-                self.children.remove(&id);
-                return;
-            }
-        };
-        let window_len = source.window.len();
-        let local_start = char_range
-            .start
-            .get()
-            .saturating_sub(source.window.start.get())
-            .min(window_len);
-        let local_end = char_range
-            .end
-            .get()
-            .saturating_sub(source.window.start.get())
-            .min(window_len)
-            .max(local_start);
-        let local = CharRange::new(CharPos::new(local_start), CharPos::new(local_end));
-        let covered_range = if windowed {
-            SourceRange::new(
-                SourcePos::new(source.window.start.get() + local.start.get()),
-                SourcePos::new(source.window.start.get() + local.end.get()),
-            )
-        } else {
-            source_range
-        };
-        let mut runs =
-            match self.highlight_primary(id, &profile, &source, version, local, &editor.faces) {
-                Ok(runs) if windowed => rebase_runs(runs, source.window.start),
-                Ok(runs) => runs,
-                Err(_) => Vec::new(),
             };
-        if windowed {
-            self.children.remove(&id);
-        } else {
-            match self.highlight_injections(
-                id,
-                &profile,
-                &source.text,
-                version,
-                local,
-                &editor.faces,
-            ) {
-                Ok(injected) => runs.extend(injected),
-                Err(error) => {
-                    self.errors
-                        .insert(format!("{}:injections", profile.id), error.to_string());
+            for source_range in &source_ranges {
+                let local = CharRange::new(
+                    CharPos::new(source_range.start.get()),
+                    CharPos::new(source_range.end.get()),
+                );
+                if let Ok(found) =
+                    self.highlight_primary(id, &profile, &source, version, local, &editor.faces)
+                {
+                    runs.extend(found);
+                }
+                match self.highlight_injections(
+                    id,
+                    &profile,
+                    &source.text,
+                    version,
+                    local,
+                    &editor.faces,
+                ) {
+                    Ok(injected) => runs.extend(injected),
+                    Err(error) => {
+                        self.errors
+                            .insert(format!("{}:injections", profile.id), error.to_string());
+                    }
                 }
             }
         }
         let runs = zako_lang::highlight::merge_runs(runs);
+        let covered_range = match source_ranges.first() {
+            Some(first) => *first,
+            None => SourceRange::new(SourcePos::ZERO, SourcePos::ZERO),
+        };
+        self.coverage.insert(
+            id,
+            HighlightCoverage {
+                language_id: profile.id.clone(),
+                source_version: version,
+                ranges: source_ranges,
+            },
+        );
         if let Ok(buffer) = editor.buffer_mut(id) {
             buffer.highlight = Some(HighlightLayer {
                 runs,
@@ -999,17 +1077,37 @@ fn rebase_runs(runs: Vec<HighlightRun>, base: CharPos) -> Vec<HighlightRun> {
         .collect()
 }
 
-/// Char range of the visible lines and columns, plus one line of margin so
+/// Char ranges of the visible lines and columns, plus one line of margin so
 /// scrolling by a line does not always trigger a re-query.
-fn visible_range(buffer: &Buffer, window: &zako_core::Window, tab_width: usize) -> CharRange {
+fn visible_ranges(buffer: &Buffer, window: &zako_core::Window, tab_width: usize) -> Vec<CharRange> {
+    let width = window.rect().w as usize;
+    if width == 0 {
+        return Vec::new();
+    }
     let start_line = buffer.char_line(window.start());
     let rows = window.text_rows() + 1;
     let end_line = (start_line + rows).min(buffer.line_count().saturating_sub(1));
     let hscroll = window.hscroll().get();
-    let width = window.rect().w as usize;
-    let (from, _) = visible_line_bounds(buffer, start_line, hscroll, width, tab_width);
-    let (_, to) = visible_line_bounds(buffer, end_line, hscroll, width, tab_width);
-    CharRange::new(from, to.max(from))
+    let mut ranges: Vec<CharRange> = Vec::new();
+    let mut last_reached_line_end = false;
+    for line in start_line..=end_line {
+        let (line_start, line_end) = buffer.line_bounds(line);
+        let (from, to) = visible_line_bounds(buffer, line, hscroll, width, tab_width);
+        if from >= to {
+            continue;
+        }
+        let starts_at_line_start = from == line_start;
+        let ends_at_line_end = to == line_end;
+        if let Some(last) = ranges.last_mut()
+            && (from.get() <= last.end.get() || (starts_at_line_start && last_reached_line_end))
+        {
+            last.end = last.end.max(to);
+        } else {
+            ranges.push(CharRange::new(from, to));
+        }
+        last_reached_line_end = ends_at_line_end;
+    }
+    ranges
 }
 
 fn visible_line_bounds(
@@ -1021,43 +1119,23 @@ fn visible_line_bounds(
 ) -> (CharPos, CharPos) {
     let (start, end) = buffer.line_bounds(line);
     if start >= end || width == 0 {
-        return (start, end);
+        return (start, start);
     }
-    if end.get() - start.get() > 8192 {
-        let margin = width.saturating_mul(2).max(512);
-        let point = buffer.point().get();
-        if point >= start.get() && point <= end.get() {
-            let from = point.saturating_sub(margin).max(start.get());
-            let to = point.saturating_add(margin).min(end.get());
-            return (CharPos::new(from), CharPos::new(to));
-        }
-        let from = start
-            .get()
-            .saturating_add(hscroll.saturating_sub(margin))
-            .min(end.get())
-            .max(start.get());
-        let to = start
-            .get()
-            .saturating_add(hscroll)
-            .saturating_add(width)
-            .saturating_add(margin)
-            .min(end.get())
-            .max(from);
-        return (CharPos::new(from), CharPos::new(to));
-    }
+    let line_text = buffer.rope().slice(start.get()..end.get()).to_string();
     let tab_width = tab_width.max(1);
     let mut column = 0usize;
+    let mut visible = 0usize;
     let mut visible_start = None;
     let mut visible_end = start;
     let mut position = start.get();
-    for ch in buffer.rope().slice(start.get()..end.get()).chars() {
-        let advance = if ch == '\t' {
+    for grapheme in GraphemeClusters::new(&line_text) {
+        let grapheme_start = position;
+        position += grapheme.chars().count();
+        let advance = if grapheme == "\t" {
             tab_width - (column % tab_width)
         } else {
-            UnicodeWidthChar::width(ch).unwrap_or(0)
+            UnicodeWidthStr::width(grapheme)
         };
-        let char_pos = position;
-        position += 1;
         if column + advance <= hscroll {
             column += advance;
             continue;
@@ -1066,19 +1144,124 @@ fn visible_line_bounds(
             column += advance;
             continue;
         }
-        if column + advance > hscroll + width {
+        if visible + advance > width {
             break;
         }
         if visible_start.is_none() {
-            visible_start = Some(CharPos::new(char_pos));
+            visible_start = Some(CharPos::new(grapheme_start));
         }
         visible_end = CharPos::new(position);
         column += advance;
+        visible += advance;
     }
     match visible_start {
         Some(start) => (start, visible_end),
-        None if hscroll == 0 => (start, end),
+        None if hscroll == 0 => (CharPos::new(start.get()), CharPos::new(start.get())),
         None => (CharPos::new(end.get()), CharPos::new(end.get())),
+    }
+}
+
+fn merge_char_ranges(mut ranges: Vec<CharRange>) -> Vec<CharRange> {
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<CharRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn merge_source_ranges(mut ranges: Vec<SourceRange>) -> Vec<SourceRange> {
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<SourceRange> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn coverage_covers(covered: &[SourceRange], required: &SourceRange) -> bool {
+    covered
+        .iter()
+        .any(|range| range.start <= required.start && range.end >= required.end)
+}
+
+fn is_regional_indicator(ch: char) -> bool {
+    matches!(ch, '\u{1F1E6}'..='\u{1F1FF}')
+}
+
+fn is_grapheme_extend(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+            | '\u{1F3FB}'..='\u{1F3FF}'
+            | '\u{E0020}'..='\u{E007F}'
+            | '\u{20E3}'
+    ) || UnicodeWidthChar::width(ch) == Some(0)
+}
+
+struct GraphemeClusters<'a> {
+    text: &'a str,
+    position: usize,
+}
+
+impl<'a> GraphemeClusters<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, position: 0 }
+    }
+}
+
+impl<'a> Iterator for GraphemeClusters<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.position >= self.text.len() {
+            return None;
+        }
+        let start = self.position;
+        let mut chars = self.text[start..].char_indices().peekable();
+        let (_, first) = chars.next()?;
+        let mut end = start + first.len_utf8();
+        let mut previous = first;
+        let mut after_zwj = first == '\u{200D}';
+        let mut regional = usize::from(is_regional_indicator(first));
+        while let Some(&(offset, ch)) = chars.peek() {
+            let attaches = (previous == '\r' && ch == '\n')
+                || ch == '\u{200D}'
+                || after_zwj
+                || is_grapheme_extend(ch)
+                || (regional == 1 && is_regional_indicator(ch));
+            if !attaches {
+                break;
+            }
+            chars.next();
+            end = start + offset + ch.len_utf8();
+            if ch == '\u{200D}' {
+                after_zwj = true;
+            } else if after_zwj {
+                after_zwj = false;
+            }
+            if is_regional_indicator(ch) {
+                regional = if regional == 1 { 2 } else { 1 };
+            } else if !is_grapheme_extend(ch) {
+                regional = 0;
+            }
+            previous = ch;
+        }
+        self.position = end;
+        Some(&self.text[start..end])
     }
 }
 
@@ -1264,7 +1447,7 @@ mod tests {
             while text.chars().count() <= FULL_TREE_CHARS {
                 text.push_str("(display 1)\n");
             }
-            buffer.set_text(&text);
+            buffer.set_text(&text).unwrap();
             buffer.language = Some("host".to_string());
         }
         editor
@@ -1873,7 +2056,7 @@ mod tests {
             let mut text = String::from("(begin ");
             text.push_str(&"a ".repeat(150_000));
             text.push(')');
-            buffer.set_text(&text);
+            buffer.set_text(&text).unwrap();
             buffer.language = Some("scheme".to_string());
             buffer.set_point(CharPos::new(text.chars().count() - 10));
         }
@@ -1886,7 +2069,9 @@ mod tests {
         }
         let buffer = editor.buffer(id).unwrap();
         let window = editor.window(editor.selected_window_id()).unwrap();
-        let range = visible_range(buffer, window, 8);
+        let ranges = visible_ranges(buffer, window, 8);
+        assert_eq!(ranges.len(), 1);
+        let range = ranges[0];
         assert!(range.len() <= 1024, "visible range was {}", range.len());
         assert!(range.start.get() > 299_000);
 
@@ -1899,5 +2084,290 @@ mod tests {
         assert!(
             state.documents[&id].text().chars().count() <= super::window::TREE_WINDOW_HARD_CHARS
         );
+    }
+
+    #[test]
+    fn cached_window_rejects_a_same_first_char_token_after_edit_before_start() {
+        let mut text = "(define (pad i) i)\n".repeat(14_000);
+        text.push_str("#|");
+        text.push_str(&"x".repeat(40_000));
+        text.push_str("|#\n");
+        let marker_start = text.chars().count();
+        text.push_str("\"a\"\"b\"\n");
+        let mut buffer = buffer(&text);
+        let id = zako_core::ids::buffer_from_u64((1 << 32) | 70).unwrap();
+        let focus = CharPos::new(marker_start + 4);
+        let mut state = LangState::new();
+        state
+            .with_tree(id, &buffer, Some(focus), 8, |_, _| ())
+            .unwrap();
+        buffer.insert(CharPos::new(marker_start + 2), "x").unwrap();
+        let new_focus = CharPos::new(focus.get() + 1);
+        let result = state
+            .with_tree(id, &buffer, Some(new_focus), 8, |tree, source| {
+                let local = source.to_local(new_focus);
+                let parse = zako_lang::sexp::parse_state(tree, source.text(), local);
+                let kind = zako_lang::nav::kind_at(tree, source.text(), local).unwrap_or_default();
+                (source.base(), parse.in_string, kind)
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.0, CharPos::new(marker_start + 4));
+        assert!(
+            result.1,
+            "focus inside the second string must stay in_string"
+        );
+        assert_eq!(result.2, "string");
+    }
+
+    #[test]
+    fn cached_window_column_offset_drives_indent_context_on_large_buffer() {
+        let pad = "(define (pad i) i)\n".repeat(14_000);
+        let target = "  (begin (foo) x\n    y)\n";
+        let text = format!("{pad}{target}");
+        let mut buffer = buffer(&text);
+        let id = zako_core::ids::buffer_from_u64((1 << 32) | 71).unwrap();
+        let pad_len = pad.chars().count();
+        let focus = CharPos::new(pad_len + target.find("y)").unwrap());
+        let mut state = LangState::new();
+        let context = |state: &mut LangState, buffer: &Buffer| {
+            state
+                .with_tree(id, buffer, Some(focus), 8, |tree, source| {
+                    let local = source.to_local(focus);
+                    let context = zako_lang::indent::context_with_column_offset(
+                        tree,
+                        source.text(),
+                        local,
+                        8,
+                        source.column_offset(),
+                    );
+                    (
+                        source.column_offset(),
+                        context.open_column,
+                        context.first_arg_column,
+                    )
+                })
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(context(&mut state, &buffer), (2, Some(2), Some(9)));
+        buffer
+            .delete(CharPos::new(pad_len), CharPos::new(pad_len + 2))
+            .unwrap();
+        buffer.insert(CharPos::new(pad_len), "\t\t").unwrap();
+        assert_eq!(context(&mut state, &buffer), (16, Some(16), Some(23)));
+    }
+
+    #[test]
+    fn visible_ranges_clip_every_visible_line() {
+        let mut editor = Editor::new((40, 8));
+        let id = editor.create_buffer("middle-long.scm");
+        let long_line = format!("{}{}\n", "(define (b) ", "x".repeat(500));
+        let text = format!("(define (a) 1)\n{long_line}(define (c) 2)\n");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text(&text).unwrap();
+            buffer.language = Some("scheme".to_string());
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        let buffer = editor.buffer(id).unwrap();
+        let window = editor.window(editor.selected_window_id()).unwrap();
+        let (from, to) = visible_line_bounds(buffer, 1, 0, 40, 8);
+        assert_eq!(to.get() - from.get(), 40);
+        let ranges = visible_ranges(buffer, window, 8);
+        assert!(!ranges.is_empty());
+        assert!(
+            ranges.iter().all(|range| range.len() <= 80),
+            "middle lines were not clipped: {ranges:?}"
+        );
+        let middle_start = buffer.line_bounds(1).0;
+        for range in ranges {
+            if range.start <= middle_start && range.end > middle_start {
+                assert!(range.end <= middle_start + 40);
+            }
+        }
+    }
+
+    #[test]
+    fn multiple_windows_highlight_disjoint_viewports() {
+        let mut editor = Editor::new((80, 20));
+        let id = editor.create_buffer("multi-window.scm");
+        let mut text = String::new();
+        for index in 0..200 {
+            if index == 0 || index == 150 {
+                text.push_str("(define (target x) x)\n");
+            } else {
+                text.push_str("(define (pad x) x)\n");
+            }
+        }
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text(&text).unwrap();
+            buffer.language = Some("scheme".to_string());
+        }
+        let first = editor.selected_window_id();
+        editor.set_window_buffer(first, id).unwrap();
+        let second = editor.split_window(first, false).unwrap();
+        editor.set_window_buffer(second, id).unwrap();
+        let line150 = editor.buffer(id).unwrap().line_bounds(150).0;
+        editor.set_window_start(first, CharPos::ZERO).unwrap();
+        editor.set_window_start(second, line150).unwrap();
+        editor.faces.define("keyword", Face::default());
+
+        let mut state = LangState::new();
+        state.refresh(&mut editor);
+        let coverage = state.coverage.get(&id).expect("coverage");
+        assert_eq!(
+            coverage.ranges.len(),
+            2,
+            "disjoint viewports must stay separate: {:?}",
+            coverage.ranges
+        );
+        assert!(coverage.ranges[0].end < coverage.ranges[1].start);
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let keyword = editor.faces.id("keyword").unwrap();
+        let has_keyword = |pos: usize| {
+            layer
+                .runs
+                .iter()
+                .any(|run| run.face == keyword && run.start.get() <= pos && pos < run.end.get())
+        };
+        assert!(has_keyword(1));
+        assert!(has_keyword(line150.get() + 1));
+        let gap = buffer.line_bounds(75).0.get() + 1;
+        assert!(!has_keyword(gap), "gap text must not be queried");
+
+        editor
+            .buffer_mut(id)
+            .unwrap()
+            .highlight
+            .as_mut()
+            .unwrap()
+            .runs
+            .clear();
+        state.refresh(&mut editor);
+        assert!(
+            editor
+                .buffer(id)
+                .unwrap()
+                .highlight
+                .as_ref()
+                .unwrap()
+                .runs
+                .is_empty(),
+            "covered viewports must not be queried again"
+        );
+    }
+
+    #[test]
+    fn large_buffer_viewport_highlight_reaches_beyond_one_window() {
+        let mut text = String::from("(begin\n");
+        for _ in 0..35_000 {
+            text.push_str("  (pad)\n");
+        }
+        let first_target_line = 1 + 35_000;
+        for index in 0..6 {
+            text.push_str(&format!("  (define (f{index}) \"{}\")\n", "x".repeat(4000)));
+        }
+        text.push_str(")\n");
+        assert!(text.chars().count() > FULL_TREE_CHARS);
+        let mut editor = Editor::new((5000, 7));
+        let id = editor.create_buffer("large-viewport.scm");
+        {
+            let buffer = editor.buffer_mut(id).unwrap();
+            buffer.set_text(&text).unwrap();
+            buffer.language = Some("scheme".to_string());
+        }
+        editor
+            .set_window_buffer(editor.selected_window_id(), id)
+            .unwrap();
+        let start = editor.buffer(id).unwrap().line_bounds(first_target_line).0;
+        editor
+            .set_window_start(editor.selected_window_id(), start)
+            .unwrap();
+        editor.faces.define("keyword", Face::default());
+        editor.faces.define("string", Face::default());
+
+        let mut state = LangState::new();
+        state.refresh(&mut editor);
+        let buffer = editor.buffer(id).unwrap();
+        let layer = buffer.highlight.as_ref().expect("highlight layer");
+        let keyword = editor.faces.id("keyword").unwrap();
+        let last_line_start = buffer.line_bounds(first_target_line + 5).0;
+        let define = last_line_start.get() + 4;
+        assert!(
+            layer.runs.iter().any(|run| {
+                run.face == keyword && run.start.get() <= define && define < run.end.get()
+            }),
+            "highlighting stopped at the first parse window: {:?}",
+            layer.runs
+        );
+        let coverage = state.coverage.get(&id).expect("coverage");
+        assert_eq!(coverage.ranges.len(), 1);
+        assert!(coverage.ranges[0].start <= SourcePos::new(start.get()));
+        assert!(
+            coverage.ranges[0].end
+                >= SourcePos::new(buffer.line_bounds(first_target_line + 5).1.get())
+        );
+    }
+
+    #[test]
+    fn long_line_hscroll_matches_grapheme_display_width() {
+        assert!(is_grapheme_extend('\u{301}'));
+        let prefix = "a\t中😀e\u{301}\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let mut text = format!("{prefix}{}\n", "x".repeat(10_000));
+        let mut buffer = Buffer::from_text("long.scm", &text);
+        assert_eq!(
+            visible_line_bounds(&buffer, 0, 8, 7, 8),
+            (CharPos::new(2), CharPos::new(13))
+        );
+        assert_eq!(visible_line_bounds(&buffer, 0, 9, 7, 8).0, CharPos::new(3));
+        assert_eq!(visible_line_bounds(&buffer, 0, 12, 4, 8).0, CharPos::new(4));
+
+        let long_line = format!("{}\n", "x".repeat(9000));
+        text = long_line;
+        buffer = Buffer::from_text("virtual.scm", &text);
+        buffer
+            .add_insert_span(
+                CharPos::ZERO,
+                "虚拟",
+                None,
+                zako_core::VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        assert_eq!(
+            visible_line_bounds(&buffer, 0, 4, 3, 8),
+            (CharPos::new(2), CharPos::new(5))
+        );
+    }
+
+    #[test]
+    fn large_window_parses_pipe_keyword_at_focus() {
+        let mut text = "(define (pad i) i)\n".repeat(14_000);
+        text.push_str("#|");
+        text.push_str(&"x".repeat(40_000));
+        text.push_str("|#\n");
+        let keyword_start = text.chars().count();
+        text.push_str("#:|my keyword|\n");
+        let buffer = buffer(&text);
+        let focus = CharPos::new(keyword_start + 6);
+        let id = zako_core::ids::buffer_from_u64((1 << 32) | 72).unwrap();
+        let result = LangState::new()
+            .with_tree(id, &buffer, Some(focus), 8, |tree, source| {
+                let local = source.to_local(focus);
+                (
+                    zako_lang::nav::kind_at(tree, source.text(), local).unwrap_or_default(),
+                    zako_lang::sexp::parse_state(tree, source.text(), local).in_string,
+                    tree.root_node().has_error(),
+                )
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.0, "keyword");
+        assert!(!result.1);
+        assert!(!result.2, "window tree should parse the keyword cleanly");
     }
 }

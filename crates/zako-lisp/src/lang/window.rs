@@ -1,7 +1,6 @@
 //! Bounded parse windows for point queries and viewport highlighting on large
 //! buffers, aligned with the tree-sitter-scheme lexical grammar.
 
-use unicode_width::UnicodeWidthChar;
 use zako_core::Buffer;
 use zako_core::grapheme::display_width_with_tabs;
 use zako_core::pos::{CharPos, CharRange};
@@ -98,8 +97,12 @@ impl CachedWindow {
         let required_end = required_end.get().min(len);
         let mut range = self.range;
         let mut column_offset = self.column_offset;
+        let mut start_signature = self.start_signature.clone();
 
         if self.source_version != source_version {
+            if start_signature.is_empty() {
+                return None;
+            }
             let old_start = range.start.get();
             let old_end = range.end.get();
             if old_start >= len {
@@ -110,55 +113,66 @@ impl CachedWindow {
                 CharPos::new(old_start),
                 CharPos::new(probe_end),
             ));
-            let keeps_start = !self.start_signature.is_empty()
-                && probe
-                    .chars()
-                    .zip(self.start_signature.chars())
-                    .next()
-                    .is_some_and(|(current, previous)| current == previous);
-            if keeps_start {
-                let delta = len as isize - self.source_len as isize;
+            let delta = len as isize - self.source_len as isize;
+            let extend_end = |old_end: usize| {
                 let mut new_end = old_end;
                 if delta >= 0 {
                     let max_end = (old_start + TREE_WINDOW_HARD_CHARS).min(len);
                     new_end = old_end.saturating_add(delta as usize).min(max_end);
                 }
-                new_end = new_end.min(len);
+                new_end.min(len)
+            };
+            let shifted_candidate = old_start.checked_add_signed(delta);
+            let shifted = shifted_candidate.filter(|start| {
+                *start < len
+                    && matches_signature_at(buffer, *start, &start_signature)
+                    && *start != old_start
+            });
+            if probe.starts_with(&start_signature) {
+                let new_end = extend_end(old_end);
                 range = CharRange::new(
                     CharPos::new(old_start),
                     CharPos::new(new_end.max(old_start)),
                 );
-            } else if !self.start_signature.is_empty() {
-                let shift = find_prefix_shift(&probe, &self.start_signature)?;
-                let new_start = old_start.checked_add(shift)?;
-                if new_start >= len {
-                    return None;
-                }
-                let new_end = old_end.saturating_add(shift).min(len);
-                let inserted = buffer.source_range_text(CharRange::new(
-                    CharPos::new(old_start),
-                    CharPos::new(new_start),
-                ));
-                column_offset = advance_column(column_offset, &inserted, tab_width);
+            } else if let Some(new_start) = shifted {
+                let new_end = old_end.saturating_add_signed(delta).min(len);
                 range = CharRange::new(
                     CharPos::new(new_start),
                     CharPos::new(new_end.max(new_start)),
                 );
+            } else if probe.chars().next() == start_signature.chars().next()
+                && delta.unsigned_abs() <= START_SIGNATURE_CHARS
+            {
+                let new_end = extend_end(old_end);
+                range = CharRange::new(
+                    CharPos::new(old_start),
+                    CharPos::new(new_end.max(old_start)),
+                );
+                start_signature = signature(&buffer.source_range_text(CharRange::new(
+                    CharPos::new(old_start),
+                    CharPos::new((old_start + START_SIGNATURE_CHARS).min(len)),
+                )));
             } else {
                 return None;
             }
+            column_offset = source_column_offset(buffer, range.start.get(), tab_width);
         }
 
         if range.len() > TREE_WINDOW_HARD_CHARS {
             return None;
         }
-        if range.start.get() > focus || range.end.get() < focus || range.end.get() < required_end {
+        let has_focus_char = focus >= len || range.end.get() > focus;
+        if range.start.get() > focus
+            || range.end.get() < focus
+            || (required_end > focus && !has_focus_char)
+        {
             return None;
         }
         self.source_version = source_version;
         self.source_len = len;
         self.range = range;
         self.column_offset = column_offset;
+        self.start_signature = start_signature;
         Some(WindowChoice {
             range,
             column_offset,
@@ -230,14 +244,13 @@ pub(crate) fn choose_window(
     let (mut start_char, mut start_byte, span) = match start {
         Some((char_pos, byte_pos, span)) => (char_pos, byte_pos, span),
         None => {
-            let mut position = focus.saturating_sub(DEGRADED_WINDOW_CHARS / 2);
-            if position + DEGRADED_WINDOW_CHARS < required_end {
-                position = required_end.saturating_sub(DEGRADED_WINDOW_CHARS);
-            }
-            if focus < len && position + DEGRADED_WINDOW_CHARS <= focus {
-                position = focus + 1 - DEGRADED_WINDOW_CHARS;
-            }
-            let position = position.min(len);
+            let centered = focus.saturating_sub(DEGRADED_WINDOW_CHARS / 2);
+            let position = if required_end > centered + DEGRADED_WINDOW_CHARS {
+                focus
+            } else {
+                centered
+            };
+            let position = position.min(focus).min(len);
             (
                 position,
                 byte_of_char(&prefix, position),
@@ -270,25 +283,38 @@ fn byte_of_char(text: &str, char_pos: usize) -> usize {
         .unwrap_or(text.len())
 }
 
-fn find_prefix_shift(probe: &str, signature: &str) -> Option<usize> {
-    for (index, (byte, _)) in probe.char_indices().enumerate().skip(1).take(32) {
-        if probe[byte..].starts_with(signature) {
-            return Some(index);
-        }
+fn matches_signature_at(buffer: &Buffer, start: usize, signature: &str) -> bool {
+    let length = signature.chars().count();
+    if length == 0 {
+        return false;
     }
-    None
+    let end = start.saturating_add(length).min(buffer.source_len());
+    buffer.source_range_text(CharRange::new(CharPos::new(start), CharPos::new(end))) == signature
 }
 
-fn advance_column(mut column: usize, text: &str, tab_width: usize) -> usize {
-    let tab_width = tab_width.max(1);
-    for ch in text.chars() {
-        match ch {
-            '\n' => column = 0,
-            '\t' => column += tab_width - (column % tab_width),
-            _ => column += UnicodeWidthChar::width(ch).unwrap_or(0),
-        }
+fn source_column_offset(buffer: &Buffer, start: usize, tab_width: usize) -> usize {
+    if start == 0 {
+        return 0;
     }
-    column
+    let mut end = start.min(buffer.source_len());
+    let mut chunks = Vec::new();
+    while end > 0 {
+        let begin = end.saturating_sub(256);
+        let chunk =
+            buffer.source_range_text(CharRange::new(CharPos::new(begin), CharPos::new(end)));
+        if let Some(index) = chunk.rfind('\n') {
+            chunks.push(chunk[index + 1..].to_string());
+            break;
+        }
+        chunks.push(chunk);
+        end = begin;
+    }
+    chunks.reverse();
+    let mut prefix = String::new();
+    for chunk in chunks {
+        prefix.push_str(&chunk);
+    }
+    display_width_with_tabs(&prefix, tab_width.max(1))
 }
 
 fn next_char(text: &str, index: usize) -> Option<(char, usize)> {
@@ -446,6 +472,14 @@ fn scan_prefix(text: &str, focus: usize) -> Option<ScanOutcome> {
                         }
                         index += 2;
                         char_index += 2;
+                    } else if rest.starts_with("#:") {
+                        if depth == 0 {
+                            prefix_start = None;
+                        }
+                        let end = skip_keyword(text, index);
+                        let length = text[index..end].chars().count();
+                        index = end;
+                        char_index += length;
                     } else if rest.starts_with("#!") {
                         let length = directive_len(rest);
                         index += length;
@@ -947,6 +981,8 @@ fn skip_datum_comment(text: &str, start: usize) -> Option<usize> {
                             break;
                         } else if rest.starts_with("#\\") {
                             index = skip_char_literal(text, index);
+                        } else if rest.starts_with("#:") {
+                            index = skip_keyword(text, index);
                         } else if rest.starts_with("#!") {
                             index = skip_directive(text, index);
                         } else if rest.starts_with("#(") {
@@ -1038,5 +1074,172 @@ mod tests {
         let focus = CharPos::new(text.chars().count());
         let choice = choose_window(&buffer, focus, focus, 8);
         assert!(choice.range.len() <= TREE_WINDOW_HARD_CHARS);
+    }
+
+    #[test]
+    fn cached_window_rejects_a_same_first_char_token_moved_to_the_start() {
+        let mut buffer = Buffer::from_text("adjacent.scm", "\"a\"\"b\"");
+        let focus = CharPos::new(4);
+        let (mut cache, choice) = cached(&buffer, focus);
+        assert_eq!(choice.range.start, CharPos::new(3));
+        assert_eq!(
+            buffer.source_range_text(choice.range),
+            "\"b\"",
+            "the cached window starts inside the second string"
+        );
+        buffer.insert(CharPos::new(2), "x").unwrap();
+        let reused = cache
+            .try_reuse(
+                &buffer,
+                "scheme",
+                buffer.source_version,
+                CharPos::new(5),
+                CharPos::new(6),
+                8,
+            )
+            .expect("the window start moves to the second string");
+        assert_eq!(reused.range.start, CharPos::new(4));
+        assert_eq!(buffer.source_range_text(reused.range), "\"b\"");
+        assert_eq!(reused.column_offset, 4);
+    }
+
+    #[test]
+    fn cached_window_recomputes_column_after_same_line_edits() {
+        let mut buffer = Buffer::from_text("columns.scm", "  (define x 1)\n");
+        let focus = CharPos::new(12);
+        let (mut cache, choice) = cached(&buffer, focus);
+        assert_eq!(choice.range.start, CharPos::new(2));
+        assert_eq!(choice.column_offset, 2);
+        buffer.delete(CharPos::ZERO, CharPos::new(2)).unwrap();
+        buffer.insert(CharPos::ZERO, "\t\t").unwrap();
+        let reused = cache
+            .try_reuse(
+                &buffer,
+                "scheme",
+                buffer.source_version,
+                focus,
+                CharPos::new(focus.get() + 1),
+                8,
+            )
+            .expect("equal length edit still recomputes the column");
+        assert_eq!(reused.range.start, CharPos::new(2));
+        assert_eq!(reused.column_offset, 16);
+    }
+
+    #[test]
+    fn cached_window_column_tracks_inserted_tabs_wide_graphemes_and_newlines() {
+        let mut buffer = Buffer::from_text("wide.scm", "  (define x 1)\n");
+        let focus = CharPos::new(12);
+        let (mut cache, choice) = cached(&buffer, focus);
+        assert_eq!(choice.range.start, CharPos::new(2));
+        buffer
+            .insert(
+                CharPos::new(1),
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}\t",
+            )
+            .unwrap();
+        let new_focus = CharPos::new(focus.get() + 8);
+        let reused = cache
+            .try_reuse(
+                &buffer,
+                "scheme",
+                buffer.source_version,
+                new_focus,
+                CharPos::new(new_focus.get() + 1),
+                8,
+            )
+            .expect("insertion before the window shifts the start");
+        let prefix = buffer.source_range_text(CharRange::new(CharPos::ZERO, reused.range.start));
+        let line = prefix.rsplit('\n').next().unwrap_or("");
+        assert_eq!(reused.column_offset, display_width_with_tabs(line, 8));
+        assert_eq!(reused.column_offset, 9);
+        assert!(
+            buffer
+                .source_range_text(reused.range)
+                .starts_with("(define")
+        );
+    }
+
+    #[test]
+    fn cached_window_column_resets_after_a_newline_before_the_start() {
+        let mut buffer = Buffer::from_text("newline.scm", "  (define x 1)\n");
+        let focus = CharPos::new(12);
+        let (mut cache, choice) = cached(&buffer, focus);
+        assert_eq!(choice.range.start, CharPos::new(2));
+        buffer.insert(CharPos::ZERO, "\t\n").unwrap();
+        let new_focus = CharPos::new(focus.get() + 2);
+        let reused = cache
+            .try_reuse(
+                &buffer,
+                "scheme",
+                buffer.source_version,
+                new_focus,
+                CharPos::new(new_focus.get() + 1),
+                8,
+            )
+            .expect("newline before the start shifts the window");
+        assert_eq!(reused.range.start, CharPos::new(4));
+        assert_eq!(reused.column_offset, 2);
+    }
+
+    #[test]
+    fn degraded_window_always_contains_focus() {
+        let text = format!("(begin {} )", "a ".repeat(150_000));
+        let buffer = Buffer::from_text("single-line.scm", &text);
+        let focus = CharPos::new(150_000);
+        let required_end = CharPos::new(focus.get() + 4096);
+        let choice = choose_window(&buffer, focus, required_end, 8);
+        assert!(choice.range.start <= focus);
+        assert!(choice.range.end > focus);
+        assert_eq!(choice.range.start, focus);
+        assert!(choice.range.len() <= 1024);
+        assert_eq!(
+            choice.range.end,
+            CharPos::new((focus.get() + 1024).min(buffer.source_len()))
+        );
+
+        let near = CharPos::new(focus.get() + 200);
+        let choice = choose_window(&buffer, focus, near, 8);
+        assert!(choice.range.start <= focus);
+        assert!(choice.range.end > focus);
+        assert!(choice.range.end >= near);
+    }
+
+    #[test]
+    fn scanner_skips_keyword_dispatch_and_pipe_keywords() {
+        for (text, focus) in [
+            ("#:keyword", 3),
+            ("#:|pipe keyword|", 6),
+            ("(list #:|inner|)", 10),
+        ] {
+            let scan = scan_prefix(text, focus).expect("scan");
+            assert!(
+                scan.literal_at_focus.is_none(),
+                "keyword pipe leaked into literal state: {text}"
+            );
+        }
+        let scan = scan_prefix("(#:foo)", 5).expect("scan");
+        assert_eq!(scan.depth, 1);
+        assert!(scan.literal_at_focus.is_none());
+    }
+
+    #[test]
+    fn large_window_anchors_before_a_pipe_keyword() {
+        let mut text = "(define (pad i) i)\n".repeat(14_000);
+        text.push_str("#|");
+        text.push_str(&"x".repeat(40_000));
+        text.push_str("|#\n");
+        let keyword_start = text.chars().count();
+        text.push_str("#:|my keyword|\n");
+        let buffer = Buffer::from_text("keyword.scm", &text);
+        let focus = CharPos::new(keyword_start + 6);
+        let choice = choose_window(&buffer, focus, CharPos::new(focus.get() + 1), 8);
+        assert!(choice.range.start <= CharPos::new(keyword_start));
+        assert!(choice.range.end > focus);
+        assert!(
+            buffer
+                .source_range_text(choice.range)
+                .starts_with("#:|my keyword|")
+        );
     }
 }

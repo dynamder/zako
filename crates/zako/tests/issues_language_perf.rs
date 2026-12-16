@@ -37,6 +37,9 @@ fn issue_37_language_ranges_use_display_space() {
 #[test]
 fn issue_54_syntax_tree_memory_tracks_the_viewport() {
     let _serial = serial();
+    if !cfg!(any(windows, target_os = "linux")) {
+        return;
+    }
     let baseline = peak_working_set(1_000);
     let large = peak_working_set(21_739);
     let retained = large.saturating_sub(baseline);

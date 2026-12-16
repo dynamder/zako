@@ -57,3 +57,33 @@
   (check "windowed parent covers the full document" (vector 0 target-chars)
          (%tree-node-parent buffer 20000))
   (kill-buffer-object buffer))
+
+(define gap-prefix (string-append prefix (repeat-text "(commented form here)\n" 2000)))
+(define adjacent-source
+  (pad-right (string-append gap-prefix "\"a\"\"b\"\n" suffix)))
+(define keyword-source
+  (pad-right (string-append gap-prefix "#:|my keyword|\n" suffix)))
+
+(let ((buffer (get-buffer-create "large-window-adjacent.scm")))
+  (set-buffer buffer)
+  (insert adjacent-source)
+  (scm-mode)
+  (let ((marker (string-length gap-prefix)))
+    (%buffer-insert! buffer (+ marker 2) "x")
+    (let ((focus (+ marker 5)))
+      (let ((state (%parse-partial-sexp buffer focus)))
+        (check "edit before cached start keeps string state" #t (vector-ref state 2))
+        (check "edit before cached start keeps string node" "string"
+               (%tree-node-kind buffer focus)))))
+  (kill-buffer-object buffer))
+
+(let ((buffer (get-buffer-create "large-window-keyword.scm")))
+  (set-buffer buffer)
+  (insert keyword-source)
+  (scm-mode)
+  (let* ((focus (+ (string-length gap-prefix) 6))
+         (state (%parse-partial-sexp buffer focus)))
+    (check "pipe keyword reports keyword node" "keyword"
+           (%tree-node-kind buffer focus))
+    (check "pipe keyword is not a string" #f (vector-ref state 2)))
+  (kill-buffer-object buffer))

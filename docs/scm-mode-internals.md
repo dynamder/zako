@@ -68,11 +68,12 @@ lisp/core/scm.scm                       缩进、sexp 导航、注释、求值�
 - `head`：开括号后的 symbol；头部是列表/字符串时为空。
 - `unterminated-comment`：point 位于未闭合的块注释中；行注释不算。
 - 所有构造（`;`、嵌套 `#| |#`、`#;`、字符串转义、`#(...)`、`#u8(...)`、
-  `'`/`` ` ``/`,`/`,@`、`[]`、`#\`、`|...|`）由 tree-sitter grammar 识别；
-  native 只把树上的位置换算成 display char index。只有大 buffer 的窗口锚点用
-  一段对齐 grammar 的扫描选择安全起点（行注释终止符含 `\r`/U+0085/U+2028/U+2029、
-  符号 `\x..;` 转义、`#vu8(`/`#u8(`/`#1=` 等 dispatch 前缀、`#;` 跳过使用显式栈
-  并限制深度），不参与 sexp 语义。
+  `'`/`` ` ``/`,`/`,@`、`[]`、`#\`、`|...|`、`#:` keyword 含 `#:|...|`）由
+  tree-sitter grammar 识别；native 只把树上的位置换算成 display char index。
+  只有大 buffer 的窗口锚点用一段对齐 grammar 的扫描选择安全起点（行注释终止符含
+  `\r`/U+0085/U+2028/U+2029、符号 `\x..;` 转义、`#vu8(`/`#u8(`/`#1=` 等
+  dispatch 前缀、`#;` 跳过使用显式栈并限制深度、`#:` keyword dispatch），不参与
+  sexp 语义。
 
 `%scan-sexps` 前后移动，`%matching-paren` 匹配括号，`%defun-bounds` 取 point 所在
 顶层 form，`%check-parens` 返回第一个不平衡位置。所有原语位置在 Scheme 侧都是
@@ -80,18 +81,25 @@ display char index；tree-sitter 在 source 投影上解析，换算集中在 na
 `%source-scan-sexps` / `%defun-source-bounds` / `%source-form-start` 直接返回
 source 空间位置，`%source-incomplete` 判断 source 片段是否以未闭合的
 form/字符串/块注释结尾，供求值、行号和 kill-sexp 使用 source 投影。
+`eval-last-sexp` 把 `%buffer-sexp-before` 返回的 display 起点经 `source-pos`
+换算回 source 位置后再计算行号。
 `%folds` 按 source 行号返回，由 `fold.scm` 映射。
 
 大 buffer（超过 `FULL_TREE_CHARS`，256K chars）上的点查询与视口高亮只解析 focus
 所在顶层 form 的有界窗口：普通窗口最多 16K chars；focus 在字面量内且需要覆盖其
-起点时硬上限 32K chars；无法锚定的超大单个顶层 form/字面量降级为 focus 周围约
-1K chars。窗口起点由对齐 grammar 的扫描选定，避开字符串、块/行/数据注释、`#\`
-和 `|...|`，并保留 opener 所在行前缀的列偏移供缩进。窗口模式下跳过注入高亮。
-不超过硬上限的顶层 form 会完整落入窗口；更大的单个 form 会在硬上限处截断（可能
-产生 ERROR 或深度失真），跨窗口字面量在降级窗口中不再保留字面量上下文。窗口按
-buffer version 缓存，编辑落在窗口内时复用并按编辑量校验/调整起点；未命中时才扫
-描一次 source 前缀。单行或长字面量的窗口同样受硬上限约束，视口高亮查询按可见行
-列裁剪。`%tree-node-parent` 对窗口树的 `program` 根返回完整文档范围。整 buffer
+起点时硬上限 32K chars；无法锚定的超大单个顶层 form/字面量降级为以 focus 为起点、
+始终包含 focus 的约 1K chars 窗口，并覆盖 required range 的前段。窗口起点由对齐
+grammar 的扫描选定，避开字符串、块/行/数据注释、`#\`、`|...|`、`#:` keyword
+dispatch（含 `#:|...|`），并保留 opener 所在行前缀的列偏移供缩进；列偏移按实际
+source 行内容和 grapheme/tab 显示宽度计算，缓存复用时随版本重算（含等长编辑）。
+窗口模式下跳过注入高亮。不超过硬上限的顶层 form 会完整落入窗口；更大的单个 form
+会在硬上限处截断（可能产生 ERROR 或深度失真），跨窗口字面量在降级窗口中不再保留
+字面量上下文。窗口按 buffer version 缓存，编辑落在窗口内时复用并按编辑量校验/调整
+起点（起点用完整前缀签名判断）；未命中时才扫描一次 source 前缀。单行或长字面量的
+窗口同样受硬上限约束；视口高亮按每个窗口的可见行与显示列逐行裁剪（grapheme/tab
+宽度与 renderer 一致），多个不相交视口分别缓存覆盖、不跨越 gap 合并，大 buffer
+视口超出单个解析窗口时用连续有界窗口覆盖完整可见区段；已覆盖的视口不重复解析或
+扫描前缀。`%tree-node-parent` 对窗口树的 `program` 根返回完整文档范围。整 buffer
 原语（`%query-run`、`%check-parens`、`%syntax-errors`、`%injections`、
 `%folds`/`%symbols`/`%textobjects`）解析临时的完整树，峰值内存随文件增长但不保留。
 
