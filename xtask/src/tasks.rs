@@ -2,6 +2,7 @@ use crate::cli::Command;
 use crate::dist;
 use crate::docs;
 use crate::doctor;
+use crate::install;
 use crate::lsp_smoke;
 use crate::process;
 use crate::workspace::Workspace;
@@ -27,6 +28,7 @@ pub fn execute(command: Command, offline: bool, locked: bool, release: bool) -> 
         Command::Check => check(&workspace),
         Command::Ci => ci(&workspace),
         Command::Dist => dist::run(&workspace),
+        Command::Install => install::run(&workspace),
         Command::Docs { check } => docs::run(&workspace, check),
         Command::Version => version(),
         Command::Fmt => fmt(&workspace),
@@ -48,6 +50,7 @@ fn builds_the_binary(command: &Command) -> bool {
             | Command::Smoke
             | Command::Ci
             | Command::Dist
+            | Command::Install
     )
 }
 

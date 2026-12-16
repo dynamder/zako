@@ -50,6 +50,8 @@ core is found relative to the executable. If the core lives elsewhere, set
 `ZAKO_CORE_DIR` to the directory containing `init.scm`. The Windows binary uses
 the static C runtime, so the VC++ redistributable is not required.
 
+From a source checkout, `cargo xtask install` builds the release binary and installs the bundle under the per-user data directory (`%LOCALAPPDATA%\zako\app` on Windows, `~/.local/share/zako/app` elsewhere), with a `zako` command shim in `~/.local/bin`.
+
 The quickstart below builds from source.
 
 ## Quickstart
@@ -215,6 +217,7 @@ map (`isearch.scm`, `query-replace.scm`, `minibuffer.scm`, `doc.scm`, and scm-mo
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
 | `cargo xtask docs [--check]` | generate / verify the in-editor manual |
 | `cargo xtask dist` | build a release archive under `dist/` |
+| `cargo xtask install` | build release and install the bundle plus a `zako` command locally |
 | `cargo xtask version` | print the workspace version |
 | `cargo xtask fmt` | format the whole workspace |
 | `cargo xtask doctor` | toolchain, clang-cl, Python, core directory, running instances |

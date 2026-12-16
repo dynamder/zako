@@ -6,10 +6,10 @@
   (chapter "tutorial-start" "开始使用" "tutorial-start.md" 1
     (node "tutorial-start" "开始使用" 1)
     (node "tutorial-start/1-启动" "1. 启动" 8)
-    (node "tutorial-start/2-核心概念" "2. 核心概念" 26)
-    (node "tutorial-start/3-屏幕与按键" "3. 屏幕与按键" 61)
-    (node "tutorial-start/4-第一次编辑打开保存退出" "4. 第一次编辑：打开、保存、退出" 91)
-    (node "tutorial-start/5-打开帮助手册" "5. 打开帮助手册" 114)
+    (node "tutorial-start/2-核心概念" "2. 核心概念" 27)
+    (node "tutorial-start/3-屏幕与按键" "3. 屏幕与按键" 62)
+    (node "tutorial-start/4-第一次编辑打开保存退出" "4. 第一次编辑：打开、保存、退出" 92)
+    (node "tutorial-start/5-打开帮助手册" "5. 打开帮助手册" 115)
   )
   (chapter "tutorial-editing" "核心编辑" "tutorial-editing.md" 1
     (node "tutorial-editing" "核心编辑" 1)

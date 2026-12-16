@@ -20,7 +20,8 @@ target\release\zako.exe
 target\release\zako.exe notes.txt
 ```
 
-其他平台把路径换成 `target/release/zako`。启动时可以带上要打开的文件；不带文件时
+其他平台把路径换成 `target/release/zako`。也可以运行 `cargo xtask install` 安装到
+用户目录，之后直接执行 `zako`。启动时可以带上要打开的文件；不带文件时
 会打开临时的 `*scratch*` buffer，并进入 Scheme 模式。
 
 ## 2. 核心概念

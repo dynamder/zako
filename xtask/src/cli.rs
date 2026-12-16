@@ -15,6 +15,7 @@ pub enum Command {
     Check,
     Ci,
     Dist,
+    Install,
     Docs {
         check: bool,
     },
@@ -103,6 +104,7 @@ impl Cli {
             "check" => bare(Command::Check, &before, &after, "check")?,
             "ci" => bare(Command::Ci, &before, &after, "ci")?,
             "dist" => bare(Command::Dist, &before, &after, "dist")?,
+            "install" => bare(Command::Install, &before, &after, "install")?,
             "docs" => {
                 reject(&after, "`--` 之后的参数")?;
                 let mut check = false;
@@ -210,6 +212,7 @@ pub fn usage() -> &'static str {
   check                    rustfmt --check + clippy -D warnings
   ci                       check + test + lsp-smoke
   dist                     release 构建并打包发行归档到 dist/
+  install                  release 构建并安装到本地用户目录
   docs [--check]           由 docs/*.md 生成 lisp/doc；--check 只校验是否最新
   version                  打印工作区版本
   fmt                      格式化整个工作区
@@ -324,6 +327,18 @@ mod tests {
             Cli::parse(["dist".to_string(), "--release".to_string()]),
             Err(ParseError::ReleaseNotSupported)
         );
+    }
+
+    #[test]
+    fn install_is_always_release_and_rejects_arguments() {
+        let cli = parse(&["install"]);
+        assert_eq!(cli.command, Command::Install);
+        assert!(!cli.release);
+        assert_eq!(
+            Cli::parse(["install".to_string(), "--release".to_string()]),
+            Err(ParseError::ReleaseNotSupported)
+        );
+        assert!(Cli::parse(["install".to_string(), "extra".to_string()]).is_err());
     }
 
     #[test]

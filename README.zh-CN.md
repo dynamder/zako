@@ -46,6 +46,8 @@ Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath zako
 把 `ZAKO_CORE_DIR` 指向含 `init.scm` 的目录。Windows 二进制使用静态 C 运行时，
 不需要 VC++ redistributable。
 
+从源码 checkout 可用 `cargo xtask install` 做 release 构建并安装到用户数据目录（Windows 为 `%LOCALAPPDATA%\zako\app`，其他平台为 `~/.local/share/zako/app`），并在 `~/.local/bin` 放一个 `zako` 命令入口。
+
 下面的快速开始是从源码构建。
 
 ## 快速开始
@@ -200,6 +202,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `cargo xtask ci` | `check` + `test` + `lsp-smoke` |
 | `cargo xtask docs [--check]` | 生成 / 校验内置手册 |
 | `cargo xtask dist` | release 构建并打包发行归档到 `dist/` |
+| `cargo xtask install` | release 构建并安装到用户数据目录，附带本地 `zako` 命令 |
 | `cargo xtask version` | 打印工作区版本 |
 | `cargo xtask fmt` | 格式化整个工作区 |
 | `cargo xtask doctor` | 打印工具链、clang-cl、Python、core 目录、运行中实例的诊断 |

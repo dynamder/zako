@@ -491,6 +491,7 @@ pub(crate) fn extensions() -> zako_lisp::Extensions {
 | `cargo xtask fmt` / `cargo xtask run [--release] [-- args]` | 格式化 / 运行编辑器 |
 | `cargo xtask docs [--check]` | 生成 / 校验内置手册 |
 | `cargo xtask dist` | 构建 release 发行归档 |
+| `cargo xtask install` | release 构建并安装到用户数据目录下的 `app/`（Windows：`%LOCALAPPDATA%\zako\app`，其他：`~/.local/share/zako/app`），在 `~/.local/bin` 创建 `zako` 命令入口 |
 | `cargo xtask version` | 打印 workspace 版本 |
 | `cargo xtask doctor` | 检查工具链、clang-cl、Python、core 目录等 |
 

@@ -478,7 +478,7 @@ crates/
   zako-platform/ paths.rs
   zako/          main.rs cli.rs daemon.rs
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
-xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs
+xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs dist.rs install.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm kill-ring.scm
                  buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm

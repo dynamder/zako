@@ -2316,6 +2316,7 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
  "unicode-width 0.2.3",
+ "zako-platform",
 ]
 
 [[package]]

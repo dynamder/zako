@@ -18,20 +18,8 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
             .map_err(|error| format!("无法清理 {}: {error}", stage.display()))?;
     }
     fs::create_dir_all(&stage).map_err(|error| format!("无法创建 {}: {error}", stage.display()))?;
-
-    copy_file(
-        &workspace.zako_binary(true),
-        &stage.join(format!("zako{}", std::env::consts::EXE_SUFFIX)),
-    )?;
-    copy_tree(
-        &workspace.root.join("lisp"),
-        &stage.join("lisp"),
-        &["tests"],
-    )?;
-    copy_tree(&workspace.root.join("docs"), &stage.join("docs"), &[])?;
-    for file in ["README.md", "README.zh-CN.md", "LICENSE"] {
-        copy_file(&workspace.root.join(file), &stage.join(file))?;
-    }
+    let binary = stage.join(format!("zako{}", std::env::consts::EXE_SUFFIX));
+    stage_bundle(workspace, &stage, &binary)?;
 
     let archive = dist_dir.join(archive_name(&name));
     if archive.is_file() {
@@ -42,6 +30,28 @@ pub fn run(workspace: &Workspace) -> Result<(), String> {
     smoke_test(&stage, &archive, &name)?;
 
     println!("==> 发行包: {}", archive.display());
+    Ok(())
+}
+
+pub(crate) fn stage_bundle(
+    workspace: &Workspace,
+    stage: &Path,
+    binary: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = binary.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建 {}: {error}", parent.display()))?;
+    }
+    copy_file(&workspace.zako_binary(true), binary)?;
+    copy_tree(
+        &workspace.root.join("lisp"),
+        &stage.join("lisp"),
+        &["tests"],
+    )?;
+    copy_tree(&workspace.root.join("docs"), &stage.join("docs"), &[])?;
+    for file in ["README.md", "README.zh-CN.md", "LICENSE"] {
+        copy_file(&workspace.root.join(file), &stage.join(file))?;
+    }
     Ok(())
 }
 
@@ -160,21 +170,31 @@ fn smoke_test(stage: &Path, archive: &Path, name: &str) -> Result<(), String> {
     let binary = smoke
         .join(name)
         .join(format!("zako{}", std::env::consts::EXE_SUFFIX));
-    let output = Command::new(&binary)
+    smoke_binary(&binary, &smoke, &smoke.join("steel-home"))?;
+    fs::remove_dir_all(&smoke).map_err(|error| format!("无法清理 {}: {error}", smoke.display()))?;
+    Ok(())
+}
+
+pub(crate) fn smoke_binary(
+    binary: &Path,
+    working_dir: &Path,
+    steel_home: &Path,
+) -> Result<(), String> {
+    let output = Command::new(binary)
         .args(["--eval", "(+ 1 2)"])
-        .current_dir(&smoke)
-        .env("STEEL_HOME", smoke.join("steel-home"))
+        .current_dir(working_dir)
+        .env_remove("ZAKO_CORE_DIR")
+        .env("STEEL_HOME", steel_home)
         .output()
         .map_err(|error| format!("无法运行 {}: {error}", binary.display()))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     if !output.status.success() || stdout.trim() != "3" {
         return Err(format!(
-            "发行包冒烟测试失败（{}）：stdout={:?} stderr={:?}",
+            "zako 冒烟测试失败（{}）：stdout={:?} stderr={:?}",
             output.status, stdout, stderr
         ));
     }
-    fs::remove_dir_all(&smoke).map_err(|error| format!("无法清理 {}: {error}", smoke.display()))?;
     Ok(())
 }
 

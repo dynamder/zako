@@ -2,6 +2,7 @@ mod cli;
 mod dist;
 mod docs;
 mod doctor;
+mod install;
 mod lsp_smoke;
 mod process;
 mod tasks;
