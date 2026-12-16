@@ -274,8 +274,9 @@ per-client writer thread
   `reader.*` 别名被移除。`read`/`read-syntax-object` 按需从端口逐个字符读取一个
   datum（保留多端口与流式语义，不预读后续数据，也不因端口后部的深层 form 拒绝浅层
   读取），在扫描过程中计数嵌套深度并在构造值前校验。
-- 新建裸 Steel Engine 的入口被禁用：`eval!` 与 `Engine::new`（含模块/别名入口）
-  返回明确错误，避免在未安装守卫的新 Engine 中执行动态构造的深层源码。
+- `eval!` 与 `Engine::new` 保持可用：`eval!` 对传入的源码字符串同样做深度检查；
+  但通过动态拼接源码或在新建 Engine 中执行的内层代码不会被宿主额外拦截，
+  调用方/插件需自行保证输入深度符合预期。
 - `%load-path-enter!`/`%load-path-leave!` 等内部生命周期原语在 core 加载后从全局
   环境移除，只存在于 `load`/async 派发闭包内；每个 client eval 结束/中断时清理
   load path 栈，避免跨 eval 或跨 client 污染相对 `load` 解析。

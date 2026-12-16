@@ -17,6 +17,8 @@
 (check "read! depth guard" #t (depth-error? (lambda () (read! deep))))
 (check "read depth guard" #t (depth-error? (lambda () (read (open-input-string deep)))))
 (check "shallow eval-string" 3 (eval-string "(+ 1 2)"))
+(check "shallow eval!" #t
+       (with-handler (lambda (error) #f) (eval! "(+ 1 2)") #t))
 
 (define nested-deep
   (string-append (make-string 50000 #\() "1" (make-string 50000 #\))))

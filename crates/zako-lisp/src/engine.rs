@@ -121,7 +121,6 @@ fn guard_eval_bindings(engine: &mut Engine) -> Result<(), String> {
         ("emit-expanded", "%guarded-emit-expanded"),
         ("load-expanded", "%guarded-load-expanded"),
         ("Engine::add-module", "%guarded-engine-add-module"),
-        ("Engine::new", "%guarded-engine-new"),
         ("#%expand", "%guarded-expand-syntax"),
     ]
     .into_iter()
@@ -1057,7 +1056,7 @@ mod tests {
     }
 
     #[test]
-    fn prefixed_eval_aliases_are_guarded_and_fresh_engines_are_disabled() {
+    fn prefixed_eval_aliases_are_guarded_and_eval_bang_stays_available() {
         zako_platform::prepare_steel_home().expect("STEEL_HOME");
         let (runtime, _tx, _replies) = test_runtime();
         let mut engine = create_engine(&runtime);
@@ -1065,7 +1064,6 @@ mod tests {
         let deep_quotes = r#"(string-append (make-string 100000 #\') "1")"#;
         let deep_parens = r#"(string-append (make-string 50000 #\() "1" (make-string 50000 #\)))"#;
         let deep_value = r#"(let loop ((n 2000) (x '1)) (if (= n 0) x (loop (- n 1) (list x))))"#;
-        let exploit = r#"(eval! "(eval-string (string-append (make-string 100000 (integer->char 39)) (string (integer->char 49))))")"#;
 
         for (label, source, expected) in [
             (
@@ -1118,40 +1116,31 @@ mod tests {
             );
         }
 
-        for (label, source) in [
-            ("global eval!", exploit.to_string()),
-            ("prefixed eval!", "(#%prim.eval! \"1\")".to_string()),
-            (
-                "required eval!",
-                format!("(require-builtin steel/meta)\n{exploit}"),
-            ),
-            ("prefixed Engine::new", "(#%prim.Engine::new)".to_string()),
-            (
-                "global Engine::new",
-                "(let ((engine (Engine::new))) (run! engine \"1\"))".to_string(),
-            ),
-            (
-                "aliased Engine::new",
-                "(require-builtin steel/meta as meta.)\n(meta.Engine::new)".to_string(),
-            ),
-            (
-                "aliased eval-string",
-                format!("(require-builtin steel/meta as meta.)\n(meta.eval-string {deep_quotes})"),
-            ),
-        ] {
-            let error = engine
-                .run(source.clone())
-                .expect_err(&format!("{label} must not create an unguarded engine"));
-            let message = error.to_string();
-            assert!(
-                message.contains("disabled") || message.contains("source nests 100000 levels deep"),
-                "unexpected {label} error: {message}"
-            );
-            assert!(
-                !message.contains("overflowed its stack"),
-                "{label} overflowed: {message}"
-            );
-        }
+        let error = engine
+            .run(format!(
+                "(require-builtin steel/meta as meta.)\n(meta.eval-string {deep_quotes})"
+            ))
+            .expect_err("aliased eval-string accepted deep input");
+        assert!(
+            error
+                .to_string()
+                .contains("source nests 100000 levels deep")
+        );
+
+        assert!(
+            engine.run("(eval! \"(+ 1 2)\")".to_string()).is_ok(),
+            "eval! must remain available"
+        );
+        assert!(
+            engine.run("(#%prim.eval! \"(+ 1 2)\")".to_string()).is_ok(),
+            "prefixed eval! must remain available"
+        );
+        assert!(
+            engine
+                .run("(let ((engine (Engine::new))) (run! engine \"1\"))".to_string())
+                .is_ok(),
+            "Engine::new must remain available"
+        );
 
         assert!(
             engine
