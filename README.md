@@ -263,8 +263,8 @@ and the Hacking section on design, architecture, testing, and collaboration. The
 source is `docs/manual.md` plus the chapter files; `cargo xtask docs` compiles
 them into `lisp/doc`.
 
-- Tutorial: [start](docs/tutorial-start.md), [editing](docs/tutorial-editing.md),
-  [Scheme editing](docs/tutorial-scheme.md), [extending zako](docs/tutorial-extend.md)
+- Tutorial: [start](docs/tutorial-start.md), [core editing](docs/tutorial-editing.md),
+  [Scheme and extensions](docs/tutorial-extend.md)
 - Reference: [primitives](docs/reference-primitives.md),
   [commands](docs/reference-commands.md),
   [Scheme API](docs/reference-scheme-api.md)

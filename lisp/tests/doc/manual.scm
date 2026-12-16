@@ -20,7 +20,7 @@
 (doc-next)
 (check "next from manual" "tutorial-start" (doc-current-node))
 (doc-next)
-(check "next section" "tutorial-start/1-终端编辑器是什么" (doc-current-node))
+(check "next section" "tutorial-start/1-启动" (doc-current-node))
 (doc-prev)
 (check "prev section" "tutorial-start" (doc-current-node))
 (doc-up)
@@ -62,7 +62,7 @@
    (check (string-append "chapter text " id)
           #t
           (> (buffer-size (current-buffer)) 0)))
- '("tutorial-start" "tutorial-editing" "tutorial-scheme" "tutorial-extend"
+ '("tutorial-start" "tutorial-editing" "tutorial-extend"
    "reference-primitives" "reference-commands" "reference-scheme-api"
    "isearch" "query-replace" "kill-ring" "virtual-content" "scheme-mode"
    "design" "architecture" "language-architecture" "testing" "collaboration"

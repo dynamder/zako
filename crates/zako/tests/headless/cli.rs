@@ -150,6 +150,6 @@ fn version_surfaces_agree() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8_lossy(&output.stdout).trim(),
-        format!("zako {version}  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands")
+        format!("zako {version}  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual")
     );
 }

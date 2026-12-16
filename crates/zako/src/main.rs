@@ -744,7 +744,9 @@ fn print_help() {
     println!("  --core DIR      load the Scheme core from DIR instead of searching");
     println!("  --panic         TUI only: panic after the first frame (terminal restore test)");
     println!();
-    println!("keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, F10/C-q force quit");
+    println!(
+        "keys: C-x C-f open, C-x C-s save, C-x C-c quit, M-x commands, C-c h i manual, F10/C-q force quit"
+    );
 }
 
 #[cfg(test)]

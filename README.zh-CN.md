@@ -243,8 +243,8 @@ lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LS
 设计与实现说明。文档源是 `docs/manual.md` 和各章文件，`cargo xtask docs` 把它们
 编译到 `lisp/doc`。
 
-- 教程：[开始使用](docs/tutorial-start.md)、[日常编辑](docs/tutorial-editing.md)、
-  [编辑 Scheme](docs/tutorial-scheme.md)、[扩展 zako](docs/tutorial-extend.md)
+- 教程：[开始使用](docs/tutorial-start.md)、[核心编辑](docs/tutorial-editing.md)、
+  [Scheme 与扩展](docs/tutorial-extend.md)
 - 参考：[原语](docs/reference-primitives.md)、[命令](docs/reference-commands.md)、
   [Scheme API](docs/reference-scheme-api.md)
 - [搜索](docs/isearch.md)

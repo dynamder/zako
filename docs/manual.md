@@ -2,8 +2,8 @@
 
 这是 zako 的内置文档，分为**教程**和**手册**两部分。
 
-- **教程**面向第一次使用终端文本编辑器、没有用过 vim / Emacs / Helix 的读者。
-  从头读完后，你应该能完成日常编辑，并知道怎样用 Scheme 扩展 zako。
+- **教程**面向新手：先讲清 frame、window、buffer、Scheme 与扩展这些核心概念，再
+  覆盖核心编辑操作和用 Scheme 定制 zako。
 - **手册**用于快速查阅：原语和 Scheme 函数的 API、内置命令、默认键位、
   各功能的规则，以及想改 zako 本身时需要的架构与实现说明。
 
@@ -15,10 +15,9 @@
 
 第一次使用请按顺序阅读：
 
-- [开始使用 zako：打开、编辑、保存、退出](tutorial-start.md)
-- [日常编辑：移动、选择、搜索、窗口与帮助](tutorial-editing.md)
-- [编辑 Scheme：scm-mode 与基本语法](tutorial-scheme.md)
-- [扩展 zako：用 Scheme 添加命令、键位和模式](tutorial-extend.md)
+- [开始使用：核心概念与第一次编辑](tutorial-start.md)
+- [核心编辑：移动、选择、搜索与窗口](tutorial-editing.md)
+- [Scheme 与扩展：scm-mode、求值与配置](tutorial-extend.md)
 
 ## 手册
 

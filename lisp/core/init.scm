@@ -131,7 +131,7 @@
 
 (define (zako-banner)
   (string-append "zako " (zako-version)
-                 "  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands"))
+                 "  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual"))
 
 (define (zako-init)
   (set-running! #t)

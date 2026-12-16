@@ -59,7 +59,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 操作：在目标终端运行 `target\release\zako.exe`。
   - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现空白 `*scratch*`；mode-line 为
     ` *scratch*  Scheme  L1:1  -`；底部提示行
-    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x commands`；无闪烁、无残影。
+    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。
   - 实测：
   - 结论：时间对人类不可感知，体感是瞬间
 
