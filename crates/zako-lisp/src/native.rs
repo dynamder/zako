@@ -56,6 +56,27 @@ pub fn core_err(error: zako_core::CoreError) -> SteelErr {
     err(error.to_string())
 }
 
+/// The shared contract for ids that do not name a live object: report a Scheme
+/// error naming the kind and id instead of returning a sentinel like `#f`,
+/// `#()` or `#<void>`.
+pub fn missing_id(kind: &str, id: impl std::fmt::Display) -> SteelErr {
+    err(zako_core::error::missing_id(kind, id))
+}
+
+pub fn usize_arg(name: &str, value: i64) -> Result<usize, SteelErr> {
+    usize::try_from(value).map_err(|_| err(format!("{name} out of range: {value}")))
+}
+
+pub fn buffer_id(value: i64) -> Result<zako_core::BufferId, SteelErr> {
+    let raw = u64::try_from(value).map_err(|_| missing_id("buffer", value))?;
+    zako_core::ids::buffer_from_u64(raw).ok_or_else(|| missing_id("buffer", value))
+}
+
+pub fn window_id(value: i64) -> Result<zako_core::WindowId, SteelErr> {
+    let raw = u64::try_from(value).map_err(|_| missing_id("window", value))?;
+    zako_core::ids::window_from_u64(raw).ok_or_else(|| missing_id("window", value))
+}
+
 pub fn io_err(error: std::io::Error) -> SteelErr {
     err(format!("io: {error}"))
 }

@@ -77,6 +77,8 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
   匹配且不调整 TO。
 - 匹配全大写 → `string-upcase TO`。
 - 匹配每个词首大写 → `upcase-initials TO`（只把词首变大写，其余字符不动）。
+- 多字符大小写映射（如 `ß` 的大写是 `SS`）不参与首字母大写，避免把 `ß` 误判为
+  已大写。
 - 其他（全小写、大小写混合、无字母）→ TO 原样。
 - 不做 downcase；Emacs 也不把 `foo` 的替换改成小写。
 - `case-replace` 固定为 `#t`，不提供配置。
@@ -87,7 +89,8 @@ Emacs 实测（`case-replace` 与 `case-fold-search` 默认非 nil）：
 ## 6. regexp 替换串
 
 - `\&`：整个匹配。
-- `\1`..`\9`：第 N 个捕获组；组不存在或未参与匹配时替换为空。
+- `\1`..`\9`：第 N 个捕获组；组号超过模式的捕获组数量时报错
+  `Invalid replacement: no capture group N`，组存在但未参与匹配时替换为空。
 - `\\`：一个字面反斜杠。
 - `\?`：字面 `?`。
 - 其他 `\x`、结尾单个 `\`、`\0`、`\,`：报错

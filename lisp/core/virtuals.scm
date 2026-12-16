@@ -30,6 +30,9 @@
 (define (virtual-spans buffer)
   (%virtual-spans buffer))
 
+(define (virtual-source-range buffer id)
+  (%virtual-source-range buffer id))
+
 (define (source-text buffer)
   (%source-text buffer))
 
@@ -70,12 +73,15 @@
 (define (delete-region-in buffer start end region)
   (%delete-region! buffer start end region))
 
+(define (delete-region-exact-in buffer start end region)
+  (%delete-region-exact! buffer start end region))
+
 (define (insert-region buffer pos text region)
   (%insert-region! buffer pos text region))
 
 (provide
-  buffer-mark-region delete-region-in display-pos insert-region point-region
+  buffer-mark-region delete-region-exact-in delete-region-in display-pos insert-region point-region
   region-end region-line-bounds region-substring selection-region
   set-point-region! source-line-range source-pos source-text toggle-point-region!
-  virtual-insert virtual-policy! virtual-range virtual-remove virtual-span-at
-  virtual-spans virtual-text virtual-replace)
+  virtual-insert virtual-policy! virtual-range virtual-remove virtual-source-range
+  virtual-span-at virtual-spans virtual-text virtual-replace)

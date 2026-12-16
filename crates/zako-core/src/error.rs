@@ -4,14 +4,18 @@ use thiserror::Error;
 
 use crate::virtuals::VirtualError;
 
+pub fn missing_id(kind: &str, id: impl std::fmt::Display) -> String {
+    format!("no such {kind}: {id}")
+}
+
 #[derive(Debug, Error)]
 pub enum CoreError {
-    #[error("no such buffer: {0}")]
+    #[error("{}", missing_id("buffer", .0))]
     NoSuchBuffer(u64),
-    #[error("no such window: {0}")]
+    #[error("{}", missing_id("window", .0))]
     NoSuchWindow(u64),
-    #[error("cannot kill the last buffer")]
-    LastBuffer,
+    #[error("a shared window can only show a shared buffer")]
+    PrivateBuffer,
     #[error("position {pos} out of range (len {len})")]
     OutOfRange { pos: usize, len: usize },
     #[error("invalid range {start}..{end} (len {len})")]

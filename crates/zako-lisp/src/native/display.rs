@@ -5,11 +5,20 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::ids::buffer_from_u64;
 
+use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::{core_err, err, n, s, vector};
 use crate::runtime::Runtime;
+
+const MAX_FRAME_SIDE: u16 = 1024;
+
+fn frame_dimension(name: &str, value: i64) -> Result<u16, SteelErr> {
+    u16::try_from(value)
+        .ok()
+        .filter(|side| *side <= MAX_FRAME_SIDE)
+        .ok_or_else(|| err(format!("frame {name} out of range: {value}")))
+}
 
 fn invalid_color(name: &str) -> String {
     format!("invalid colour: {name} (expected a colour name or #RRGGBB)")
@@ -147,29 +156,39 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%resize-frame!", |rt| {
-        move |width: usize, height: usize| {
+        move |width: i64, height: i64| -> Result<(), SteelErr> {
             rt.editor.lock().resize(
-                width.min(u16::MAX as usize) as u16,
-                height.min(u16::MAX as usize) as u16,
+                frame_dimension("width", width)?,
+                frame_dimension("height", height)?,
             );
+            Ok(())
         }
     });
     prim(engine, &rt, "%set-display-option!", |rt| {
-        move |name: String, value: usize| -> Result<(), SteelErr> {
+        move |name: String, value: i64| -> Result<(), SteelErr> {
             let mut editor = rt.editor.lock();
             match name.as_str() {
-                "tab-width" => editor.options.tab_width = value.max(1),
-                "truncate-lines" => editor.options.truncate_lines = value != 0,
+                "tab-width" => {
+                    let width = usize::try_from(value)
+                        .map_err(|_| err(format!("tab width out of range: {value}")))?;
+                    editor.options.tab_width = width.max(1);
+                }
+                "truncate-lines" => {
+                    let flag = usize::try_from(value)
+                        .map_err(|_| err(format!("display option value out of range: {value}")))?;
+                    editor.options.truncate_lines = flag != 0;
+                }
                 other => return Err(err(format!("unknown display option: {other}"))),
             }
             Ok(())
         }
     });
     prim(engine, &rt, "%set-mode-name!", |rt| {
-        move |id: usize, name: String| -> Result<(), SteelErr> {
+        move |id: i64, name: String| -> Result<(), SteelErr> {
+            let buffer = visible_buffer_id(&rt, id)?;
             rt.editor
                 .lock()
-                .buffer_mut(buffer_from_u64(id as u64))
+                .buffer_mut(buffer)
                 .map_err(core_err)?
                 .mode_name = name;
             Ok(())
@@ -185,21 +204,26 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-diagnostic-face!", |rt| {
-        move |severity: usize, face: usize| -> Result<(), SteelErr> {
+        move |severity: i64, face: i64| -> Result<(), SteelErr> {
             if !(1..=3).contains(&severity) {
                 return Err(err(format!("unknown severity: {severity}")));
             }
-            rt.editor.lock().options.diagnostic_faces[severity] =
-                Some(zako_core::FaceId(face as u16));
+            let raw =
+                u16::try_from(face).map_err(|_| err(format!("face id out of range: {face}")))?;
+            let face = zako_core::FaceId(raw);
+            let mut editor = rt.editor.lock();
+            if !editor.faces.contains(face) {
+                return Err(err(format!("unknown face id: {raw}")));
+            }
+            editor.options.diagnostic_faces[severity as usize] = Some(face);
             Ok(())
         }
     });
     prim(engine, &rt, "%buffer-diagnostics-count", |rt| {
-        move |id: usize| -> Result<usize, SteelErr> {
+        move |id: i64| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, id)?;
             let editor = rt.editor.lock();
-            let buffer = editor
-                .buffer(buffer_from_u64(id as u64))
-                .map_err(|_| err("no such buffer"))?;
+            let buffer = editor.buffer(buffer).map_err(core_err)?;
             Ok(buffer.diagnostics.len())
         }
     });

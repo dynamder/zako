@@ -136,28 +136,134 @@
 (define (doc-dir)
   (with-handler (lambda (error) #f) (%doc-dir)))
 
-(define (doc-read-datum path)
-  (read (open-input-string (%read-file path))))
+(define (doc-malformed label detail)
+  (error (string-append "Manual " label " is malformed: " detail)))
+
+(define (doc-proper-list? value)
+  (let loop ((rest value))
+    (cond ((null? rest) #t)
+          ((pair? rest) (loop (cdr rest)))
+          (else #f))))
+
+(define (doc-list-at-least? value count)
+  (and (doc-proper-list? value)
+       (>= (length value) count)))
+
+(define (doc-validate-node-meta node label)
+  (if (not (and (doc-list-at-least? node 4)
+                (equal? (car node) 'node)
+                (string? (list-ref node 1))
+                (string? (list-ref node 2))
+                (number? (list-ref node 3))))
+      (doc-malformed label "invalid node entry")
+      #t))
+
+(define (doc-validate-chapter-meta chapter label)
+  (if (not (and (doc-list-at-least? chapter 5)
+                (equal? (car chapter) 'chapter)
+                (string? (list-ref chapter 1))
+                (string? (list-ref chapter 2))
+                (string? (list-ref chapter 3))
+                (number? (list-ref chapter 4))))
+      (doc-malformed label "invalid chapter entry")
+      (begin
+        (for-each (lambda (node)
+                    (doc-validate-node-meta node label))
+                  (doc-drop chapter 5))
+        #t)))
+
+(define (doc-validate-index data label)
+  (if (not (and (doc-list-at-least? data 1)
+                (equal? (car data) 'index)))
+      (doc-malformed label "expected (index ...)")
+      (begin
+        (for-each (lambda (chapter)
+                    (doc-validate-chapter-meta chapter label))
+                  (cdr data))
+        #t)))
+
+(define (doc-validate-span span label)
+  (if (not (and (doc-list-at-least? span 3)
+                (number? (list-ref span 0))
+                (number? (list-ref span 1))
+                (string? (list-ref span 2))))
+      (doc-malformed label "invalid node span")
+      #t))
+
+(define (doc-validate-link link label)
+  (if (not (and (doc-list-at-least? link 3)
+                (number? (list-ref link 0))
+                (number? (list-ref link 1))
+                (string? (list-ref link 2))))
+      (doc-malformed label "invalid node link")
+      #t))
+
+(define (doc-validate-node node label)
+  (if (not (and (doc-list-at-least? node 5)
+                (equal? (car node) 'node)
+                (string? (list-ref node 1))
+                (string? (list-ref node 2))
+                (doc-proper-list? (list-ref node 3))
+                (doc-proper-list? (list-ref node 4))))
+      (doc-malformed label "invalid node entry")
+      (begin
+        (for-each (lambda (span)
+                    (doc-validate-span span label))
+                  (list-ref node 3))
+        (for-each (lambda (link)
+                    (doc-validate-link link label))
+                  (list-ref node 4))
+        #t)))
+
+(define (doc-validate-chapter data label)
+  (if (not (and (doc-list-at-least? data 2)
+                (equal? (car data) 'chapter)
+                (string? (list-ref data 1))))
+      (doc-malformed label "expected (chapter ...)")
+      (begin
+        (for-each (lambda (node)
+                    (doc-validate-node node label))
+                  (doc-drop data 2))
+        #t)))
+
+(define (doc-read-datum path label)
+  (let ((result
+         (with-handler
+           (lambda (error) (cons 'error (value->string error)))
+           (cons 'ok (%read-datum (%read-file path))))))
+    (if (eq? (car result) 'ok)
+        (cdr result)
+        (doc-malformed label (cdr result)))))
+
+(define (doc-file-path name)
+  (let ((dir (doc-dir)))
+    (if dir
+        (let ((path (string-append dir "/" name)))
+          (if (file-exists? path) path #f))
+        #f)))
 
 (define (doc-ensure-index)
   (if *doc-index-loaded*
       #t
-      (let ((dir (doc-dir)))
-        (if (not dir)
+      (let ((path (doc-file-path "index.scm")))
+        (if (not path)
             (error "Manual is not installed")
-            (begin
-              (doc-register-index (doc-read-datum (string-append dir "/index.scm")))
+            (let ((data (doc-read-datum path "index")))
+              (doc-validate-index data "index")
+              (doc-register-index data)
               (set! *doc-index-loaded* #t)
               #t)))))
 
 (define (doc-load-chapter id)
   (if (member id *doc-loaded-chapters*)
       #t
-      (let ((dir (doc-dir)))
-        (if (not dir)
-            (error "Manual is not installed")
-            (begin
-              (doc-register-chapter (doc-read-datum (string-append dir "/" id ".scm")))
+      (let ((path (doc-file-path (string-append id ".scm"))))
+        (if (not path)
+            (error (string-append "Manual chapter is missing: " id))
+            (let* ((label (string-append "chapter " id))
+                   (data (doc-read-datum path label)))
+              (doc-validate-chapter data label)
+              (doc-register-chapter data)
               #t)))))
 
 (define (doc-node-text id)
@@ -282,22 +388,22 @@
         (set! *doc-history* (cdr *doc-history*))
         (doc-render id))))
 
+(define (doc-live-buffer? buffer)
+  (if (member buffer (buffer-list)) #t #f))
+
 (define (doc-quit)
-  (if *doc-return*
-      (let ((buffer (car *doc-return*))
-            (position (cdr *doc-return*)))
-        (set! *doc-return* #f)
-        (set! *doc-history* '())
-        (with-handler
-          (lambda (error)
-            (set-buffer (find-buffer "*scratch*"))
-            (message "Quit"))
-          (set-buffer buffer)
-          (goto-char position)
-          (message "Quit")))
-      (begin
-        (set! *doc-history* '())
-        (message "Quit"))))
+  (let ((return *doc-return*))
+    (set! *doc-return* #f)
+    (set! *doc-history* '())
+    (cond
+      ((and return (doc-live-buffer? (car return)))
+       (set-buffer (car return))
+       (goto-char (cdr return)))
+      (return
+       (set-buffer (or (find-buffer "*scratch*")
+                       (get-buffer-create "*scratch*"))))
+      (else #f))
+    (message "Quit")))
 
 (define (doc-string-before text separator)
   (let loop ((index 0))

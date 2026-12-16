@@ -157,8 +157,8 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - native 注册统一走 `native::register::prim(engine, &runtime, "名字", |rt| move |..| ..)`：
   每个闭包拿到自己的 `Arc<Runtime>` clone，不再手写 `let rt = rt.clone()`。
 - `eval` 可以定义全局变量/函数；`load` 会重新执行文件，热重载成立。
-- 没有 `read-string`；用 `(read (open-input-string s))`。`eval-last-sexp` 还需一个
-  “取 point 前一个 sexp”的扫描器。
+- 没有 `read-string`；`eval-last-sexp` 从语法树取 point 前一个 datum 的源码再
+  用 `eval-string` 求值，不完整输入报 `Unexpected EOF` 且不污染 reader。
 - `load` 错误有 file:line/列/代码片段；`eval` 错误没有 source span。scratch 报错
   显示 `at *scratch*` + error；文件/包走 `load`。
 - 启动：release `Engine::new()` 约 122–130ms；debug 约 1.35s。v1 整体启动预算先按
@@ -166,6 +166,10 @@ engine.call_function_by_name_with_args("command-loop", vec![])?;
 - 启动早期设置 `STEEL_HOME` 到可写目录（`%LOCALAPPDATA%\zako\steel`），否则
   `Engine::new()` 会尝试创建 `%USERPROFILE%\.steel`。
 - `steel-core` pin `=0.8.3`，提交 `Cargo.lock`；API pre-1.0，升级要单独验证。
+- `%value->string` 格式化值：含 box、环、共享引用或 HashMap/HashSet 的值由 Rust
+  迭代渲染，回边写 `#<cycle>`、非循环复用写 `#<shared>`，深度上限 128；其余值沿用
+  Steel `Display`。这避免 Steel 0.8.3 在重复 box 上 panic、深链栈溢出、HashMap/
+  HashSet 走 `Debug` 绕过深度与环检测，以及把共享 DAG 展开成指数输出。
 
 ## 4. 对象模型
 
@@ -196,10 +200,16 @@ pub struct Buffer {
 }
 ```
 
-- ID 用 slotmap generational key，Scheme 拿到 `u64` handle；kill 后旧 handle 报错。
+- ID 用 slotmap generational key，Scheme 拿到 `u64` handle；解码只接受 `key_to_u64`
+  产出的规范编码，kill 后的旧 handle、伪造或负 id 都按缺失对象报 `no such <kind>: <id>`；
+  区域操作引用缺失 span 同样报 `no such virtual span`。位置参数保持 core 的 clamp/范围语义。
+- Buffer 名唯一：`create_buffer` 与 `rename_buffer` 遇到同名时追加 `<2>`、`<3>` 后缀；
+  重命名自己的当前名字不加后缀，`find_buffer_by_name` 因此无歧义。
 - buffer 编辑模式分三档：`writable` 全允许；`read-only` 拒绝 source 编辑、允许
   virtual 显示编辑（realize 因写 source 被拒）；`locked` 连 virtual 编辑也拒绝，
-  用于手册/help 这类生成 buffer。`set-text` 是渲染内部操作，绕过模式。
+  用于手册/help 这类生成 buffer。`set-text` 是整体重载渲染/生成 buffer 的操作：
+  先检查编辑模式（read-only/locked 报错），成功后清空 undo、`modified` 和 virtual span；
+  它不更新访问文件 buffer 的 disk stamp/eol/encoding，文件重载走 `revert-buffer`。
 - 内部统一 `\n`，CRLF 读入时归一；裸 CR（classic Mac）保留在文本里并用
   `Eol::Cr` 写回，编辑插入的 LF 保存时转成 CR。混合 EOL 取主导 EOL，v1 不逐行保留。
 - 编码：内部 UTF-8；加载用 `encoding_rs` + `chardetng` 识别 UTF-8/UTF-16/GBK，
@@ -214,7 +224,8 @@ pub struct Buffer {
 - Marker 保留 insertion type；overlay 的几何/face id 在 Rust，`help-echo`/`keymap`
   等属性在 Scheme 表里按 overlay id 关联。
 - 显示选项（tab-width、truncate-lines）由 Scheme 通过一个小的 Rust-side
-  `DisplayOptions` 设置；Rust 不存 Scheme 值。
+  `DisplayOptions` 设置；Rust 不存 Scheme 值。负值或越界参数报错（frame 宽高上限 1024），
+  diagnostic face id 必须对应已注册的 face。
 
 ## 5. TUI 前端
 
@@ -450,7 +461,7 @@ crossterm 在 raw 模式下对字节的改写：
 - hook 建议存 symbol；lambda 需要手动 remove/add。
 - `load-file` 用 Steel `load`，重新执行；实测同一文件改完再 load，定义会更新。
 - `define-package` / `unload-feature` 尚未实现，热重载目前只覆盖命令和 keymap。
-- `eval-last-sexp` 用 `read` + `open-input-string`；错误显示 `at *scratch*`。
+- `eval-last-sexp` 用 `eval-string`；错误显示 `Eval error at line N: ...`。
 
 ## 7. Crate 布局
 

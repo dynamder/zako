@@ -18,6 +18,14 @@ use crate::runtime::Runtime;
 
 pub use zako_protocol::InterruptFn;
 
+/// Stack for the threads that run Steel.
+///
+/// The reader, compiler and VM recurse per nested form, and the tree-sitter
+/// walks in `zako-lang` are recursive too. `engine::MAX_EVAL_DEPTH` bounds eval
+/// source, so this size covers the deepest accepted form plus the surrounding
+/// engine frames.
+const ENGINE_STACK_SIZE: usize = 64 * 1024 * 1024;
+
 #[derive(Clone, Default)]
 pub struct OwnerOptions {
     pub core_dir: Option<PathBuf>,
@@ -27,6 +35,7 @@ pub struct OwnerOptions {
     pub cwd: Option<PathBuf>,
     /// Host services installed before the Scheme core loads.
     pub extensions: Extensions,
+    pub tui_only_quit: bool,
 }
 
 pub struct HeadlessOptions {
@@ -34,6 +43,7 @@ pub struct HeadlessOptions {
     pub init: Option<PathBuf>,
     pub script: PathBuf,
     pub open_file: Option<PathBuf>,
+    pub size: (u16, u16),
     pub extensions: Extensions,
 }
 
@@ -130,6 +140,7 @@ fn spawn(
 ) -> std::thread::JoinHandle<Result<(), String>> {
     std::thread::Builder::new()
         .name("zako-owner".to_string())
+        .stack_size(ENGINE_STACK_SIZE)
         .spawn(move || {
             let ready = channels.ready.clone();
             let result = owner_main(channels, options);
@@ -168,6 +179,7 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
         options.extensions.clone(),
     );
+    runtime.set_tui_only_quit(options.tui_only_quit);
     let _quit_guard = QuitOnDrop(render.clone());
     let mut engine = engine::bootstrap(&runtime, options.core_dir.as_deref())?;
     let controller = engine.get_thread_state_controller();
@@ -229,24 +241,40 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     Ok(())
 }
 
+/// Run a Scheme script in a headless session.
+///
+/// The script is loaded on a dedicated thread so `--batch` gets the same
+/// engine stack as the interactive owner instead of the process main stack.
 pub fn run_headless(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
+    let handle = std::thread::Builder::new()
+        .name("zako-headless".to_string())
+        .stack_size(ENGINE_STACK_SIZE)
+        .spawn(move || run_headless_inner(options))
+        .map_err(|error| format!("spawn headless thread: {error}"))?;
+    handle
+        .join()
+        .map_err(|_| "headless thread panicked".to_string())?
+}
+
+fn run_headless_inner(options: HeadlessOptions) -> Result<HeadlessOutcome, String> {
     let HeadlessOptions {
         core_dir,
         init,
         script,
         open_file,
+        size,
         extensions,
     } = options;
     zako_platform::prepare_steel_home().map_err(|error| format!("STEEL_HOME: {error}"))?;
 
-    let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+    let editor = Arc::new(Mutex::new(Editor::new(size)));
     if let Some(path) = open_file.as_ref() {
         editor
             .lock()
             .open_file(path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
     } else {
-        editor.lock().resize(80, 24);
+        editor.lock().resize(size.0, size.1);
     }
     let render = RenderSlot::new();
     let (mailbox_tx, mailbox) = crossbeam_channel::unbounded();

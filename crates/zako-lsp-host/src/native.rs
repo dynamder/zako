@@ -8,14 +8,14 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
-use zako_core::BufferId;
-use zako_core::ids::{buffer_from_u64, key_to_u64};
+use zako_core::ids::key_to_u64;
 use zako_core::pos::{CharPos, CharRange};
+use zako_core::{BufferId, BufferVisibility};
 use zako_lang::fold::FoldRange;
 use zako_lang::profile::ServerSpec;
 use zako_lang::symbol::Symbol;
 use zako_lisp::Runtime;
-use zako_lisp::native::{core_err, err, i, n, prim, s, vector};
+use zako_lisp::native::{buffer_id, core_err, err, i, n, prim, s, vector};
 use zako_lisp::task::{DefinitionTarget, TaskResult};
 
 use crate::extension::{LspState, SessionKey};
@@ -23,19 +23,29 @@ use crate::session::{
     Session, canonical_path, find_buffer_for_file, path_to_uri, resolve_in_workspace, uri_to_path,
 };
 
-fn id_of(value: usize) -> BufferId {
-    buffer_from_u64(value as u64)
+fn visible_buffer(rt: &Runtime, value: i64) -> Result<BufferId, SteelErr> {
+    let buffer = buffer_id(value).map_err(|_| err("no such buffer"))?;
+    let shared = rt
+        .editor
+        .lock()
+        .buffer(buffer)
+        .map(|buffer| buffer.visibility == BufferVisibility::Shared)
+        .unwrap_or(false);
+    if !shared || !rt.buffer_visible_to_current(buffer) {
+        return Err(err("no such buffer"));
+    }
+    Ok(buffer)
 }
 
 /// Params shared by position-based requests.
 fn document_params(
     rt: &Runtime,
     session: &Session,
-    buffer: usize,
+    buffer: BufferId,
     position: CharPos,
 ) -> Result<Value, SteelErr> {
     let editor = rt.editor.lock();
-    let buffer = editor.buffer(id_of(buffer)).map_err(core_err)?;
+    let buffer = editor.buffer(buffer).map_err(core_err)?;
     let path = buffer
         .file
         .as_deref()
@@ -50,9 +60,9 @@ fn document_params(
 }
 
 /// Params for requests that only need the document URI.
-fn document_uri_params(rt: &Runtime, buffer: usize) -> Result<Value, SteelErr> {
+fn document_uri_params(rt: &Runtime, buffer: BufferId) -> Result<Value, SteelErr> {
     let editor = rt.editor.lock();
-    let buffer = editor.buffer(id_of(buffer)).map_err(core_err)?;
+    let buffer = editor.buffer(buffer).map_err(core_err)?;
     let path = buffer
         .file
         .as_deref()
@@ -235,8 +245,8 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let start_state = state.clone();
     prim(engine, &rt, "%lsp-start", move |rt| {
         let state = start_state.clone();
-        move |buffer: usize| -> Result<String, SteelErr> {
-            let id = id_of(buffer);
+        move |buffer: i64| -> Result<String, SteelErr> {
+            let id = visible_buffer(&rt, buffer)?;
             let (profile, globals) = {
                 let editor = rt.editor.lock();
                 let buffer = editor.buffer(id).map_err(core_err)?;
@@ -315,7 +325,9 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             state.stop_all();
             let mut editor = rt.editor.lock();
             for (_, buffer) in editor.buffers_mut() {
-                buffer.diagnostics.clear();
+                if buffer.visibility == zako_core::BufferVisibility::Shared {
+                    buffer.diagnostics.clear();
+                }
             }
             "off".to_string()
         }
@@ -329,9 +341,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let hover_state = state.clone();
     prim(engine, &rt, "%lsp-hover", move |rt| {
         let state = hover_state.clone();
-        move |buffer: usize, position: usize| -> Result<String, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<String, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             let params = document_params(&rt, &session, buffer, CharPos::new(position))?;
             let result = session.request("textDocument/hover", params).map_err(err)?;
@@ -342,9 +355,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let definition_state = state.clone();
     prim(engine, &rt, "%lsp-definition", move |rt| {
         let state = definition_state.clone();
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             let params = document_params(&rt, &session, buffer, CharPos::new(position))?;
             let result = session
@@ -381,11 +395,12 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     });
 
     let capabilities_state = state.clone();
-    prim(engine, &rt, "%lsp-capabilities", move |_rt| {
+    prim(engine, &rt, "%lsp-capabilities", move |rt| {
         let state = capabilities_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             let capabilities = &session.capabilities;
             Ok(vector(vec![
@@ -401,22 +416,24 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     });
 
     let configuration_state = state.clone();
-    prim(engine, &rt, "%lsp-configuration", move |_rt| {
+    prim(engine, &rt, "%lsp-configuration", move |rt| {
         let state = configuration_state.clone();
-        move |buffer: usize, section: String| -> Result<String, SteelErr> {
+        move |buffer: i64, section: String| -> Result<String, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             Ok(session.configuration(&section).to_string())
         }
     });
 
     let supports_state = state.clone();
-    prim(engine, &rt, "%lsp-supports?", move |_rt| {
+    prim(engine, &rt, "%lsp-supports?", move |rt| {
         let state = supports_state.clone();
-        move |buffer: usize, method: String| -> Result<bool, SteelErr> {
+        move |buffer: i64, method: String| -> Result<bool, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             Ok(session.capabilities.supports(&method))
         }
@@ -425,9 +442,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let folds_state = state.clone();
     prim(engine, &rt, "%lsp-folds", move |rt| {
         let state = folds_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             if !session.capabilities.folding_ranges {
                 return Err(err("server does not support textDocument/foldingRange"));
@@ -435,10 +453,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let params = document_uri_params(&rt, buffer)?;
             let line_count = {
                 let editor = rt.editor.lock();
-                let source = editor
-                    .buffer(id_of(buffer))
-                    .map_err(core_err)?
-                    .source_text();
+                let source = editor.buffer(buffer).map_err(core_err)?.source_text();
                 source.matches('\n').count() + 1
             };
             let result = session
@@ -457,9 +472,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let symbols_state = state.clone();
     prim(engine, &rt, "%lsp-symbols", move |rt| {
         let state = symbols_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             if !session.capabilities.document_symbols {
                 return Err(err("server does not support textDocument/documentSymbol"));
@@ -469,7 +485,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 .request("textDocument/documentSymbol", params)
                 .map_err(err)?;
             let editor = rt.editor.lock();
-            let handle = editor.buffer(id_of(buffer)).map_err(core_err)?;
+            let handle = editor.buffer(buffer).map_err(core_err)?;
             let symbols = lsp_symbols(&result, &session, handle)?;
             Ok(vector(symbols.iter().map(symbol_row).collect()))
         }
@@ -478,9 +494,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let symbol_at_state = state.clone();
     prim(engine, &rt, "%lsp-symbol-at", move |rt| {
         let state = symbol_at_state.clone();
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             if !session.capabilities.document_symbols {
                 return Err(err("server does not support textDocument/documentSymbol"));
@@ -490,7 +507,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 .request("textDocument/documentSymbol", params)
                 .map_err(err)?;
             let editor = rt.editor.lock();
-            let handle = editor.buffer(id_of(buffer)).map_err(core_err)?;
+            let handle = editor.buffer(buffer).map_err(core_err)?;
             let symbols = lsp_symbols(&result, &session, handle)?;
             let position = CharPos::new(position);
             let found = symbols
@@ -512,9 +529,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let request_state = state.clone();
     prim(engine, &rt, "%lsp-request", move |rt| {
         let state = request_state.clone();
-        move |buffer: usize, method: String, params: String| -> Result<usize, SteelErr> {
+        move |buffer: i64, method: String, params: String| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             let params: Value = serde_json::from_str(&params)
                 .map_err(|error| err(format!("invalid params JSON: {error}")))?;
@@ -543,9 +561,10 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let task_state = state.clone();
     prim(engine, &rt, "%task-spawn-lsp", move |rt| {
         let state = task_state.clone();
-        move |kind: String, buffer: usize, position: usize| -> Result<usize, SteelErr> {
+        move |kind: String, buffer: i64, position: usize| -> Result<usize, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
             let session = state
-                .session_for_buffer(id_of(buffer))
+                .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             let method = match kind.as_str() {
                 "hover" => "textDocument/hover",

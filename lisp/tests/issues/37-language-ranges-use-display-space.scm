@@ -1,0 +1,17 @@
+;;; Regression for #37: language primitives return source coordinates, not display coordinates
+
+(let ((buffer (get-buffer-create "issue-37-display.scm")))
+  (set-buffer buffer)
+  (insert "(a b")
+  (scm-mode)
+  (%virtual-insert buffer 0 "XYZ" "" #t #t)
+  (check "display has a leading virtual prefix" "XYZ(a b" (buffer-text buffer))
+  (define errors (%syntax-errors buffer))
+  (check "one syntax error is reported" 1 (vector-length errors))
+  (let ((first (vector-ref errors 0)))
+    (check "diagnostic start is in display space" 3 (vector-ref first 0))
+    (check "diagnostic end is in display space" 7 (vector-ref first 1)))
+  (goto-char 0)
+  (check-syntax)
+  (check "check-syntax jumps past the virtual prefix" 3 (point))
+  (kill-buffer-object buffer))

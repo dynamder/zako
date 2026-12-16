@@ -22,6 +22,7 @@
   (set-buffer-local! '*local-keymap* #f)
   (set-buffer-local! 'indent-line-function #f)
   (set-buffer-local! 'comment-start "#")
+  (set-buffer-local! '*minor-modes* '())
   (%set-mode-name! (current-buffer) name))
 
 (define-syntax define-derived-mode

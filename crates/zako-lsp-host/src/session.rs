@@ -17,7 +17,7 @@ use ropey::Rope;
 use serde_json::{Value, json};
 use zako_core::ids::BufferId;
 use zako_core::pos::SourcePos;
-use zako_core::{Buffer, Diagnostic, Editor};
+use zako_core::{Buffer, BufferVisibility, Diagnostic, Editor};
 use zako_lang::profile::ServerSpec;
 use zako_lsp::{Client, Event, ServerRequestId, SpawnOptions};
 
@@ -580,10 +580,7 @@ pub fn apply_diagnostics(
         editor.chrome.echo = Some(format!("LSP: ignored diagnostics for unreadable URI {uri}"));
         return;
     };
-    let Some((id, _)) = editor
-        .buffers()
-        .find(|(_, buffer)| buffer.file.as_deref() == Some(path.as_path()))
-    else {
+    let Some(id) = find_buffer_for_file(editor, &path) else {
         let ignored = params
             .get("diagnostics")
             .and_then(Value::as_array)
@@ -754,10 +751,11 @@ pub(crate) fn find_buffer_for_file(editor: &Editor, path: &Path) -> Option<Buffe
     editor
         .buffers()
         .find(|(_, buffer)| {
-            buffer
-                .file
-                .as_deref()
-                .is_some_and(|file| same_file(file, path))
+            buffer.visibility == BufferVisibility::Shared
+                && buffer
+                    .file
+                    .as_deref()
+                    .is_some_and(|file| same_file(file, path))
         })
         .map(|(id, _)| id)
 }
@@ -893,7 +891,7 @@ mod tests {
         let id = editor.create_buffer("x.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\ndef\n");
+            buffer.set_text("abc\ndef\n").unwrap();
             buffer.file = Some(path.clone());
         }
 
@@ -927,6 +925,43 @@ mod tests {
     }
 
     #[test]
+    fn private_buffers_are_not_diagnostic_targets() {
+        let mut editor = Editor::new((80, 24));
+        let path = PathBuf::from("D:/tmp/private-diagnostics.scm");
+        let private = editor.create_client_buffer(zako_core::ClientId(1), " *client-1*");
+        {
+            let buffer = editor.buffer_mut(private).unwrap();
+            buffer.set_text("secret\n").unwrap();
+            buffer.file = Some(path.clone());
+        }
+        let shared = editor.create_buffer("private-diagnostics.scm");
+        {
+            let buffer = editor.buffer_mut(shared).unwrap();
+            buffer.set_text("shared\n").unwrap();
+            buffer.file = Some(path.clone());
+        }
+
+        apply_diagnostics(
+            &mut editor,
+            &json!({
+                "uri": path_to_uri(&path),
+                "diagnostics": [{
+                    "range": {
+                        "start": { "line": 0, "character": 0 },
+                        "end": { "line": 0, "character": 1 }
+                    },
+                    "message": "shared error"
+                }]
+            }),
+            PositionEncoding::Utf8,
+            "fake",
+        );
+
+        assert_eq!(editor.buffer(shared).unwrap().diagnostics.len(), 1);
+        assert!(editor.buffer(private).unwrap().diagnostics.is_empty());
+    }
+
+    #[test]
     fn diagnostics_for_unknown_files_report_the_drop() {
         let mut editor = Editor::new((80, 24));
         apply_diagnostics(
@@ -956,7 +991,7 @@ mod tests {
         let id = editor.create_buffer("merge.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
         }
         let notification = |message: &str| {
@@ -993,7 +1028,7 @@ mod tests {
         let id = editor.create_buffer("y.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
             buffer.version = 3;
             buffer.source_version = 3;
@@ -1240,7 +1275,7 @@ mod tests {
         let id = editor.create_buffer("vdiag.scm");
         {
             let buffer = editor.buffer_mut(id).unwrap();
-            buffer.set_text("abc\n");
+            buffer.set_text("abc\n").unwrap();
             buffer.file = Some(path.clone());
             buffer.version = 9;
             buffer.source_version = 2;

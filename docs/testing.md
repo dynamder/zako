@@ -80,17 +80,20 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `session/` | 首帧、退出/保存、eval 错误与边界 |
 | `lsp/` | LSP 会话、workspace edit、恶意/异常 server |
 | `virtual/` | 虚拟文本、折叠、span 编辑 |
+| `issues/` | 按 issue 编号的回归脚本；由 `crates/zako/tests/issues_*.rs` 或专用测试目标加载 |
 
 命名规则：
 
-- 文件名是 `<subject>-<behavior>.scm`，全小写 kebab-case，描述行为而不是缺陷编号。
+- 功能目录里的文件名是 `<subject>-<behavior>.scm`，全小写 kebab-case，描述行为而不是缺陷编号。
 - 不用审计编号、里程碑字母或 `BUG` 前缀；缺陷已修好后它就是回归测试。
-- 文件名 stem 与脚本里的 `(test-start "<stem>")` 一致，日志可直接对应。
+- `issues/` 是唯一例外：文件名按 `<issue>-<subject>-<behavior>.scm` 编号，便于对照 issue。
+- 脚本里的 `(test-start "<id>")` 与文件名对应（`issues/` 用去掉编号前缀的 stem），日志可直接对应。
 - 一个脚本只测一组相关行为；公共断言放在 `lisp/tests/harness.scm`。
 - 跨功能的缺陷放进它所验证的功能目录，不另建“缺陷”或“审计”目录。
 
 根目录的 `core-test.scm`、`scm-test.scm`、`lsp-smoke.scm` 是独立的 batch 入口，不由
-行为 runner 执行。runner 只遍历功能子目录，并跳过 `fixtures/` 与 `snapshots/`。
+行为 runner 执行。runner 只遍历功能子目录，并跳过 `fixtures/` 与 `snapshots/`；首行以
+`;;; IGNORED:` 开头的脚本也跳过并打印原因，由对应的 `issues_*` 测试目标显式加载。
 
 一个脚本是普通 Scheme 文件，测试前先加载 `harness.scm`：
 
@@ -98,9 +101,10 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 target\debug\zako.exe --load lisp/tests/harness.scm --load lisp/tests/editing/basic.scm
 ```
 
-脚本在 CLI eval 的私有 context buffer 里执行。要观察真实窗口/帧，用
-`%session-focus-buffer!` 把当前 buffer 放进选中窗口；普通 `set-buffer` 只切换
-eval context。
+脚本在 CLI eval 的私有 context buffer 里执行。私有 context buffer 不进入共享窗口，
+也不出现在 `buffer-list`/`find-buffer`/补全中。要观察真实窗口/帧，先切到一个 Shared
+buffer（如 `*scratch*` 或 `(get-buffer-create ...)` 创建的 buffer），再用
+`%session-focus-buffer!` 把它放进选中窗口；普通 `set-buffer` 只切换 eval context。
 
 ### 2.1 断言
 
@@ -126,7 +130,8 @@ eval context。
 - 帧：`%frame-text`、`%frame-row`、`%frame-face`、`%frame-cursor`、
   `%frame-snapshot`。
 - 窗口：`window-list`、`%window-rect`、`%window-modeline`。
-- 私有 buffer：`%buffer-list`、`%buffer-find` 按 client 过滤。
+- 私有 buffer：`%buffer-list` 只列出 Shared buffer；`%buffer-find` 只按名字找
+  Shared buffer。
 
 ### 2.3 整屏快照
 
@@ -143,8 +148,8 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 
 ### 2.4 夹具
 
-- 纯文本 fixture 与两个 fake LSP server（`fake-lsp.py`、`hostile-lsp.py`）放
-  `lisp/tests/fixtures/`。
+- 纯文本 fixture 与三个 fake LSP server（`fake-lsp.py`、`hostile-lsp.py`、
+  `echo-lsp.py`）放 `lisp/tests/fixtures/`。
 - 二进制编码、超大文件由 Rust 测试先写进 `target/`，再调用对应脚本；
   脚本用 `file-exists?` 判断是否执行，这样单独跑整个目录也不会失败。
 - 临时目录统一 `target/`，CI 不提交。

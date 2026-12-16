@@ -254,8 +254,8 @@ impl Editor {
         self.buffers.insert(buffer)
     }
 
-    /// `None` is the daemon/internal view and sees every buffer. A client sees
-    /// shared buffers plus its own private buffer.
+    /// `None` is the daemon/internal view and sees shared buffers. A client
+    /// sees shared buffers plus its own private context.
     pub fn buffer_visible_to(&self, id: BufferId, viewer: Option<ClientId>) -> bool {
         match self.buffers.get(id).map(|buffer| buffer.visibility) {
             Some(BufferVisibility::Shared) => true,
@@ -264,10 +264,13 @@ impl Editor {
         }
     }
 
-    pub fn visible_buffer_ids(&self, viewer: Option<ClientId>) -> Vec<BufferId> {
+    /// Buffers shown in user-facing listings, state and completion: shared
+    /// buffers only. Private eval contexts never enter the shared namespace.
+    pub fn listed_buffer_ids(&self) -> Vec<BufferId> {
         self.buffers
-            .keys()
-            .filter(|id| self.buffer_visible_to(*id, viewer))
+            .iter()
+            .filter(|(_, buffer)| buffer.visibility == BufferVisibility::Shared)
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -280,7 +283,7 @@ impl Editor {
         let mut base_taken = false;
         let mut used = HashSet::new();
         for (id, buffer) in &self.buffers {
-            if Some(id) == except {
+            if Some(id) == except || buffer.visibility != BufferVisibility::Shared {
                 continue;
             }
             if buffer.name == base {
@@ -305,21 +308,39 @@ impl Editor {
         format!("{base}<{index}>")
     }
 
+    /// Find a shared buffer by name. Private eval contexts are not part of the
+    /// user-facing buffer namespace.
     pub fn find_buffer_by_name(&self, name: &str) -> Option<BufferId> {
         self.buffers
             .iter()
-            .find(|(_, buffer)| buffer.name == name)
+            .find(|(_, buffer)| {
+                buffer.visibility == BufferVisibility::Shared && buffer.name == name
+            })
             .map(|(id, _)| id)
     }
 
+    /// Rename a buffer, applying the same `<n>` suffix policy as
+    /// `create_buffer` when the requested name is already taken. A buffer may
+    /// always keep its own name.
+    pub fn rename_buffer(&mut self, id: BufferId, name: &str) -> Result<()> {
+        let unique = self.unique_buffer_name_except(name, Some(id));
+        self.buffer_mut(id)?.name = unique;
+        Ok(())
+    }
+
+    /// Find a shared buffer visiting `path`. A private context visiting the
+    /// same path must never be reused by a shared file operation.
     pub fn find_buffer_by_file(&self, path: &Path) -> Option<BufferId> {
         self.buffers
             .iter()
-            .find(|(_, buffer)| buffer.file.as_deref() == Some(path))
+            .find(|(_, buffer)| {
+                buffer.visibility == BufferVisibility::Shared
+                    && buffer.file.as_deref() == Some(path)
+            })
             .map(|(id, _)| id)
     }
 
-    /// Load `path` into a buffer (or reuse the existing visitor) without
+    /// Load `path` into a shared buffer (or reuse the shared visitor) without
     /// changing the selected window. Used by background edits such as LSP
     /// workspace edits.
     pub fn load_file(&mut self, path: &Path) -> Result<BufferId> {
@@ -345,16 +366,22 @@ impl Editor {
         Ok(self.buffers.insert(buffer))
     }
 
-    /// Load `path` into a buffer (or reuse the existing visitor) and focus it.
+    /// Load `path` into a shared buffer (or reuse the shared visitor) and focus
+    /// it in the selected window.
     pub fn open_file(&mut self, path: &Path) -> Result<BufferId> {
         let id = self.load_file(path)?;
-        self.focus_buffer(id).expect("buffer just loaded");
+        self.focus_buffer(id)?;
         Ok(id)
     }
 
+    /// Show `id` in the selected window. Only shared buffers qualify: the frame
+    /// is shared by every client, so a private eval context must never reach it.
     pub fn focus_buffer(&mut self, id: BufferId) -> Result<()> {
-        if !self.buffers.contains_key(id) {
+        let Some(visibility) = self.buffers.get(id).map(|buffer| buffer.visibility) else {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
+        };
+        if visibility != BufferVisibility::Shared {
+            return Err(CoreError::PrivateBuffer);
         }
         let selected = self.selected_window_id();
         if let Some(window) = self.windows.get_mut(selected) {
@@ -369,25 +396,32 @@ impl Editor {
         self.kill_buffer_for(id, None)
     }
 
-    /// Kill `id` on behalf of `viewer`. Windows showing the killed buffer fall
-    /// back to a buffer that `viewer` may see, so a client cannot make the frame
-    /// reveal another client's private context. `None` is the daemon view and
-    /// sees every buffer.
+    /// Kill `id` on behalf of `viewer`. Windows showing a shared buffer fall back
+    /// to another shared buffer; when none remains a fresh `*scratch*` is created
+    /// so the shared frame always has a buffer. Private contexts never occupy a
+    /// window, so killing one leaves windows untouched.
     pub fn kill_buffer_for(&mut self, id: BufferId, viewer: Option<ClientId>) -> Result<()> {
         if !self.buffer_visible_to(id, viewer) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
         }
+        let affected: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| window.buffer() == id)
+            .map(|(window, _)| window)
+            .collect();
+        self.buffers.remove(id);
+        if affected.is_empty() {
+            return Ok(());
+        }
         let fallback = self
             .buffers
-            .keys()
-            .filter(|key| *key != id)
-            .find(|key| self.buffer_visible_to(*key, viewer));
-        let Some(fallback) = fallback else {
-            return Err(CoreError::LastBuffer);
-        };
-        self.buffers.remove(id);
-        for window in self.windows.values_mut() {
-            if window.buffer() == id {
+            .iter()
+            .find(|(_, buffer)| buffer.visibility == BufferVisibility::Shared)
+            .map(|(id, _)| id);
+        let fallback = fallback.unwrap_or_else(|| self.create_buffer("*scratch*"));
+        for window in affected {
+            if let Some(window) = self.windows.get_mut(window) {
                 window.set_buffer(fallback);
                 window.reset_view();
             }
@@ -462,16 +496,20 @@ impl Editor {
         Ok(())
     }
 
+    /// Show `buffer` in `window`. Only shared buffers qualify: the frame is
+    /// shared by every client, so a private eval context must never reach it.
     pub fn set_window_buffer(&mut self, window: WindowId, buffer: BufferId) -> Result<()> {
-        if !self.buffers.contains_key(buffer) {
+        let Some(visibility) = self.buffers.get(buffer).map(|buffer| buffer.visibility) else {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
+        };
+        if visibility != BufferVisibility::Shared {
+            return Err(CoreError::PrivateBuffer);
         }
-        if let Some(w) = self.windows.get_mut(window) {
-            w.set_buffer(buffer);
-            w.reset_view();
-        } else {
+        let Some(w) = self.windows.get_mut(window) else {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
-        }
+        };
+        w.set_buffer(buffer);
+        w.reset_view();
         Ok(())
     }
 
@@ -760,7 +798,8 @@ mod tests {
         editor
             .buffer_mut(editor.current_buffer_id())
             .unwrap()
-            .set_text("one\ntwo\n");
+            .set_text("one\ntwo\n")
+            .unwrap();
         let end = editor.current_buffer().end();
         editor.set_window_start(window, CharPos::new(999)).unwrap();
         assert_eq!(editor.window(window).unwrap().start(), end);
@@ -772,7 +811,7 @@ mod tests {
         let buffer = editor.current_buffer_id();
         let window = editor.selected_window_id();
         let text: String = (0..40).map(|line| format!("line{line}\n")).collect();
-        editor.buffers[buffer].set_text(&text);
+        editor.buffers[buffer].set_text(&text).unwrap();
         let start = editor.buffers[buffer].line_bounds(29).0;
         editor.set_window_start(window, start).unwrap();
         editor.buffers[buffer]
@@ -818,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn kill_buffer_falls_back_to_a_buffer_visible_to_the_viewer() {
+    fn kill_buffer_without_a_shared_fallback_creates_scratch() {
         let mut editor = Editor::new((80, 24));
         let shared = editor.current_buffer_id();
         let first = editor.create_client_buffer(ClientId(1), " *client-1*");
@@ -826,9 +865,59 @@ mod tests {
 
         editor.kill_buffer_for(shared, Some(ClientId(2))).unwrap();
 
-        assert_eq!(editor.selected_window().buffer(), second);
+        assert_eq!(
+            editor.selected_window().buffer(),
+            editor.current_buffer_id()
+        );
+        assert_eq!(editor.current_buffer().name, "*scratch*");
         assert!(editor.has_buffer(first));
-        assert_eq!(editor.buffer_count(), 2);
+        assert!(editor.has_buffer(second));
+        assert_eq!(editor.buffer_count(), 3);
+    }
+
+    #[test]
+    fn kill_private_context_leaves_windows_alone() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+
+        editor.kill_buffer_for(private, Some(ClientId(1))).unwrap();
+
+        assert!(!editor.has_buffer(private));
+        assert_eq!(editor.selected_window().buffer(), shared);
+        assert_eq!(editor.buffer_count(), 1);
+    }
+
+    #[test]
+    fn private_buffers_are_not_listed_or_found_by_name() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+
+        assert_eq!(editor.listed_buffer_ids(), vec![shared]);
+        assert_eq!(editor.find_buffer_by_name(" *client-1*"), None);
+        assert!(editor.buffer_visible_to(private, Some(ClientId(1))));
+        assert!(!editor.buffer_visible_to(private, Some(ClientId(2))));
+        assert!(!editor.buffer_visible_to(private, None));
+    }
+
+    #[test]
+    fn windows_reject_private_context_buffers() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let window = editor.selected_window_id();
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+
+        assert!(matches!(
+            editor.focus_buffer(private),
+            Err(CoreError::PrivateBuffer)
+        ));
+        assert_eq!(editor.selected_window().buffer(), shared);
+        assert!(matches!(
+            editor.set_window_buffer(window, private),
+            Err(CoreError::PrivateBuffer)
+        ));
+        assert_eq!(editor.window(window).unwrap().buffer(), shared);
     }
 
     #[test]
@@ -845,16 +934,39 @@ mod tests {
     }
 
     #[test]
-    fn kill_buffer_for_requires_a_visible_fallback() {
+    fn kill_buffer_keeps_a_shared_buffer_for_the_window() {
         let mut editor = Editor::new((80, 24));
         let shared = editor.current_buffer_id();
 
-        let error = editor
-            .kill_buffer_for(shared, Some(ClientId(1)))
-            .unwrap_err();
+        editor.kill_buffer_for(shared, Some(ClientId(1))).unwrap();
 
-        assert!(matches!(error, CoreError::LastBuffer));
-        assert!(editor.has_buffer(shared));
+        assert!(!editor.has_buffer(shared));
+        assert_eq!(editor.buffer_count(), 1);
+        assert_eq!(
+            editor.selected_window().buffer(),
+            editor.current_buffer_id()
+        );
+        assert_eq!(editor.current_buffer().name, "*scratch*");
+    }
+
+    #[test]
+    fn private_names_do_not_participate_in_shared_uniqueness() {
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), "hidden-name");
+        editor.buffer_mut(private).unwrap().name = "hidden-name".to_string();
+
+        let shared = editor.create_buffer("hidden-name");
+
+        assert_eq!(editor.buffer(shared).unwrap().name, "hidden-name");
+        assert_eq!(editor.find_buffer_by_name("hidden-name"), Some(shared));
+        editor.kill_buffer_for(shared, None).unwrap();
+
+        editor.buffer_mut(private).unwrap().name = "*scratch*".to_string();
+        let scratch = editor.current_buffer_id();
+        editor.kill_buffer_for(scratch, Some(ClientId(1))).unwrap();
+        let fallback = editor.current_buffer_id();
+        assert_eq!(editor.buffer(fallback).unwrap().name, "*scratch*");
+        assert_eq!(editor.find_buffer_by_name("*scratch*"), Some(fallback));
     }
 
     #[test]
@@ -867,6 +979,47 @@ mod tests {
         let loaded = editor.load_file(&path).unwrap();
         assert_eq!(editor.current_buffer_id(), selected);
         assert_eq!(editor.buffer(loaded).unwrap().text(), "background");
+    }
+
+    #[test]
+    fn open_file_creates_a_shared_buffer_instead_of_reusing_a_private_context() {
+        let dir = crate::test_support::dir("editor-private-file");
+        let path = dir.join("notes.txt");
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+        editor
+            .buffer_mut(private)
+            .unwrap()
+            .set_text("secret")
+            .unwrap();
+        editor.save_buffer_as(private, &path).unwrap();
+
+        let shared = editor.open_file(&path).unwrap();
+
+        assert_ne!(shared, private);
+        assert_eq!(
+            editor.buffer(shared).unwrap().visibility,
+            BufferVisibility::Shared
+        );
+        assert_eq!(editor.buffer(shared).unwrap().text(), "secret");
+        assert_eq!(editor.current_buffer_id(), shared);
+        assert_eq!(editor.buffer(private).unwrap().text(), "secret");
+        assert!(editor.has_buffer(private));
+    }
+
+    #[test]
+    fn load_file_ignores_private_context_visiting_the_same_path() {
+        let dir = crate::test_support::dir("editor-private-load");
+        let path = dir.join("notes.txt");
+        std::fs::write(&path, "disk").unwrap();
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+        editor.buffer_mut(private).unwrap().file = Some(path.clone());
+
+        let loaded = editor.load_file(&path).unwrap();
+
+        assert_ne!(loaded, private);
+        assert_eq!(editor.buffer(loaded).unwrap().text(), "disk");
     }
 
     #[test]
@@ -902,11 +1055,29 @@ mod tests {
     }
 
     #[test]
+    fn renaming_keeps_buffer_names_unique() {
+        let mut editor = Editor::new((80, 24));
+        let first = editor.create_buffer("first");
+        let second = editor.create_buffer("second");
+
+        editor.rename_buffer(first, "same").unwrap();
+        editor.rename_buffer(second, "same").unwrap();
+
+        assert_eq!(editor.buffer(first).unwrap().name, "same");
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
+        assert_eq!(editor.find_buffer_by_name("same"), Some(first));
+        assert_eq!(editor.find_buffer_by_name("same<2>"), Some(second));
+
+        editor.rename_buffer(second, "same<2>").unwrap();
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
+    }
+
+    #[test]
     fn scrolling_keeps_point_visible() {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let len = editor.buffers[id].len();
         editor.buffers[id].set_point(CharPos::new(len));
         let window = editor.selected_window_id();
@@ -926,7 +1097,7 @@ mod tests {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let len = editor.buffers[id].len();
         editor.buffers[id].set_point(CharPos::new(len));
         let window = editor.selected_window_id();
@@ -948,7 +1119,7 @@ mod tests {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
         let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
-        editor.buffers[id].set_text(&text);
+        editor.buffers[id].set_text(&text).unwrap();
         let window = editor.selected_window_id();
         let start = editor.buffer(id).unwrap().line_bounds(10).0;
         editor.set_window_start(window, start).unwrap();

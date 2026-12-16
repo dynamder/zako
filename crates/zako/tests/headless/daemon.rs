@@ -7,15 +7,13 @@ use crate::support::root;
 use zako_protocol::{Client, ClientMessage, ClientRole, QueryResult, RemoteClient, ServerMessage};
 
 fn connect(endpoint: &str) -> Arc<RemoteClient> {
+    connect_role(endpoint, ClientRole::Cli)
+}
+
+fn connect_role(endpoint: &str, role: ClientRole) -> Arc<RemoteClient> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        match RemoteClient::connect(
-            endpoint,
-            ClientRole::Cli,
-            root(),
-            "test".to_string(),
-            Arc::new(|| {}),
-        ) {
+        match RemoteClient::connect(endpoint, role, root(), "test".to_string(), Arc::new(|| {})) {
             Ok(client) => return client,
             Err(error) => {
                 if Instant::now() >= deadline {
@@ -69,8 +67,15 @@ fn daemon_serves_private_context_to_remote_clients() {
     assert_eq!(eval(&first, 5, "(buffer-text (current-buffer))"), "AI");
 
     let second = connect(&endpoint);
-    let visible = eval(&second, 3, "(map buffer-name (buffer-list))");
-    assert!(visible.contains(" *client-2*"), "second context: {visible}");
+    assert_eq!(
+        eval(&second, 3, "(buffer-name (current-buffer))"),
+        " *client-2*"
+    );
+    let visible = eval(&second, 6, "(map buffer-name (buffer-list))");
+    assert!(
+        !visible.contains("client-"),
+        "private contexts must not be listed: {visible}"
+    );
     assert!(!visible.contains(" *client-1*"), "private leak: {visible}");
 
     first.send(ClientMessage::Detach);
@@ -265,7 +270,7 @@ fn attach_to_a_silent_endpoint_times_out() {
 #[test]
 fn daemon_stops_when_the_session_quits() {
     let mut daemon = spawn_daemon();
-    let client = connect(&daemon.endpoint);
+    let client = connect_role(&daemon.endpoint, ClientRole::Tui);
     client.send(ClientMessage::Quit);
     assert!(
         daemon.wait_exit(Duration::from_secs(10)),

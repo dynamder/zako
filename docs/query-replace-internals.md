@@ -35,7 +35,10 @@
   ; => #(FULL GROUP1 ...) | #()
 ```
 
-- 在 `START`/`END` 处必须正好匹配 `PATTERN`；不匹配返回空 vector。
+- 在完整当前区域文本上验证 `START`/`END` 正好匹配 `PATTERN`，保留 `^`、`$`、`\B`
+  等上下文断言；不匹配返回空 vector。
+- `BUFFER` 经可见性检查；真实文本用 real 坐标，`Virtual` span 内把 display
+  坐标换算成 span offset，超出当前 span 或 span 不可进入时报 region 错误。
 - 未参与匹配的组返回 `""`。
 - 非法 regexp 返回 `Invalid regexp: ...` 错误。
 

@@ -35,18 +35,40 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Per-client reply routes shared by the daemon transport and the owner.
 ///
-/// The transport registers a sender when a connection is accepted; the owner
-/// supplies the role on `Attach`, so the role has exactly one source of truth
-/// and the owner also owns removal on detach.
+/// The transport registers a sender when a connection is accepted. The reader
+/// owns role claims and releases: it claims a role on `Attach` (atomically
+/// rejecting a second TUI and sending `Attached`), and releases it on `Detach`.
+/// The runtime's client map tracks context buffers and attachment state for the
+/// owner thread, and defers to the route role for routed clients.
 #[derive(Clone, Default)]
 pub struct ReplyRoutes {
     clients: Arc<Mutex<HashMap<ClientId, Route>>>,
 }
 
+/// Inter-thread payload of a client route.
+///
+/// `Close` is transport control rather than a wire message: the connection
+/// writer shuts the socket down instead of serializing it, which is how a
+/// rejected client is prevented from becoming a connection that silently
+/// swallows later requests.
+#[derive(Clone, Debug)]
+pub enum RouteMessage {
+    Message(ServerEnvelope),
+    Close,
+}
+
 #[derive(Clone)]
 struct Route {
-    sender: Sender<ServerEnvelope>,
+    sender: Sender<RouteMessage>,
     role: Option<ClientRole>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleClaim {
+    Claimed,
+    AlreadyClaimed,
+    TuiConflict,
+    Unavailable,
 }
 
 impl ReplyRoutes {
@@ -54,7 +76,7 @@ impl ReplyRoutes {
         Self::default()
     }
 
-    pub fn register(&self, client: ClientId, sender: Sender<ServerEnvelope>) {
+    pub fn register(&self, client: ClientId, sender: Sender<RouteMessage>) {
         self.clients
             .lock()
             .insert(client, Route { sender, role: None });
@@ -64,6 +86,67 @@ impl ReplyRoutes {
         if let Some(route) = self.clients.lock().get_mut(&client) {
             route.role = Some(role);
         }
+    }
+
+    /// Claim an unset role for `client` and send the handshake reply before
+    /// the role becomes visible to other senders, so frames cannot overtake it.
+    pub fn claim_role(
+        &self,
+        client: ClientId,
+        role: ClientRole,
+        attached: ServerEnvelope,
+    ) -> RoleClaim {
+        let mut clients = self.clients.lock();
+        let Some(route) = clients.get(&client) else {
+            return RoleClaim::Unavailable;
+        };
+        if route.role.is_some() {
+            return RoleClaim::AlreadyClaimed;
+        }
+        if role == ClientRole::Tui
+            && clients
+                .values()
+                .any(|route| route.role == Some(ClientRole::Tui))
+        {
+            return RoleClaim::TuiConflict;
+        }
+        let route = clients.get_mut(&client).expect("route checked above");
+        route.role = Some(role);
+        if route.sender.send(RouteMessage::Message(attached)).is_ok() {
+            RoleClaim::Claimed
+        } else {
+            route.role = None;
+            RoleClaim::Unavailable
+        }
+    }
+
+    /// The attached role of `client`, or `None` before `Attach` and after
+    /// `Detach`.
+    pub fn role_of(&self, client: ClientId) -> Option<ClientRole> {
+        self.role_state(client).flatten()
+    }
+
+    /// Distinguishes an absent route (`None`) from a registered connection
+    /// without a role (`Some(None)`) and an attached role (`Some(Some(role))`).
+    pub fn role_state(&self, client: ClientId) -> Option<Option<ClientRole>> {
+        self.clients.lock().get(&client).map(|route| route.role)
+    }
+
+    pub fn clear_role(&self, client: ClientId) {
+        if let Some(route) = self.clients.lock().get_mut(&client) {
+            route.role = None;
+        }
+    }
+
+    /// Ask the connection writer to close `client`. Returns `false` when the
+    /// connection has no route (in-process clients).
+    pub fn close(&self, client: ClientId) -> bool {
+        let sender = self
+            .clients
+            .lock()
+            .get(&client)
+            .map(|route| route.sender.clone());
+        sender.is_some_and(|sender| sender.send(RouteMessage::Close).is_ok())
     }
 
     pub fn remove(&self, client: ClientId) {
@@ -78,7 +161,7 @@ impl ReplyRoutes {
             .lock()
             .get(&client)
             .map(|route| route.sender.clone());
-        sender.is_some_and(|sender| sender.send(message).is_ok())
+        sender.is_some_and(|sender| sender.send(RouteMessage::Message(message)).is_ok())
     }
 
     pub fn send_to_tui(&self, message: ServerEnvelope) -> bool {
@@ -88,7 +171,7 @@ impl ReplyRoutes {
             .values()
             .find(|route| route.role == Some(ClientRole::Tui))
             .map(|route| route.sender.clone());
-        sender.is_some_and(|sender| sender.send(message).is_ok())
+        sender.is_some_and(|sender| sender.send(RouteMessage::Message(message)).is_ok())
     }
 }
 
@@ -294,5 +377,82 @@ mod tests {
 
         routes.remove(ClientId(2));
         assert!(!routes.send_to_tui(status()));
+    }
+
+    #[test]
+    fn routing_tracks_roles_and_closes_the_connection() {
+        let routes = ReplyRoutes::new();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), tx);
+        assert_eq!(routes.role_of(ClientId(1)), None);
+
+        routes.set_role(ClientId(1), ClientRole::Tui);
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+        routes.clear_role(ClientId(1));
+        assert_eq!(routes.role_of(ClientId(1)), None);
+
+        assert!(routes.close(ClientId(1)));
+        assert!(matches!(rx.try_recv(), Ok(RouteMessage::Close)));
+        assert!(!routes.close(ClientId(2)));
+
+        let (tx, rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(2), tx);
+        assert!(routes.send(ClientId(2), status_message()));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Status(_),
+                ..
+            }))
+        ));
+        assert!(!routes.send(ClientId(3), status_message()));
+    }
+
+    #[test]
+    fn claim_role_sends_the_handshake_and_rejects_a_second_tui() {
+        let routes = ReplyRoutes::new();
+        let (tui_tx, tui_rx) = crossbeam_channel::unbounded();
+        let (cli_tx, _cli_rx) = crossbeam_channel::unbounded();
+        routes.register(ClientId(1), tui_tx);
+        routes.register(ClientId(2), cli_tx);
+        let attached = || ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Attached {
+                client: ClientId(1),
+                session: SessionId(0),
+            },
+        };
+
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Tui, attached()),
+            RoleClaim::Claimed
+        );
+        assert_eq!(routes.role_of(ClientId(1)), Some(ClientRole::Tui));
+        assert!(matches!(
+            tui_rx.try_recv(),
+            Ok(RouteMessage::Message(ServerEnvelope {
+                body: ServerMessage::Attached { .. },
+                ..
+            }))
+        ));
+        assert_eq!(
+            routes.claim_role(ClientId(1), ClientRole::Cli, attached()),
+            RoleClaim::AlreadyClaimed
+        );
+        assert_eq!(
+            routes.claim_role(ClientId(2), ClientRole::Tui, attached()),
+            RoleClaim::TuiConflict
+        );
+        assert_eq!(
+            routes.claim_role(ClientId(3), ClientRole::Cli, attached()),
+            RoleClaim::Unavailable
+        );
+    }
+
+    fn status_message() -> ServerEnvelope {
+        ServerEnvelope {
+            session: SessionId(0),
+            body: ServerMessage::Status("hello".to_string()),
+        }
     }
 }
