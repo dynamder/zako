@@ -137,9 +137,10 @@ Add `--offline` to any xtask command when building without network access.
   each client gets a private context buffer.
 - **Headless** — `--cli` REPL, `--batch`, colored frame dumps, and command-level
   Scheme tests that assert buffers, windows, faces and cursors, without key simulation.
-- **Documentation** — an in-editor manual (`C-c h i`) plus `describe-command`,
-  `describe-key`, `apropos` and key-binding help. The manual is generated from
-  `docs/*.md` and shipped in `lisp/doc`.
+- **Documentation** — built-in docs (`C-c h i`) split into a beginner tutorial and a
+  quick-reference manual (primitives, commands, Scheme APIs, feature guides), plus
+  `describe-command`, `describe-key`, `apropos` and key-binding help. The docs are
+  generated from `docs/*.md` and shipped in `lisp/doc`.
 
 ## Configuration
 
@@ -149,7 +150,7 @@ executable's directory and its ancestors. `init.scm` is the composition root, an
 every file `require`s/`provide`s its own modules. Editing `lisp/core/*.scm` needs
 only a restart. When distributing zako, ship `lisp/` next to the binary.
 
-The manual lives in `lisp/doc`. Edit `docs/*.md`, then run `cargo xtask docs`;
+The built-in docs live in `lisp/doc`. Edit `docs/*.md`, then run `cargo xtask docs`;
 `cargo xtask docs --check` verifies the generated files are current.
 
 User configuration lives in the platform config directory:
@@ -255,12 +256,18 @@ lisp/tests            feature-grouped Scheme behavior scripts, fixtures, fake LS
 
 ## Documentation
 
-In zako, `C-c h i` opens the manual. It covers search, replace, the kill ring,
-virtual content, and `scm-mode`, followed by a Hacking section for design,
-architecture, language internals, testing, and collaboration. The source is
-`docs/manual.md` plus the chapter files; `cargo xtask docs` compiles them into
-`lisp/doc`.
+In zako, `C-c h i` opens the built-in docs. They have two parts: a tutorial that
+starts from "never used a terminal editor" and ends with extending zako in Scheme,
+and a manual for quick lookup of primitives, commands, Scheme APIs, feature rules,
+and the Hacking section on design, architecture, testing, and collaboration. The
+source is `docs/manual.md` plus the chapter files; `cargo xtask docs` compiles
+them into `lisp/doc`.
 
+- Tutorial: [start](docs/tutorial-start.md), [editing](docs/tutorial-editing.md),
+  [Scheme editing](docs/tutorial-scheme.md), [extending zako](docs/tutorial-extend.md)
+- Reference: [primitives](docs/reference-primitives.md),
+  [commands](docs/reference-commands.md),
+  [Scheme API](docs/reference-scheme-api.md)
 - [Search](docs/isearch.md)
 - [Replace](docs/query-replace.md)
 - [Kill ring](docs/kill-ring.md)
