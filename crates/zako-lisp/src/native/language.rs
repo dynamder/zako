@@ -240,7 +240,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%query-run", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               name: String,
               source: String,
               start: isize,
@@ -272,7 +272,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%injections", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -297,7 +297,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%folds", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -316,7 +316,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%textobjects", |rt| {
-        move |buffer: usize, position: isize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: isize| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -349,7 +349,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%textobject-at", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               position: usize,
               object: String,
               inner: bool|
@@ -385,7 +385,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%symbols", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -417,7 +417,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%symbol-at", |rt| {
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -444,7 +444,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%syntax-errors", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;
@@ -495,7 +495,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     });
 
     prim(engine, &rt, "%language-id", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let id = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let handle = editor.buffer(id).map_err(super::core_err)?;

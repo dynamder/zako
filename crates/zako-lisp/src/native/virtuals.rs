@@ -14,10 +14,10 @@ use super::register::prim;
 use super::{core_err, err, n, vector};
 use crate::runtime::Runtime;
 
-fn span_id(value: usize) -> Result<SpanId, SteelErr> {
+fn span_id(value: i64) -> Result<SpanId, SteelErr> {
     u32::try_from(value)
         .map(SpanId::new)
-        .map_err(|_| err("virtual span id out of range"))
+        .map_err(|_| err(format!("virtual span id out of range: {value}")))
 }
 
 fn access(editable: bool, enterable: bool) -> Result<VirtualAccess, SteelErr> {
@@ -72,14 +72,14 @@ fn source_line_range(text: &str, line: usize) -> Option<(usize, usize)> {
 fn parse_region(value: &SteelVal) -> Result<Region, SteelErr> {
     match value {
         SteelVal::BoolV(false) => Ok(Region::Real),
-        SteelVal::IntV(id) if *id >= 0 => span_id(*id as usize).map(Region::Virtual),
+        SteelVal::IntV(id) if *id >= 0 => span_id(*id as i64).map(Region::Virtual),
         _ => Err(err("region must be #f or a virtual span id")),
     }
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%virtual-insert", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               at: usize,
               text: String,
               face_name: String,
@@ -99,7 +99,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-replace", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               source_start: usize,
               source_end: usize,
               text: String,
@@ -126,7 +126,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-remove", |rt| {
-        move |buffer: usize, id: usize| -> Result<bool, SteelErr> {
+        move |buffer: i64, id: i64| -> Result<bool, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id = span_id(id)?;
             rt.editor
@@ -139,7 +139,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-policy!", |rt| {
-        move |buffer: usize, id: usize, editable: bool, enterable: bool| -> Result<(), SteelErr> {
+        move |buffer: i64, id: i64, editable: bool, enterable: bool| -> Result<(), SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id = span_id(id)?;
             let access = access(editable, enterable)?;
@@ -152,7 +152,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-text", |rt| {
-        move |buffer: usize, id: usize| -> Result<String, SteelErr> {
+        move |buffer: i64, id: i64| -> Result<String, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id = span_id(id)?;
             rt.editor
@@ -160,11 +160,15 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .buffer(buffer)
                 .map_err(core_err)?
                 .span_text(id)
-                .ok_or_else(|| err("no such virtual span"))
+                .ok_or_else(|| {
+                    core_err(zako_core::CoreError::Virtual(
+                        zako_core::VirtualError::UnknownSpan(id.get()),
+                    ))
+                })
         }
     });
     prim(engine, &rt, "%virtual-range", |rt| {
-        move |buffer: usize, id: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, id: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id = span_id(id)?;
             let editor = rt.editor.lock();
@@ -176,7 +180,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-span-at", |rt| {
-        move |buffer: usize, pos: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, pos: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let span = editor
@@ -191,7 +195,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%source-text", |rt| {
-        move |buffer: usize| -> Result<String, SteelErr> {
+        move |buffer: i64| -> Result<String, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             Ok(rt
                 .editor
@@ -202,7 +206,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%source-line-range", |rt| {
-        move |buffer: usize, line: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, line: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let text = rt
                 .editor
@@ -217,7 +221,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%source-pos", |rt| {
-        move |buffer: usize, display_pos: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, display_pos: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let pos = rt
                 .editor
@@ -232,7 +236,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%display-pos", |rt| {
-        move |buffer: usize, source_pos: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, source_pos: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let pos = rt
                 .editor
@@ -247,7 +251,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-mark-region", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             Ok(region_value(
                 rt.editor
@@ -259,7 +263,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%selection-region", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = rt
                 .editor
@@ -275,11 +279,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%region-substring", |rt| {
-        move |buffer: usize,
-              start: usize,
-              end: usize,
-              region: SteelVal|
-              -> Result<String, SteelErr> {
+        move |buffer: i64, start: usize, end: usize, region: SteelVal| -> Result<String, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             rt.editor
@@ -291,7 +291,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%region-line-bounds", |rt| {
-        move |buffer: usize, pos: usize, region: SteelVal| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, pos: usize, region: SteelVal| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             let (start, end) = rt
@@ -305,7 +305,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%region-end", |rt| {
-        move |buffer: usize, region: SteelVal| -> Result<usize, SteelErr> {
+        move |buffer: i64, region: SteelVal| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             Ok(rt
@@ -319,11 +319,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%delete-region!", |rt| {
-        move |buffer: usize,
-              start: usize,
-              end: usize,
-              region: SteelVal|
-              -> Result<String, SteelErr> {
+        move |buffer: i64, start: usize, end: usize, region: SteelVal| -> Result<String, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             rt.editor
@@ -335,11 +331,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%insert-region!", |rt| {
-        move |buffer: usize,
-              pos: usize,
-              text: String,
-              region: SteelVal|
-              -> Result<usize, SteelErr> {
+        move |buffer: i64, pos: usize, text: String, region: SteelVal| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             Ok(rt
@@ -353,7 +345,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-spans", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let editor = rt.editor.lock();
             let target = editor.buffer(buffer).map_err(core_err)?;
@@ -374,7 +366,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-count", |rt| {
-        move |buffer: usize| -> Result<usize, SteelErr> {
+        move |buffer: i64| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             Ok(rt
                 .editor
@@ -386,7 +378,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%point-region", |rt| {
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             Ok(region_value(
                 rt.editor
@@ -398,7 +390,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-point-region!", |rt| {
-        move |buffer: usize, pos: usize, region: SteelVal| -> Result<usize, SteelErr> {
+        move |buffer: i64, pos: usize, region: SteelVal| -> Result<usize, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let region = parse_region(&region)?;
             Ok(rt
@@ -411,7 +403,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%toggle-point-region!", |rt| {
-        move |buffer: usize| -> Result<bool, SteelErr> {
+        move |buffer: i64| -> Result<bool, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             Ok(rt
                 .editor

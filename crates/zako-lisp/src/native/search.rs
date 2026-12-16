@@ -12,7 +12,7 @@ use zako_core::{Bias, Buffer, CoreError, Region};
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
-use super::{core_err, err, n, s, vector};
+use super::{core_err, err, n, s, usize_arg, vector};
 use crate::runtime::Runtime;
 use crate::search::{self, SearchMode};
 
@@ -24,7 +24,7 @@ enum Direction {
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%buffer-search-forward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -41,7 +41,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-backward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -58,7 +58,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-forward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -75,7 +75,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-backward", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               query: String,
               case_sensitive: bool|
@@ -92,13 +92,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-all", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
               case_sensitive: bool,
-              limit: usize|
+              limit: i64|
               -> Result<SteelVal, SteelErr> {
+            let limit = usize_arg("search limit", limit)?;
             search_all(
                 &rt,
                 buffer,
@@ -111,13 +112,14 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-search-regexp-all", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
               case_sensitive: bool,
-              limit: usize|
+              limit: i64|
               -> Result<SteelVal, SteelErr> {
+            let limit = usize_arg("search limit", limit)?;
             search_all(
                 &rt,
                 buffer,
@@ -130,7 +132,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%buffer-regexp-groups", |rt| {
-        move |buffer: usize,
+        move |buffer: i64,
               start: usize,
               end: usize,
               query: String,
@@ -185,7 +187,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
 
 fn search(
     rt: &Runtime,
-    buffer: usize,
+    buffer: i64,
     start: usize,
     query: &str,
     case_sensitive: bool,
@@ -288,7 +290,7 @@ fn search_real(
 
 fn search_all(
     rt: &Runtime,
-    buffer: usize,
+    buffer: i64,
     range: std::ops::Range<usize>,
     query: &str,
     case_sensitive: bool,

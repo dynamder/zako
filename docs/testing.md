@@ -80,17 +80,20 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `session/` | 首帧、退出/保存、eval 错误与边界 |
 | `lsp/` | LSP 会话、workspace edit、恶意/异常 server |
 | `virtual/` | 虚拟文本、折叠、span 编辑 |
+| `issues/` | 按 issue 编号的回归脚本；由 `crates/zako/tests/issues_*.rs` 或专用测试目标加载 |
 
 命名规则：
 
-- 文件名是 `<subject>-<behavior>.scm`，全小写 kebab-case，描述行为而不是缺陷编号。
+- 功能目录里的文件名是 `<subject>-<behavior>.scm`，全小写 kebab-case，描述行为而不是缺陷编号。
 - 不用审计编号、里程碑字母或 `BUG` 前缀；缺陷已修好后它就是回归测试。
-- 文件名 stem 与脚本里的 `(test-start "<stem>")` 一致，日志可直接对应。
+- `issues/` 是唯一例外：文件名按 `<issue>-<subject>-<behavior>.scm` 编号，便于对照 issue。
+- 脚本里的 `(test-start "<id>")` 与文件名对应（`issues/` 用去掉编号前缀的 stem），日志可直接对应。
 - 一个脚本只测一组相关行为；公共断言放在 `lisp/tests/harness.scm`。
 - 跨功能的缺陷放进它所验证的功能目录，不另建“缺陷”或“审计”目录。
 
 根目录的 `core-test.scm`、`scm-test.scm`、`lsp-smoke.scm` 是独立的 batch 入口，不由
-行为 runner 执行。runner 只遍历功能子目录，并跳过 `fixtures/` 与 `snapshots/`。
+行为 runner 执行。runner 只遍历功能子目录，并跳过 `fixtures/` 与 `snapshots/`；首行以
+`;;; IGNORED:` 开头的脚本也跳过并打印原因，由对应的 `issues_*` 测试目标显式加载。
 
 一个脚本是普通 Scheme 文件，测试前先加载 `harness.scm`：
 

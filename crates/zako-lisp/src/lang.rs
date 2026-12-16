@@ -810,9 +810,11 @@ mod tests {
         let mut buffer = buffer("(a)");
         buffer.source_version = 1;
         let first = state
-            .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, |tree, _| {
-                tree.root_node().kind().to_string()
-            })
+            .with_tree(
+                zako_core::ids::buffer_from_u64((1 << 32) | 1).unwrap(),
+                &buffer,
+                |tree, _| tree.root_node().kind().to_string(),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(first, "program");
@@ -820,7 +822,11 @@ mod tests {
         buffer.language = Some("missing".to_string());
         assert!(
             state
-                .with_tree(zako_core::ids::buffer_from_u64(1), &buffer, |_, _| ())
+                .with_tree(
+                    zako_core::ids::buffer_from_u64((1 << 32) | 1).unwrap(),
+                    &buffer,
+                    |_, _| ()
+                )
                 .unwrap()
                 .is_none()
         );
@@ -831,7 +837,7 @@ mod tests {
         let mut state = LangState::new();
         let mut buffer = buffer("(a)");
         buffer.source_version = 1;
-        let id = zako_core::ids::buffer_from_u64(2);
+        let id = zako_core::ids::buffer_from_u64((1 << 32) | 2).unwrap();
         let result = state.run_query(id, &buffer, "broken", Some("((list"), None);
         assert!(result.is_err());
         let error = result.unwrap_err();
@@ -848,7 +854,7 @@ mod tests {
             .insert("probe".to_string(), "(symbol) @symbol".to_string());
         state.register_language(canary).unwrap();
 
-        let id = zako_core::ids::buffer_from_u64(3);
+        let id = zako_core::ids::buffer_from_u64((1 << 32) | 3).unwrap();
         let mut buffer = buffer("(a)");
         buffer.source_version = 1;
         assert!(
@@ -888,7 +894,7 @@ mod tests {
         buffer.source_version = 1;
         let matches = state
             .run_query(
-                zako_core::ids::buffer_from_u64(4),
+                zako_core::ids::buffer_from_u64((1 << 32) | 4).unwrap(),
                 &buffer,
                 "highlights",
                 None,
@@ -904,7 +910,7 @@ mod tests {
 
         let ad_hoc = state
             .run_query(
-                zako_core::ids::buffer_from_u64(4),
+                zako_core::ids::buffer_from_u64((1 << 32) | 4).unwrap(),
                 &buffer,
                 "highlights",
                 Some("; inherits: base\n(symbol) @probe"),

@@ -568,7 +568,10 @@ impl Buffer {
                     .collect())
             }
             Region::Virtual(id) => {
-                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                let span = self
+                    .spans
+                    .get(id)
+                    .ok_or_else(|| CoreError::Virtual(VirtualError::UnknownSpan(id.get())))?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
                 }
@@ -583,7 +586,10 @@ impl Buffer {
     pub fn region_line_bounds(&self, pos: CharPos, region: Region) -> Result<(CharPos, CharPos)> {
         match region {
             Region::Virtual(id) => {
-                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                let span = self
+                    .spans
+                    .get(id)
+                    .ok_or_else(|| CoreError::Virtual(VirtualError::UnknownSpan(id.get())))?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
                 }
@@ -690,7 +696,7 @@ impl Buffer {
             Region::Virtual(id) => Ok(self
                 .spans
                 .get(id)
-                .ok_or(CoreError::StaleUndoTarget)?
+                .ok_or_else(|| CoreError::Virtual(VirtualError::UnknownSpan(id.get())))?
                 .range
                 .end),
         }
@@ -763,7 +769,10 @@ impl Buffer {
             }
             Region::Virtual(id) => {
                 self.ensure_virtual_writable()?;
-                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                let span = self
+                    .spans
+                    .get(id)
+                    .ok_or_else(|| CoreError::Virtual(VirtualError::UnknownSpan(id.get())))?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
                 }
@@ -850,7 +859,10 @@ impl Buffer {
             }
             Region::Virtual(id) => {
                 self.ensure_virtual_writable()?;
-                let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                let span = self
+                    .spans
+                    .get(id)
+                    .ok_or_else(|| CoreError::Virtual(VirtualError::UnknownSpan(id.get())))?;
                 if !span.access.enterable() {
                     return Err(CoreError::RegionMismatch);
                 }
@@ -2916,6 +2928,35 @@ mod tests {
         assert!(matches!(buffer.undo(), Err(CoreError::StaleUndoTarget)));
         assert_eq!(buffer.text(), text);
         assert!(buffer.can_undo());
+    }
+
+    #[test]
+    fn region_operations_report_unknown_spans() {
+        let mut buffer = Buffer::from_text("t", "abXYcd");
+        let span = buffer
+            .spans
+            .add(
+                SpanSpec::insert(CharRange::new(p(2), p(4)), None, VirtualAccess::Editable),
+                buffer.len(),
+            )
+            .unwrap();
+        buffer.spans.remove(span);
+        let region = Region::Virtual(span);
+        let is_unknown = |error: CoreError| matches!(error, CoreError::Virtual(VirtualError::UnknownSpan(id)) if id == span.get());
+
+        assert!(is_unknown(
+            buffer.region_substring(p(2), p(3), region).unwrap_err()
+        ));
+        assert!(is_unknown(
+            buffer.region_line_bounds(p(2), region).unwrap_err()
+        ));
+        assert!(is_unknown(buffer.region_end(region).unwrap_err()));
+        assert!(is_unknown(
+            buffer.insert_region(p(2), "Q", region).unwrap_err()
+        ));
+        assert!(is_unknown(
+            buffer.delete_region(p(2), p(3), region).unwrap_err()
+        ));
     }
 
     #[test]

@@ -113,8 +113,8 @@ pub fn snapshot(frame: &FrameDisplay, editor: &Editor) -> String {
         None => out.push_str("cursor none\n"),
     }
     for (index, window) in frame.windows.iter().enumerate() {
-        let name = editor
-            .buffer(buffer_from_u64(window.buffer))
+        let name = buffer_from_u64(window.buffer)
+            .and_then(|id| editor.buffer(id).ok())
             .map(|buffer| buffer.name.as_str())
             .unwrap_or("<missing>");
         out.push_str(&format!(

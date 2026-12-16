@@ -319,6 +319,15 @@ impl Editor {
             .map(|(id, _)| id)
     }
 
+    /// Rename a buffer, applying the same `<n>` suffix policy as
+    /// `create_buffer` when the requested name is already taken. A buffer may
+    /// always keep its own name.
+    pub fn rename_buffer(&mut self, id: BufferId, name: &str) -> Result<()> {
+        let unique = self.unique_buffer_name_except(name, Some(id));
+        self.buffer_mut(id)?.name = unique;
+        Ok(())
+    }
+
     /// Find a shared buffer visiting `path`. A private context visiting the
     /// same path must never be reused by a shared file operation.
     pub fn find_buffer_by_file(&self, path: &Path) -> Option<BufferId> {
@@ -1039,6 +1048,24 @@ mod tests {
         assert_eq!(editor.find_buffer_by_name("same.txt"), Some(first));
         assert_eq!(editor.find_buffer_by_name("same.txt<2>"), Some(second));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
+    }
+
+    #[test]
+    fn renaming_keeps_buffer_names_unique() {
+        let mut editor = Editor::new((80, 24));
+        let first = editor.create_buffer("first");
+        let second = editor.create_buffer("second");
+
+        editor.rename_buffer(first, "same").unwrap();
+        editor.rename_buffer(second, "same").unwrap();
+
+        assert_eq!(editor.buffer(first).unwrap().name, "same");
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
+        assert_eq!(editor.find_buffer_by_name("same"), Some(first));
+        assert_eq!(editor.find_buffer_by_name("same<2>"), Some(second));
+
+        editor.rename_buffer(second, "same<2>").unwrap();
+        assert_eq!(editor.buffer(second).unwrap().name, "same<2>");
     }
 
     #[test]

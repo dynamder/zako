@@ -153,6 +153,10 @@ impl FaceTable {
         self.names.get(name).map(|&id| FaceId(id))
     }
 
+    pub fn contains(&self, id: FaceId) -> bool {
+        id.index() < self.faces.len()
+    }
+
     pub fn get(&self, id: FaceId) -> Face {
         self.faces
             .get(id.index())
@@ -216,6 +220,7 @@ mod tests {
     #[test]
     fn unknown_ids_fall_back_to_default() {
         let table = FaceTable::default();
+        assert!(!table.contains(FaceId(9999)));
         assert_eq!(table.get(FaceId(9999)), Face::default());
         assert_eq!(table.id("nope"), None);
     }

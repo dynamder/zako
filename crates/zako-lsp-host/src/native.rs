@@ -15,7 +15,7 @@ use zako_lang::fold::FoldRange;
 use zako_lang::profile::ServerSpec;
 use zako_lang::symbol::Symbol;
 use zako_lisp::Runtime;
-use zako_lisp::native::{core_err, err, i, n, prim, s, vector};
+use zako_lisp::native::{buffer_id, core_err, err, i, n, prim, s, vector};
 use zako_lisp::task::{DefinitionTarget, TaskResult};
 
 use crate::extension::{LspState, SessionKey};
@@ -23,9 +23,12 @@ use crate::session::{
     Session, canonical_path, find_buffer_for_file, path_to_uri, resolve_in_workspace, uri_to_path,
 };
 
-fn visible_buffer(rt: &Runtime, value: usize) -> Result<BufferId, SteelErr> {
-    rt.visible_buffer_id(value)
-        .map_err(|_| err("no such buffer"))
+fn visible_buffer(rt: &Runtime, value: i64) -> Result<BufferId, SteelErr> {
+    let buffer = buffer_id(value).map_err(|_| err("no such buffer"))?;
+    if !rt.buffer_visible_to_current(buffer) {
+        return Err(err("no such buffer"));
+    }
+    Ok(buffer)
 }
 
 /// Params shared by position-based requests.
@@ -236,7 +239,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let start_state = state.clone();
     prim(engine, &rt, "%lsp-start", move |rt| {
         let state = start_state.clone();
-        move |buffer: usize| -> Result<String, SteelErr> {
+        move |buffer: i64| -> Result<String, SteelErr> {
             let id = visible_buffer(&rt, buffer)?;
             let (profile, globals) = {
                 let editor = rt.editor.lock();
@@ -332,7 +335,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let hover_state = state.clone();
     prim(engine, &rt, "%lsp-hover", move |rt| {
         let state = hover_state.clone();
-        move |buffer: usize, position: usize| -> Result<String, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<String, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -346,7 +349,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let definition_state = state.clone();
     prim(engine, &rt, "%lsp-definition", move |rt| {
         let state = definition_state.clone();
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -388,7 +391,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let capabilities_state = state.clone();
     prim(engine, &rt, "%lsp-capabilities", move |rt| {
         let state = capabilities_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -409,7 +412,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let configuration_state = state.clone();
     prim(engine, &rt, "%lsp-configuration", move |rt| {
         let state = configuration_state.clone();
-        move |buffer: usize, section: String| -> Result<String, SteelErr> {
+        move |buffer: i64, section: String| -> Result<String, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -421,7 +424,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let supports_state = state.clone();
     prim(engine, &rt, "%lsp-supports?", move |rt| {
         let state = supports_state.clone();
-        move |buffer: usize, method: String| -> Result<bool, SteelErr> {
+        move |buffer: i64, method: String| -> Result<bool, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -433,7 +436,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let folds_state = state.clone();
     prim(engine, &rt, "%lsp-folds", move |rt| {
         let state = folds_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -463,7 +466,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let symbols_state = state.clone();
     prim(engine, &rt, "%lsp-symbols", move |rt| {
         let state = symbols_state.clone();
-        move |buffer: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -485,7 +488,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let symbol_at_state = state.clone();
     prim(engine, &rt, "%lsp-symbol-at", move |rt| {
         let state = symbol_at_state.clone();
-        move |buffer: usize, position: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -520,7 +523,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let request_state = state.clone();
     prim(engine, &rt, "%lsp-request", move |rt| {
         let state = request_state.clone();
-        move |buffer: usize, method: String, params: String| -> Result<usize, SteelErr> {
+        move |buffer: i64, method: String, params: String| -> Result<usize, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)
@@ -552,7 +555,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
     let task_state = state.clone();
     prim(engine, &rt, "%task-spawn-lsp", move |rt| {
         let state = task_state.clone();
-        move |kind: String, buffer: usize, position: usize| -> Result<usize, SteelErr> {
+        move |kind: String, buffer: i64, position: usize| -> Result<usize, SteelErr> {
             let buffer = visible_buffer(&rt, buffer)?;
             let session = state
                 .session_for_buffer(buffer)

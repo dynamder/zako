@@ -643,15 +643,6 @@ impl Runtime {
             .map(|context| context.client)
     }
 
-    pub fn visible_buffer_id(&self, id: usize) -> Result<BufferId, zako_core::CoreError> {
-        let buffer = buffer_from_u64(id as u64);
-        if self.buffer_visible_to_current(buffer) {
-            Ok(buffer)
-        } else {
-            Err(zako_core::CoreError::NoSuchBuffer(id as u64))
-        }
-    }
-
     pub fn buffer_visible_to_current(&self, id: BufferId) -> bool {
         let viewer = self.current_viewer();
         self.editor.lock().buffer_visible_to(id, viewer)
@@ -701,7 +692,13 @@ impl Runtime {
             Query::SnapshotVersion => QueryResult::Text(self.committed_version().to_string()),
             Query::BufferText { buffer, start, end } => {
                 let editor = self.editor.lock();
-                let buffer_id = buffer_from_u64(buffer);
+                let Some(buffer_id) = buffer_from_u64(buffer) else {
+                    return self.reply(
+                        client,
+                        id,
+                        QueryResult::Error("no such buffer".to_string()),
+                    );
+                };
                 if !editor.buffer_visible_to(buffer_id, client) {
                     return self.reply(
                         client,
