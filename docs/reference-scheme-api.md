@@ -76,14 +76,14 @@ Buffer 包装主要集中在 `buffer.scm`，返回值与错误契约如下：
 
 | 函数 | 返回/行为 |
 |---|---|
-| `(current-buffer)` | 当前 buffer 的整数 id。 |
-| `(set-buffer buffer)` | 聚焦并显示该 buffer（`%focus-buffer`），返回 `buffer`；私有客户端的 context buffer 不可显示，错误抛出。 |
+| `(current-buffer)` | 当前 buffer 的整数 id：在客户端 eval 上下文内是本次 eval 当前上下文 buffer，否则是选中窗口的 buffer（`Runtime::current_buffer_id`）。 |
+| `(set-buffer buffer)` | 切换当前上下文的 buffer（`%focus-buffer`），成功返回 `buffer`。在客户端 eval 上下文内：把本次 eval 的当前 buffer 设为 `buffer`，不改变共享窗口，可切到对该 eval 客户端可见的共享 buffer 或该客户端自己的私有 context buffer；其他 buffer 抛错。在 eval 之外：让选中的共享窗口显示该 buffer，只接受共享 buffer，私有 context buffer 会抛错。 |
 | `(buffer-name buffer)` | buffer 名。 |
 | `(buffer-file-name buffer)` | 访问文件的路径字符串；没有文件时为 `#f`。 |
 | `(set-buffer-file-name! buffer path)` | 把路径设为 `path`（`""` 清除）；会清除磁盘指纹；顶层写入不做展开。 |
-| `(buffer-list)` | 对当前客户端可见的共享 buffer id 列表；私有 context buffer 不出现在列表中。 |
+| `(buffer-list)` | 共享 buffer 的 id 列表；任何客户端的私有 eval context buffer 都不出现在列表中（不按 viewer 过滤）。 |
 | `(buffer-names)` | 与 `buffer-list` 同序的名字列表。 |
-| `(find-buffer name)` | 按精确名字查找共享 buffer，返回 id 或 `#f`。 |
+| `(find-buffer name)` | 按精确名字查找共享 buffer，返回 id 或 `#f`；私有 context buffer 不参与匹配。 |
 | `(get-buffer-create name)` | 总是创建新的共享 buffer；重名时由原生层生成 `name<2>`、`name<3>` 等唯一名；返回 id。 |
 | `(kill-buffer-object buffer)` | 先清该 buffer 的 buffer-local 表，再杀掉原生 buffer；窗口会回退到其他共享 buffer 或新建 `*scratch*`；不能杀客户端 eval context buffer。 |
 | `(buffer-text buffer)` | 当前显示文本（含虚拟内容）；不是 source 投影。 |
