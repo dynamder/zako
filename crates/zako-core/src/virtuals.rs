@@ -1414,6 +1414,47 @@ impl<'a> TextProjection<'a> {
         out
     }
 
+    /// Source text for `range`, without materializing the whole projection.
+    ///
+    /// Used by language consumers that parse a bounded window of a large
+    /// buffer: extracting the window must not cost a full copy.
+    pub fn source_slice(&self, range: CharRange) -> String {
+        let mut out = String::new();
+        let mut display_cursor = 0;
+        let mut source_cursor = 0;
+        for span in self.spans.iter() {
+            let gap = span.range.start.get().saturating_sub(display_cursor);
+            if gap > 0 {
+                push_display_overlap(
+                    &mut out,
+                    self.display,
+                    display_cursor,
+                    source_cursor,
+                    gap,
+                    range,
+                );
+                source_cursor += gap;
+            }
+            if let Some(hidden) = span.kind.hidden() {
+                push_text_overlap(&mut out, hidden, source_cursor, range);
+                source_cursor += hidden.chars().count();
+            }
+            display_cursor = span.range.end.get().max(display_cursor);
+        }
+        let tail = self.display_len().saturating_sub(display_cursor);
+        if tail > 0 {
+            push_display_overlap(
+                &mut out,
+                self.display,
+                display_cursor,
+                source_cursor,
+                tail,
+                range,
+            );
+        }
+        out
+    }
+
     pub fn real_text(&self) -> String {
         let mut out = String::new();
         let mut cursor = 0;
@@ -1562,6 +1603,33 @@ impl<'a> TextProjection<'a> {
         }
         Some(CharPos::new(display_cursor + (pos.get() - real_cursor)))
     }
+}
+
+fn push_display_overlap(
+    out: &mut String,
+    display: &Rope,
+    display_start: usize,
+    source_start: usize,
+    len: usize,
+    range: CharRange,
+) {
+    let from = range.start.get().max(source_start);
+    let to = range.end.get().min(source_start + len);
+    if from >= to {
+        return;
+    }
+    let offset = display_start + (from - source_start);
+    out.push_str(&display.slice(offset..offset + (to - from)).to_string());
+}
+
+fn push_text_overlap(out: &mut String, text: &str, source_start: usize, range: CharRange) {
+    let len = text.chars().count();
+    let from = range.start.get().max(source_start);
+    let to = range.end.get().min(source_start + len);
+    if from >= to {
+        return;
+    }
+    out.extend(text.chars().skip(from - source_start).take(to - from));
 }
 
 fn is_tombstone(span: &VirtualSpan) -> bool {
@@ -1731,6 +1799,35 @@ mod tests {
             projection.source_of_display_clamped(CharPos::new(3)),
             SourcePos::new(4)
         );
+    }
+
+    #[test]
+    fn source_slices_match_the_source_text() {
+        let display = Rope::from_str("abZcd");
+        let mut spans = VirtualSet::default();
+        replace(&mut spans, 2, 3, "XY", display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+
+        let display = Rope::from_str("abZWcd");
+        let mut inserted = VirtualSet::default();
+        insert(&mut inserted, 2, 4, display.len_chars());
+        let inserted = TextProjection::new(&display, &inserted);
+
+        for projection in [&projection, &inserted] {
+            let source = projection.source_text();
+            let chars = source.chars().count();
+            for start in 0..=chars {
+                for end in start..=chars {
+                    let expected: String = source.chars().skip(start).take(end - start).collect();
+                    assert_eq!(
+                        projection
+                            .source_slice(CharRange::new(CharPos::new(start), CharPos::new(end))),
+                        expected,
+                        "{start}..{end} of {source:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

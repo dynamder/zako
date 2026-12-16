@@ -2,7 +2,9 @@
 //!
 //! Scheme owns the policy (which files, which queries, which faces, which
 //! servers); these natives validate and store it, then expose query matches and
-//! syntax errors as plain vectors.
+//! syntax errors as plain vectors. Ranges cross the Steel boundary in display
+//! space while the language layer works in source coordinates, so they are
+//! converted here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use zako_lang::query::QueryMatch;
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
+use super::tree::{display_end, display_start, source_position};
 use super::{b, err, i, n, s, vector};
 use crate::runtime::Runtime;
 
@@ -152,7 +155,7 @@ fn resolve(path: &str, cwd: &Path) -> PathBuf {
     }
 }
 
-fn query_matches(matches: Vec<QueryMatch>) -> SteelVal {
+fn query_matches(matches: Vec<QueryMatch>, buffer: &zako_core::Buffer) -> SteelVal {
     let rows = matches
         .into_iter()
         .map(|found| {
@@ -163,8 +166,8 @@ fn query_matches(matches: Vec<QueryMatch>) -> SteelVal {
                     vector(vec![
                         s(capture.name),
                         s(capture.kind),
-                        n(capture.range.start.get()),
-                        n(capture.range.end.get()),
+                        n(display_start(buffer, capture.range.start)),
+                        n(display_end(buffer, capture.range.end)),
                     ])
                 })
                 .collect();
@@ -251,8 +254,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let handle = editor.buffer(id).map_err(super::core_err)?;
             let range = if start >= 0 && end > start {
                 Some(CharRange::new(
-                    CharPos::new(start as usize),
-                    CharPos::new(end as usize),
+                    source_position(handle, start as usize)?,
+                    source_position(handle, end as usize)?,
                 ))
             } else {
                 None
@@ -267,7 +270,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .run_query(id, handle, &name, source.as_deref(), range)
                 .map_err(|error| err(error.to_string()))?;
-            Ok(query_matches(matches))
+            Ok(query_matches(matches, handle))
         }
     });
 
@@ -287,8 +290,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     .map(|injection| {
                         vector(vec![
                             s(injection.language),
-                            n(injection.range.start.get()),
-                            n(injection.range.end.get()),
+                            n(display_start(handle, injection.range.start)),
+                            n(display_end(handle, injection.range.end)),
                         ])
                     })
                     .collect(),
@@ -325,7 +328,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .textobjects(id, handle)
                 .map_err(|error| err(error.to_string()))?;
-            let position = (position >= 0).then(|| CharPos::new(position as usize));
+            let position = if position >= 0 {
+                Some(source_position(handle, position as usize)?)
+            } else {
+                None
+            };
             Ok(vector(
                 objects
                     .into_iter()
@@ -338,8 +345,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                         vector(vec![
                             s(object.object),
                             b(object.inner),
-                            n(object.range.start.get()),
-                            n(object.range.end.get()),
+                            n(display_start(handle, object.range.start)),
+                            n(display_end(handle, object.range.end)),
                             s(object.kind),
                         ])
                     })
@@ -362,7 +369,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .textobjects(id, handle)
                 .map_err(|error| err(error.to_string()))?;
-            let position = CharPos::new(position);
+            let position = source_position(handle, position)?;
             let pick = |wanted_inner: bool| {
                 objects
                     .iter()
@@ -376,9 +383,10 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             };
             let found = pick(inner).or_else(|| if inner { pick(false) } else { None });
             Ok(match found {
-                Some(object) => {
-                    vector(vec![n(object.range.start.get()), n(object.range.end.get())])
-                }
+                Some(object) => vector(vec![
+                    n(display_start(handle, object.range.start)),
+                    n(display_end(handle, object.range.end)),
+                ]),
                 None => vector(vec![]),
             })
         }
@@ -399,14 +407,17 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                     .into_iter()
                     .map(|symbol| {
                         let (selection_start, selection_end) = match symbol.selection {
-                            Some(range) => (n(range.start.get()), n(range.end.get())),
+                            Some(range) => (
+                                n(display_start(handle, range.start)),
+                                n(display_end(handle, range.end)),
+                            ),
                             None => (i(-1), i(-1)),
                         };
                         vector(vec![
                             s(symbol.name),
                             s(symbol.kind),
-                            n(symbol.range.start.get()),
-                            n(symbol.range.end.get()),
+                            n(display_start(handle, symbol.range.start)),
+                            n(display_end(handle, symbol.range.end)),
                             selection_start,
                             selection_end,
                         ])
@@ -426,7 +437,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .lock()
                 .symbols(id, handle)
                 .map_err(|error| err(error.to_string()))?;
-            let position = CharPos::new(position);
+            let position = source_position(handle, position)?;
             let found = symbols
                 .iter()
                 .filter(|symbol| symbol.range.start <= position && position <= symbol.range.end)
@@ -435,8 +446,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 Some(symbol) => vector(vec![
                     s(symbol.name.clone()),
                     s(symbol.kind.clone()),
-                    n(symbol.range.start.get()),
-                    n(symbol.range.end.get()),
+                    n(display_start(handle, symbol.range.start)),
+                    n(display_end(handle, symbol.range.end)),
                 ]),
                 None => vector(vec![]),
             })
@@ -457,8 +468,8 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .into_iter()
                 .map(|diagnostic| {
                     vector(vec![
-                        n(diagnostic.start.get()),
-                        n(diagnostic.end.get()),
+                        n(display_start(handle, CharPos::new(diagnostic.start.get()))),
+                        n(display_end(handle, CharPos::new(diagnostic.end.get()))),
                         n(diagnostic.severity as usize),
                         s(diagnostic.message),
                         s(diagnostic.source.unwrap_or_default()),

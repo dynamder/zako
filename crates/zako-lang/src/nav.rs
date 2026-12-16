@@ -24,9 +24,16 @@ pub fn node_at(tree: &Tree, text: &str, char_pos: CharPos) -> Option<NodeRange> 
 
 /// Parent of the smallest named node containing `char_pos`.
 pub fn parent(tree: &Tree, text: &str, char_pos: CharPos) -> Option<NodeRange> {
+    parent_with_root(tree, text, char_pos).map(|(range, _)| range)
+}
+
+/// Parent range plus whether that parent is the root `program` node.
+pub fn parent_with_root(tree: &Tree, text: &str, char_pos: CharPos) -> Option<(NodeRange, bool)> {
     let byte = byte_of(text, char_pos);
-    let node = deepest_named(tree.root_node(), byte)?;
-    node.parent().map(|parent| range_of(text, parent))
+    let root = tree.root_node();
+    let node = deepest_named(root, byte)?;
+    node.parent()
+        .map(|parent| (range_of(text, parent), parent.id() == root.id()))
 }
 
 /// Grammar kind of the smallest named node containing `char_pos`.
@@ -194,6 +201,15 @@ mod tests {
             kind_at(&tree, SOURCE, index_of("define")).as_deref(),
             Some("symbol")
         );
+    }
+
+    #[test]
+    fn parent_reports_the_root_for_a_top_level_form() {
+        let tree = tree();
+        let (range, is_root) = parent_with_root(&tree, SOURCE, CharPos::ZERO).expect("parent");
+        assert!(is_root);
+        assert_eq!(range.start, CharPos::ZERO);
+        assert_eq!(range.end, CharPos::new(SOURCE.chars().count()));
     }
 
     fn char_slice(text: &str, char_index: CharPos) -> usize {

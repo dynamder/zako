@@ -104,7 +104,7 @@ query 不是 highlight 的一部分，highlight 也不拥有 query。
 
 - 不把裸 `Tree`、`Node` 指针暴露给 Scheme；使用 range、kind、capture 或版本化 `NodeId`。
 - 不把 `serde_json::Value` 作为所有 LSP 结果的通用边界；已知方法归一成 zako 类型，未知方法才保留通用逃生口。
-- 编辑器内部统一 char index；转换只发生在 tree-sitter/LSP 两个边界。
+- 编辑器 display 坐标与语言层 source 坐标都以 char index 计；语言原语在 Scheme 边界换算成 display 坐标，source 只在语言/持久化内部使用；tree-sitter 的 byte/Point 与 LSP 的 line/character 是另外两个边界。
 
 ### 2.4 冷注册，热执行
 
@@ -212,7 +212,8 @@ LSP ──JSON-RPC──▶ protocol + normalize ──▶ semantic facts ──
 
 ### 4.1 坐标与版本
 
-- 内部统一 `CharPos` / `CharRange`（char index）。
+- display 坐标与 source 坐标都以 char index 计；buffer 存 display，语言层解析 source 投影。
+- 语言原语（`%query-run`、`%parse-partial-sexp`、`%tree-node-*`、`%syntax-errors` 等）在 Scheme 边界接收和返回 display 坐标，内部保持 source 坐标，换算集中在 native 边界；`%folds` 例外，按 source 行号输出，由 `fold.scm` 映射。
 - tree-sitter 边界：`byte offset` + `Point(row, byte column)`。
 - LSP 边界：`line` + `character`，编码由 `positionEncoding` 协商（UTF-8/16/32，默认 UTF-16）。
 - 每个 buffer 有 `version`；tree、query 结果、highlight layer 都绑定 version，版本变化即失效。
@@ -587,6 +588,8 @@ Workspace edit 规则：
 
 - 高亮：只查视口；query 编译一次；capture→face 表编译成数组；不逐 capture 回调 Scheme。
 - 解析：增量；大文件上限可配置；未来可把 parse 移到后台。
+- 大 buffer 窗口：超过 `FULL_TREE_CHARS`（256K chars）的 buffer 上，点查询（缩进、导航、`%parse-partial-sexp` 等）和视口高亮解析 focus 所在顶层 form 的有界窗口，不保留整文件语法树。普通窗口最多 16K chars；focus 在字面量内且需要覆盖其起点时硬上限 32K chars；无法锚定的超大单个顶层 form/字面量降级为 focus 周围约 1K chars。窗口起点由对齐 tree-sitter-scheme 词法规则的扫描器选定：跳过字符串、块/行/数据注释（行注释终止符含 `\r`、U+0085、U+2028、U+2029）、`#\`、`|...|`、符号 `\x..;` 转义、`#vu8(`/`#u8(`/`#1=` 等 dispatch 前缀和 `#;` 数据注释；`#;` 跳过使用显式栈并限制深度。窗口保留 opener 所在行前缀的列偏移供缩进使用；窗口模式跳过注入高亮。不超过硬上限的顶层 form 会完整落入窗口；更大的 form 会在硬上限处截断，降级窗口中的跨窗口字面量不再保留字面量上下文。窗口按 buffer version 缓存，编辑落在窗口内时复用并按编辑量平移/校验起点；缓存未命中才扫描一次 source 前缀并复制窗口文本。视口高亮查询同时按可见行列裁剪，单行或长字面量也只查询窗口内文本；`%tree-node-parent` 对窗口树的 `program` 根映射为完整文档范围。
+- 整 buffer 查询：`%query-run`、`%check-parens`、`%syntax-errors`、`%injections`、`%folds`/`%symbols`/`%textobjects` 等按需解析临时的完整树；峰值内存随 buffer 大小增长，但树不保留。视口内存上界只约束点查询与高亮，不约束这些整文件解析。
 - 位置转换：避免每次为整个文件建 char boundary 表；按需二分/缓存。
 - 注入：限制嵌套深度/范围数；大文件降级为只高亮主语言。
 - LSP：请求后台化；诊断/进度批量泵入；不阻塞 view。
@@ -675,6 +678,8 @@ Workspace edit 规则：
 | 通用 query 引擎 | `zako-lang::query::QueryEngine`，cache key 为 `(language, name, source hash)`；`QueryMatch` 保留 match 分组与 directive metadata |
 | query 继承 | 文件首部 `; inherits: a, b` 按顺序展开父语言同名 query；`; extends` 追加本语言上一版同名 query；注册时展开，未知父/自继承/缺同名 query 均报错 |
 | Highlight consumer | `Highlighter` 只做 capture→face→runs；capture 表来自 profile |
+| 显示坐标 | 语言原语在 native 边界做 display↔source 换算；`%folds` 保持 source 行号，由 `fold.scm` 映射 |
+| 大 buffer 窗口 | 超过 `FULL_TREE_CHARS` 的 buffer 上点查询/高亮解析锚定顶层 form 的有界窗口（普通 16K，字面量硬上限 32K，降级约 1K）并按版本缓存；视口高亮按可见行列裁剪；整 buffer 原语解析临时完整树 |
 | Document 语言失效 | `Document` 记录 language id；buffer 切换语言时重建 parser/tree |
 | 错误传播 | parse/query 返回 `LanguageError`；`language-health` 暴露 `language:consumer` 错误；无生产路径 `expect` |
 | 通用 query 原语 | `%query-run`、`%injections`、`%syntax-errors`、`%language-health`、`%language-profiles`、`%language-id`、`%language-for-path` |

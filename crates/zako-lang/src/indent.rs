@@ -13,8 +13,10 @@ use crate::tree::{byte_of, deepest_named};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IndentContext {
-    /// Display column where the enclosing branch node starts (`(` for a list).
-    /// `None` at the top level or when there is no enclosing branch.
+    /// Display column (tabs expanded) where the enclosing branch node starts
+    /// in the parsed source text (`(` for a list). Virtual display text is not
+    /// part of the parse. `None` at the top level or when there is no
+    /// enclosing branch.
     pub open_column: Option<usize>,
     /// Display column of the second child, but only when it starts on the same
     /// line as the branch. `None` means "the first argument is elsewhere".
@@ -32,6 +34,18 @@ pub struct IndentContext {
 
 /// Compute the indent context for the line starting at `char_pos`.
 pub fn context(tree: &Tree, text: &str, char_pos: CharPos, tab_width: usize) -> IndentContext {
+    context_with_column_offset(tree, text, char_pos, tab_width, 0)
+}
+
+/// Compute the indent context when `text` is a window whose first line starts
+/// at display column `column_offset` in the source.
+pub fn context_with_column_offset(
+    tree: &Tree,
+    text: &str,
+    char_pos: CharPos,
+    tab_width: usize,
+    column_offset: usize,
+) -> IndentContext {
     let byte = byte_of(text, char_pos);
     let root = tree.root_node();
     if byte.get() > root.end_byte() {
@@ -75,13 +89,19 @@ pub fn context(tree: &Tree, text: &str, char_pos: CharPos, tab_width: usize) -> 
         text,
         BytePos::new(branch.start_byte()),
         tab_width,
+        column_offset,
     ));
 
     let mut first_arg_column = None;
     if let Some(first) = named_child(branch, 1) {
         let branch_line_end = line_end_byte(text, BytePos::new(branch.start_byte()));
         if first.start_byte() <= branch_line_end.get() {
-            first_arg_column = Some(column_of(text, BytePos::new(first.start_byte()), tab_width));
+            first_arg_column = Some(column_of(
+                text,
+                BytePos::new(first.start_byte()),
+                tab_width,
+                column_offset,
+            ));
         }
     }
 
@@ -133,10 +153,16 @@ fn named_child(node: Node, index: usize) -> Option<Node> {
 }
 
 /// Display column of `byte` on its line.
-fn column_of(text: &str, byte: BytePos, tab_width: usize) -> usize {
+fn column_of(text: &str, byte: BytePos, tab_width: usize, column_offset: usize) -> usize {
     let byte = byte.get();
-    let start = text[..byte].rfind('\n').map(|index| index + 1).unwrap_or(0);
-    display_width_with_tabs(&text[start..byte], tab_width)
+    let newline = text[..byte].rfind('\n');
+    let start = newline.map(|index| index + 1).unwrap_or(0);
+    let width = display_width_with_tabs(&text[start..byte], tab_width);
+    if newline.is_none() {
+        width + column_offset
+    } else {
+        width
+    }
 }
 
 fn line_end_byte(text: &str, byte: BytePos) -> BytePos {

@@ -8,7 +8,7 @@ use tree_sitter::{Node, Tree};
 use zako_core::pos::{BytePos, CharPos};
 
 use crate::tree::{
-    byte_of, char_of, deepest_named, forms, is_comment, is_container, top_level_forms,
+    CharIndex, byte_of, char_of, deepest_named, forms, is_comment, is_container, top_level_forms,
 };
 
 /// Context at a point: enough for indentation, pairing and eval-defun.
@@ -156,18 +156,20 @@ pub fn matching_paren(tree: &Tree, text: &str, char_pos: CharPos) -> Option<Char
 /// Bounds of the top-level form at `pos`. If `pos` is between forms, the next
 /// form is returned; after the last form, the last one is returned.
 pub fn defun_bounds(tree: &Tree, text: &str, char_pos: CharPos) -> Option<(CharPos, CharPos)> {
+    let index = CharIndex::new(text);
+    let byte = index.byte_of(char_pos);
     let mut last = None;
     for form in top_level_forms(tree) {
         let bounds = (
-            char_of(text, BytePos::new(form.start_byte())),
-            char_of(text, BytePos::new(form.end_byte())),
+            BytePos::new(form.start_byte()),
+            BytePos::new(form.end_byte()),
         );
-        if char_pos <= bounds.1 {
-            return Some(bounds);
+        if byte <= bounds.1 {
+            return Some((index.char_of(bounds.0.get()), index.char_of(bounds.1.get())));
         }
         last = Some(bounds);
     }
-    last
+    last.map(|(start, end)| (index.char_of(start.get()), index.char_of(end.get())))
 }
 
 /// The datum immediately before `pos` (ignoring trailing whitespace and
@@ -204,29 +206,21 @@ pub fn check_parens(tree: &Tree, text: &str) -> Result<(), CharPos> {
     if end.in_string || end.in_comment {
         return Ok(());
     }
-    let mut stack: Vec<CharPos> = Vec::new();
+    let mut stack: Vec<BytePos> = Vec::new();
     let mut first_error = None;
-    walk_leaves(tree.root_node(), text, &mut stack, &mut first_error);
-    if let Some(position) = first_error {
-        return Err(position);
-    }
-    match stack.last() {
-        Some(position) => Err(*position),
+    walk_leaves(tree.root_node(), &mut stack, &mut first_error);
+    match first_error.or(stack.last().copied()) {
+        Some(byte) => Err(char_of(text, byte)),
         None => Ok(()),
     }
 }
 
-fn walk_leaves(
-    node: Node<'_>,
-    text: &str,
-    stack: &mut Vec<CharPos>,
-    first_error: &mut Option<CharPos>,
-) {
+fn walk_leaves(node: Node<'_>, stack: &mut Vec<BytePos>, first_error: &mut Option<BytePos>) {
     if is_comment(node) || node.kind() == "string" {
         return;
     }
     if node.child_count() == 0 {
-        let position = char_of(text, BytePos::new(node.start_byte()));
+        let position = BytePos::new(node.start_byte());
         match node.kind() {
             "(" | "[" | "#(" | "#u8(" => stack.push(position),
             ")" | "]" if stack.pop().is_none() && first_error.is_none() => {
@@ -239,7 +233,49 @@ fn walk_leaves(
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_leaves(child, text, stack, first_error);
+        walk_leaves(child, stack, first_error);
+    }
+}
+
+/// Collect `ERROR` and `MISSING` nodes as diagnostics.
+///
+/// Anonymous missing nodes are only reachable through `is_missing`, so both
+/// kinds are checked. A whole tree is walked, so positions come from one
+/// `CharIndex` instead of a scan per diagnostic.
+pub fn syntax_errors(tree: &Tree, text: &str) -> Vec<zako_core::Diagnostic> {
+    let index = CharIndex::new(text);
+    let mut diagnostics = Vec::new();
+    collect_errors(tree.root_node(), &index, &mut diagnostics);
+    diagnostics
+}
+
+fn collect_errors(
+    node: Node<'_>,
+    index: &CharIndex<'_>,
+    diagnostics: &mut Vec<zako_core::Diagnostic>,
+) {
+    if node.is_error() || node.is_missing() {
+        let start = index.char_of(node.start_byte());
+        let end = index
+            .char_of(node.end_byte())
+            .max(CharPos::new(start.get() + 1));
+        diagnostics.push(zako_core::Diagnostic {
+            start: zako_core::pos::SourcePos::new(start.get()),
+            end: zako_core::pos::SourcePos::new(end.get()),
+            severity: 1,
+            message: if node.is_missing() {
+                format!("missing `{}`", node.kind())
+            } else {
+                "syntax error".to_string()
+            },
+            source: Some("tree-sitter".to_string()),
+            code: None,
+        });
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_errors(child, index, diagnostics);
     }
 }
 

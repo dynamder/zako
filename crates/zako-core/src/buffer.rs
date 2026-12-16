@@ -284,6 +284,11 @@ impl Buffer {
         self.projection().source_text()
     }
 
+    /// The part of [`Buffer::source_text`] covered by `range`.
+    pub fn source_range_text(&self, range: CharRange) -> String {
+        self.projection().source_slice(range)
+    }
+
     /// Display text with every virtual span removed.
     pub fn real_text(&self) -> String {
         self.projection().real_text()

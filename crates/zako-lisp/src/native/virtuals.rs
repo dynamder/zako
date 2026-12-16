@@ -180,7 +180,7 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%virtual-source-range", |rt| {
-        move |buffer: usize, id: usize| -> Result<SteelVal, SteelErr> {
+        move |buffer: i64, id: i64| -> Result<SteelVal, SteelErr> {
             let buffer = visible_buffer_id(&rt, buffer)?;
             let id = span_id(id)?;
             let editor = rt.editor.lock();
