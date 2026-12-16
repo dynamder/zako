@@ -21,6 +21,9 @@
 (define *doc-index-loaded* #f)
 (define *doc-return* #f)
 (define *doc-history* '())
+(define *tutorial-return* #f)
+(define *tutorial-node* #f)
+(define *tutorial-chapters* (list "tutorial" "scheme-tutorial"))
 
 (define-buffer-local *doc-node* #f)
 (define-buffer-local *doc-links* '())
@@ -294,8 +297,19 @@
   (use-local-map help-mode-map)
   (run-hooks 'after-change-major-mode-hook))
 
+(define (tutorial-mode)
+  (set-major-mode! 'tutorial-mode "Tutorial")
+  (use-local-map tutorial-mode-map)
+  (run-hooks 'after-change-major-mode-hook))
+
 (define (doc-manual-buffer?)
   (string=? (buffer-name (current-buffer)) "*Manual*"))
+
+(define (tutorial-buffer?)
+  (string=? (buffer-name (current-buffer)) "*Tutorial*"))
+
+(define (tutorial-chapter? chapter)
+  (if (member chapter *tutorial-chapters*) #t #f))
 
 (define (doc-current-node)
   (if (doc-manual-buffer?) (*doc-node*) #f))
@@ -345,12 +359,15 @@
 
 (define (doc-show id push)
   (doc-ensure-index)
-  (if (not (doc-meta id))
-      (message (string-append "No manual node: " id))
-      (begin
-        (if (and push (doc-current-node))
-            (set! *doc-history* (cons (doc-current-node) *doc-history*)))
-        (doc-render id))))
+  (let ((meta (doc-meta id)))
+    (if (not meta)
+        (message (string-append "No manual node: " id))
+        (begin
+          (if (and push (doc-current-node))
+              (set! *doc-history* (cons (doc-current-node) *doc-history*)))
+          (if (tutorial-chapter? (vector-ref meta 2))
+              (tutorial-open-node id)
+              (doc-render id))))))
 
 (define (doc-open id)
   (doc-show id #f))
@@ -359,6 +376,170 @@
   (if (not (doc-manual-buffer?))
       (set! *doc-return* (cons (current-buffer) (point))))
   (doc-show "manual" #f))
+
+(define (tutorial-chapter-title chapter)
+  (let ((meta (doc-meta chapter)))
+    (if meta (vector-ref meta 1) chapter)))
+
+(define (tutorial-pages chapter)
+  (filter (lambda (id)
+            (let ((meta (doc-meta id)))
+              (and meta (string=? (vector-ref meta 2) chapter))))
+          *doc-order*))
+
+(define (tutorial-position id pages)
+  (let loop ((rest pages) (index 0))
+    (cond
+      ((null? rest) #f)
+      ((string=? (car rest) id) index)
+      (else (loop (cdr rest) (+ index 1))))))
+
+(define (tutorial-render-page id)
+  (doc-ensure-index)
+  (let ((meta (doc-meta id)))
+    (if (not meta)
+        (error (string-append "Tutorial page is missing: " id))
+        (begin
+          (doc-load-chapter (vector-ref meta 2))
+          (let ((entry (doc-node-entry id)))
+            (if (not entry)
+                (error "Tutorial is missing its text")
+                (let* ((chapter (vector-ref meta 2))
+                       (chapter-title (tutorial-chapter-title chapter))
+                       (pages (tutorial-pages chapter))
+                       (index (tutorial-position id pages))
+                       (total (length pages))
+                       (title (vector-ref meta 1))
+                       (label (string-append
+                                chapter-title
+                                " · "
+                                (number->string (+ index 1))
+                                "/"
+                                (number->string total)
+                                (if (string=? title chapter-title)
+                                    ""
+                                    (string-append " · " title))))
+                       (header (string-append label "\n\n"))
+                       (footer "PageDown/M-n 下一页   PageUp/M-p 上一页   C-c q 退出\n")
+                       (header-length (string-length header))
+                       (text (list-ref entry 0))
+                       (spans (list-ref entry 1))
+                       (buffer (or (find-buffer "*Tutorial*")
+                                   (get-buffer-create "*Tutorial*"))))
+                  (set-buffer buffer)
+                  (set-buffer-edit-mode! buffer (quote writable))
+                  (set-buffer-text! buffer "")
+                  (insert header)
+                  (insert text)
+                  (insert footer)
+                  (for-each
+                    (lambda (span)
+                      (%overlay-add
+                        buffer
+                        (+ header-length (list-ref span 0))
+                        (+ header-length (list-ref span 1))
+                        (list-ref span 2)))
+                    spans)
+                  (tutorial-mode)
+                  (if (string=? chapter "scheme-tutorial")
+                      (begin
+                        (%set-buffer-language! buffer "scheme")
+                        (electric-pair-mode 1))
+                      (%set-buffer-language! buffer ""))
+                  (set! *tutorial-node* id)
+                  (set-buffer-modified! buffer #f)
+                  (goto-char 0)
+                  (message label))))))))
+
+(define (tutorial-open-node id)
+  (doc-ensure-index)
+  (let ((meta (doc-meta id)))
+    (if (not meta)
+        (error (string-append "Tutorial page is missing: " id))
+        (let ((chapter (vector-ref meta 2)))
+          (if (not (tutorial-chapter? chapter))
+              (error (string-append "Not a tutorial page: " id))
+              (begin
+                (if (not (tutorial-buffer?))
+                    (set! *tutorial-return* (cons (current-buffer) (point))))
+                (let ((existing (find-buffer "*Tutorial*")))
+                  (if (and existing
+                           *tutorial-node*
+                           (string=? *tutorial-node* id))
+                      (begin
+                        (set-buffer existing)
+                        (message (vector-ref meta 1)))
+                      (tutorial-render-page id)))))))))
+
+(define (tutorial-open-chapter chapter)
+  (doc-ensure-index)
+  (let ((chapter-meta (doc-meta chapter)))
+    (if (not chapter-meta)
+        (error (string-append "Tutorial is missing: " chapter))
+        (begin
+          (if (not (tutorial-buffer?))
+              (set! *tutorial-return* (cons (current-buffer) (point))))
+          (let* ((existing (find-buffer "*Tutorial*"))
+                 (current-meta (and existing
+                                    *tutorial-node*
+                                    (doc-meta *tutorial-node*)))
+                 (same-chapter (and current-meta
+                                    (string=? (vector-ref current-meta 2) chapter))))
+            (if same-chapter
+                (begin
+                  (set-buffer existing)
+                  (message (vector-ref chapter-meta 1)))
+                (tutorial-render-page (car (tutorial-pages chapter)))))))))
+
+(define (tutorial-open)
+  (tutorial-open-chapter "tutorial"))
+
+(define (scheme-tutorial-open)
+  (tutorial-open-chapter "scheme-tutorial"))
+
+(define (tutorial-neighbor offset)
+  (if (or (not *tutorial-node*) (not (find-buffer "*Tutorial*")))
+      (message "Tutorial is not open")
+      (let* ((meta (doc-meta *tutorial-node*))
+             (chapter (vector-ref meta 2))
+             (pages (tutorial-pages chapter))
+             (index (tutorial-position *tutorial-node* pages))
+             (target (+ index offset)))
+        (cond
+          ((< target 0) (message "Already at the first page"))
+          ((>= target (length pages)) (message "Already at the last page"))
+          (else (tutorial-render-page (list-ref pages target)))))))
+
+(define (tutorial-next)
+  (tutorial-neighbor 1))
+
+(define (tutorial-prev)
+  (tutorial-neighbor -1))
+
+(define (tutorial-quit)
+  (let ((return *tutorial-return*)
+        (tutorial (find-buffer "*Tutorial*")))
+    (set! *tutorial-return* #f)
+    (set! *tutorial-node* #f)
+    (cond
+      ((and return (doc-live-buffer? (car return)))
+       (set-buffer (car return))
+       (goto-char (cdr return)))
+      (return
+       (set-buffer (or (find-buffer "*scratch*")
+                       (get-buffer-create "*scratch*"))))
+      (else #f))
+    (if (and tutorial (not (tutorial-buffer?)))
+        (kill-buffer-object tutorial)
+        #f)
+    (message "Quit")))
+
+(define (tutorial-clear-modified)
+  (if (and (tutorial-buffer?) (buffer-modified? (current-buffer)))
+      (begin
+        (set-buffer-modified! (current-buffer) #f)
+        #t)
+      #f))
 
 (define (doc-next)
   (let ((meta (doc-meta (*doc-node*))))
@@ -586,18 +767,27 @@
     "zako help"
     (string-append
       "C-c h i   Manual\n"
+      "C-c h t   Beginner tutorial\n"
+      "C-c h s   Steel Scheme tutorial\n"
       "C-c h f   Describe command\n"
       "C-c h k   Describe key\n"
       "C-c h a   Apropos\n"
       "C-c h b   Key bindings\n"
       "F1        This help\n\n"
       "In the manual: n/p next/prev, u up, m menu, g goto,\n"
-      "l back, RET follow link, TAB next link, q quit.")))
+      "l back, RET follow link, TAB next link, q quit.\n"
+      "In the tutorial: PageDown/M-n next, PageUp/M-p prev, C-c q quit.")))
 
 ;; --- keymaps -------------------------------------------------------------
 
 (define doc-mode-map (make-keymap))
 (define help-mode-map (make-keymap))
+(define tutorial-mode-map (make-keymap))
+(define-key tutorial-mode-map (kbd "PageDown") 'tutorial-next)
+(define-key tutorial-mode-map (kbd "M-n") 'tutorial-next)
+(define-key tutorial-mode-map (kbd "PageUp") 'tutorial-prev)
+(define-key tutorial-mode-map (kbd "M-p") 'tutorial-prev)
+(define-key tutorial-mode-map (kbd "C-c q") 'tutorial-quit)
 
 (define-key doc-mode-map (kbd "n") 'doc-next)
 (define-key doc-mode-map (kbd "p") 'doc-prev)
@@ -618,6 +808,14 @@
 
 ;; --- registration --------------------------------------------------------
 
+(add-hook 'post-command-hook tutorial-clear-modified)
+(register-command! 'tutorial-open "Open the beginner tutorial." tutorial-open)
+(register-command! 'scheme-tutorial-open
+                   "Open the Steel Scheme tutorial."
+                   scheme-tutorial-open)
+(register-command! 'tutorial-next "Go to the next tutorial page." tutorial-next)
+(register-command! 'tutorial-prev "Go to the previous tutorial page." tutorial-prev)
+(register-command! 'tutorial-quit "Close the tutorial and return." tutorial-quit)
 (register-command! 'doc-open-manual "Open the zako manual." doc-open-manual)
 (register-command! 'doc-next "Go to the next manual node." doc-next)
 (register-command! 'doc-prev "Go to the previous manual node." doc-prev)
@@ -642,4 +840,5 @@
   doc-goto-interactive doc-history doc-links doc-link-at doc-manual-buffer? doc-meta
   doc-mode doc-next doc-next-link doc-node-text doc-open doc-open-manual doc-order
   doc-prev doc-prev-link doc-quit doc-show doc-up doc-follow-link doc-edit-source
-  help-for-help help-mode)
+  help-for-help help-mode scheme-tutorial-open tutorial-buffer? tutorial-mode
+  tutorial-next tutorial-open tutorial-prev tutorial-quit)

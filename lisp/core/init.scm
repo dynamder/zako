@@ -118,6 +118,8 @@
   (define-key global-map (kbd "M-x") 'execute-extended-command)
   (define-key global-map (kbd "M-.") 'lsp-goto-definition)
   (define-key global-map (kbd "C-c h i") 'doc-open-manual)
+  (define-key global-map (kbd "C-c h t") 'tutorial-open)
+  (define-key global-map (kbd "C-c h s") 'scheme-tutorial-open)
   (define-key global-map (kbd "C-c h f") 'describe-command)
   (define-key global-map (kbd "C-c h k") 'describe-key)
   (define-key global-map (kbd "C-c h a") 'apropos)
