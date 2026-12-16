@@ -683,6 +683,7 @@ impl VirtualSet {
         found
     }
 
+    #[cfg(debug_assertions)]
     fn span_delta_span(span: &VirtualSpan) -> isize {
         span.range.len() as isize - span.source_len() as isize
     }
