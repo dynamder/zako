@@ -213,6 +213,8 @@
   (let* ((buffer (current-buffer))
          (start (point)))
     (cond
+      ((point-region buffer)
+       (error "not in real text"))
       ((not (buffer-source-writable? buffer))
        (message (buffer-protection-message buffer)))
       (else
@@ -247,7 +249,7 @@
                                                          source-start
                                                          source-end)
                                               'forward)
-                                   (delete-region-in buffer start new-end #f)
+                                   (delete-region-exact-in buffer start new-end #f)
                                    (message "Killed sexp"))
                                  (message "Cannot kill virtual text"))))))))))))))
 

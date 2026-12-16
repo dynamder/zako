@@ -87,9 +87,10 @@
   `delete-region` 按当前 region 走 `%delete-region!`，不再 raw 删除 display
   文本：Real 删除会跳过多字符 span，但删除区间覆盖纯 fold 的 gap 时（起点算覆盖；
   终点仅在删除到 buffer 末尾时算覆盖）会把该 span 及其 hidden 原文一起删除，因此
-  不会留下零宽 hidden span。`kill-sexp`
-  在 source 坐标上扫描 sexp 并删除范围内完整的 span（含 `Replace` 的 hidden 和
-  纯 fold），只部分覆盖 span 时拒绝。
+  不会留下零宽 hidden span；撤销这次删除会连同 fold 一起恢复，重做再一并删除。
+  `kill-sexp` 在 source 坐标上扫描 sexp 并删除范围内完整的 span（含 `Replace` 的
+  hidden 和纯 fold），只部分覆盖 span 时拒绝；它用不吸收边界 fold 的精确删除，
+  所以 sexp 后面的独立 fold 会保留。
 - 跨层复制/删除当前不支持：先 `C-c v` 切到另一层再操作。这是明确限制。
 - Virtual 只读 → 编辑报错（echo），文本不变；不可进入 span 无法成为 region，
   所以 Real 编辑只会跳过它，不会误删。

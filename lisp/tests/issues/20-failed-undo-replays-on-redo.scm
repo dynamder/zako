@@ -1,6 +1,8 @@
 ;;; Regression for #20: a failed undo must not leave its group on the redo
 ;;; stack, where redo would apply the edits a second time.
 
+(test-start "failed-undo-replays-on-redo")
+
 (let ((buffer (get-buffer-create "issue-20-target")))
   (set-buffer buffer)
   (insert "abcd")

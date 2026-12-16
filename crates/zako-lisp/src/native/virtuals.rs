@@ -186,6 +186,9 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             let editor = rt.editor.lock();
             let target = editor.buffer(buffer).map_err(core_err)?;
             let span = target.span(id).ok_or_else(|| err("no such virtual span"))?;
+            if let Some(range) = target.projection().source_range_of_span(id) {
+                return Ok(vector(vec![n(range.start.get()), n(range.end.get())]));
+            }
             let start = target
                 .source_of_display(span.range.start)
                 .ok_or_else(|| err("virtual span has no source position"))?;
@@ -341,6 +344,18 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .buffer_mut(buffer)
                 .map_err(core_err)?
                 .delete_region(CharPos::new(start), CharPos::new(end), region)
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%delete-region-exact!", |rt| {
+        move |buffer: i64, start: usize, end: usize, region: SteelVal| -> Result<String, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let region = parse_region(&region)?;
+            rt.editor
+                .lock()
+                .buffer_mut(buffer)
+                .map_err(core_err)?
+                .delete_region_exact(CharPos::new(start), CharPos::new(end), region)
                 .map_err(core_err)
         }
     });

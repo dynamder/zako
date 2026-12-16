@@ -1,6 +1,8 @@
 ;;; Regression for #17: an insert at an editable span boundary shifts the next
 ;;; span and never changes the source projection.
 
+(test-start "boundary-insert-keeps-source")
+
 (let ((buffer (get-buffer-create "issue-17-overlap")))
   (set-buffer buffer)
   (insert "abcd")

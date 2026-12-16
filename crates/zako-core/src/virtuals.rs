@@ -179,7 +179,10 @@ impl Default for VirtualSet {
     }
 }
 
+#[cfg(not(test))]
 const SPAN_CHUNK_TARGET: usize = 256;
+#[cfg(test)]
+const SPAN_CHUNK_TARGET: usize = 4;
 const SPAN_CHUNK_MAX: usize = SPAN_CHUNK_TARGET * 2;
 
 #[derive(Clone, Debug)]
@@ -262,6 +265,44 @@ impl SpanChunk {
 struct SpanSnapshot {
     spans: Vec<VirtualSpan>,
     prefix: Vec<isize>,
+}
+
+impl SpanSnapshot {
+    fn source_start_at(&self, index: usize) -> isize {
+        self.spans[index].range.start.get() as isize - self.prefix[index]
+    }
+
+    fn first_source_start_at_or_after(&self, offset: isize) -> usize {
+        let mut low = 0;
+        let mut high = self.spans.len();
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.source_start_at(middle) < offset {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    fn contains_hidden_offset(&self, offset: isize) -> bool {
+        let first = self.first_source_start_at_or_after(offset);
+        let Some(previous) = first.checked_sub(1) else {
+            return false;
+        };
+        let start = self.source_start_at(previous);
+        let end = start + self.spans[previous].source_len() as isize;
+        start < offset && offset < end
+    }
+}
+
+/// Exact position in the source projection when a display gap sits inside a
+/// chain of zero-source-length spans (such as adjacent `Insert` spans).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceAnchor {
+    pub offset: usize,
+    pub zero_spans_before: usize,
 }
 
 impl VirtualSet {
@@ -966,10 +1007,18 @@ impl VirtualSet {
 
     /// Spans that start or end at `pos`, in display order.
     pub fn boundary_spans(&self, pos: CharPos) -> impl Iterator<Item = &VirtualSpan> {
-        self.snapshot()
-            .spans
-            .iter()
-            .filter(move |span| span.range.start == pos || span.range.end == pos)
+        let snapshot = self.snapshot();
+        let spans = &snapshot.spans;
+        let first_starting = spans.partition_point(|span| span.range.start < pos);
+        let ending = first_starting.checked_sub(1).and_then(|index| {
+            let span = &spans[index];
+            (span.range.end == pos).then_some(span)
+        });
+        let last_starting = first_starting
+            + spans[first_starting..].partition_point(|span| span.range.start == pos);
+        ending
+            .into_iter()
+            .chain(spans[first_starting..last_starting].iter())
     }
 
     pub fn overlapping(&self, start: CharPos, end: CharPos) -> impl Iterator<Item = &VirtualSpan> {
@@ -1517,6 +1566,90 @@ impl<'a> TextProjection<'a> {
     pub fn display_of_source_biased(&self, pos: SourcePos, bias: Bias) -> Option<CharPos> {
         self.spans
             .display_of_source_biased_for(pos, bias, self.display_len())
+    }
+
+    /// Exact source anchor for a display gap at `pos` using `offset` as the
+    /// source offset before any pure folds at the gap. Returns `None` when the
+    /// gap is inside virtual text or does not correspond to the offset.
+    pub fn source_anchor_at(&self, pos: CharPos, offset: usize) -> Option<SourceAnchor> {
+        let display_len = self.display_len();
+        let source_len = self.source_len();
+        if pos.get() > display_len || offset > source_len {
+            return None;
+        }
+        self.source_of_display(pos)?;
+        let snapshot = self.spans.snapshot();
+        let source_offset = offset as isize;
+        if snapshot.contains_hidden_offset(source_offset) {
+            return None;
+        }
+        let first = snapshot.first_source_start_at_or_after(source_offset);
+        let mut zero_spans_before = 0;
+        let mut index = first;
+        while index < snapshot.spans.len() {
+            let span = &snapshot.spans[index];
+            if snapshot.source_start_at(index) != source_offset || span.source_len() != 0 {
+                break;
+            }
+            if span.range.end.get() <= pos.get() {
+                zero_spans_before += 1;
+                index += 1;
+            } else {
+                break;
+            }
+        }
+        let anchor = SourceAnchor {
+            offset,
+            zero_spans_before,
+        };
+        (self.display_of_source_anchor_inner(snapshot, anchor, display_len) == Some(pos))
+            .then_some(anchor)
+    }
+
+    /// Display gap for an exact source anchor. A zero-source-length span chain
+    /// at `offset` splits into `len + 1` gaps; `zero_spans_before` selects one.
+    pub fn display_of_source_anchor(&self, anchor: SourceAnchor) -> Option<CharPos> {
+        let snapshot = self.spans.snapshot();
+        self.display_of_source_anchor_inner(snapshot, anchor, self.display_len())
+    }
+
+    fn display_of_source_anchor_inner(
+        &self,
+        snapshot: &SpanSnapshot,
+        anchor: SourceAnchor,
+        display_len: usize,
+    ) -> Option<CharPos> {
+        let source_len = self.spans.source_len_for(display_len);
+        if anchor.offset > source_len {
+            return None;
+        }
+        let offset = anchor.offset as isize;
+        if snapshot.contains_hidden_offset(offset) {
+            return None;
+        }
+        let base = self.spans.display_of_source_biased_for(
+            SourcePos::new(anchor.offset),
+            Bias::Before,
+            display_len,
+        )?;
+        if anchor.zero_spans_before == 0 {
+            return Some(base);
+        }
+        let first = snapshot.first_source_start_at_or_after(offset);
+        let mut count = 0;
+        let mut index = first;
+        while index < snapshot.spans.len() {
+            let span = &snapshot.spans[index];
+            if snapshot.source_start_at(index) != offset || span.source_len() != 0 {
+                break;
+            }
+            count += 1;
+            if count == anchor.zero_spans_before {
+                return Some(span.range.end);
+            }
+            index += 1;
+        }
+        None
     }
 
     /// Source range a visible span covers: `Replace` hidden text, or an empty
@@ -2810,19 +2943,315 @@ mod tests {
                         linear_source_of_display(&spans, display_len, pos),
                         "case {case} step {step} display {position}"
                     );
+                    let expected_boundary: Vec<_> = spans
+                        .iter()
+                        .filter(|span| span.range.start == pos || span.range.end == pos)
+                        .map(span_identity)
+                        .collect();
+                    assert_eq!(
+                        spans
+                            .boundary_spans(pos)
+                            .map(span_identity)
+                            .collect::<Vec<_>>(),
+                        expected_boundary,
+                        "case {case} step {step} boundary at {position}"
+                    );
+                    let expected_span_at = spans
+                        .iter()
+                        .filter(|span| span.range.start <= pos && pos < span.range.end)
+                        .last()
+                        .map(span_identity);
+                    assert_eq!(
+                        spans.span_at(pos).map(span_identity),
+                        expected_span_at,
+                        "case {case} step {step} span_at {position}"
+                    );
+                    if let Some(source_pos) = projection.source_of_display(pos) {
+                        let anchor = projection
+                            .source_anchor_at(pos, source_pos.get())
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "case {case} step {step} missing anchor at display {position}"
+                                )
+                            });
+                        assert_eq!(
+                            projection.display_of_source_anchor(anchor),
+                            Some(pos),
+                            "case {case} step {step} anchor round trip at {position}"
+                        );
+                    }
+                }
+                for start in 0..=display_len {
+                    for end in start..=display_len {
+                        let start = CharPos::new(start);
+                        let end = CharPos::new(end);
+                        let expected: Vec<_> = spans
+                            .iter()
+                            .filter(|span| span.range.start < end && span.range.end > start)
+                            .map(span_identity)
+                            .collect();
+                        assert_eq!(
+                            spans
+                                .overlapping(start, end)
+                                .map(span_identity)
+                                .collect::<Vec<_>>(),
+                            expected,
+                            "case {case} step {step} overlapping {start:?}..{end:?}"
+                        );
+                    }
                 }
                 for position in 0..=projection.source_len() {
                     let pos = SourcePos::new(position);
                     for bias in [Bias::Before, Bias::After] {
+                        let expected = linear_display_of_source(&spans, display_len, pos, bias);
                         assert_eq!(
                             projection.display_of_source_biased(pos, bias),
-                            linear_display_of_source(&spans, display_len, pos, bias),
+                            expected,
                             "case {case} step {step} source {position} {bias:?}"
+                        );
+                        assert_eq!(
+                            spans.display_of_source_biased_live(pos, bias, display_len),
+                            expected,
+                            "case {case} step {step} live source {position} {bias:?}"
                         );
                     }
                 }
             }
         }
         assert!(saw_tombstone);
+    }
+
+    #[test]
+    fn source_range_of_span_ignores_a_leading_zero_width_fold() {
+        let display = Rope::from_str("…");
+        let mut spans = VirtualSet::default();
+        let fold = replace(&mut spans, 0, 0, "X", display.len_chars());
+        let replaced = replace(&mut spans, 0, 1, "(b c)", display.len_chars());
+        let projection = TextProjection::new(&display, &spans);
+        assert_eq!(projection.source_text(), "X(b c)");
+        assert_eq!(
+            projection.source_range_of_span(fold),
+            Some(SourceRange::new(SourcePos::new(0), SourcePos::new(1)))
+        );
+        assert_eq!(
+            projection.source_range_of_span(replaced),
+            Some(SourceRange::new(SourcePos::new(1), SourcePos::new(6)))
+        );
+    }
+
+    fn reference_split_ranges(
+        spans: &VirtualSet,
+        pos: CharPos,
+        len: usize,
+        source_at_pos: usize,
+        source_offset: usize,
+        bias: Bias,
+    ) -> Vec<(SpanId, CharRange)> {
+        let mut visible: Vec<VirtualSpan> = spans.iter().cloned().collect();
+        let mut source_cursor = source_at_pos;
+        for span in &mut visible {
+            if span.range.is_empty() {
+                if !span.is_insert() && span.range.start == pos {
+                    let shift = source_offset <= source_cursor;
+                    source_cursor += span.source_len();
+                    if shift {
+                        span.range.start += len;
+                        span.range.end += len;
+                    }
+                } else if span.range.start > pos
+                    || (span.range.start == pos && bias == Bias::Before)
+                {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+        let mut tombstones = spans.tombstones.clone();
+        for span in &mut tombstones {
+            if span.range.is_empty() {
+                if span.range.start > pos || (span.range.start == pos && bias == Bias::Before) {
+                    span.range.start += len;
+                    span.range.end += len;
+                }
+            } else if pos <= span.range.start {
+                span.range.start += len;
+                span.range.end += len;
+            } else if pos < span.range.end {
+                span.range.end += len;
+            }
+        }
+        visible.sort_by_key(span_order);
+        let mut all: Vec<(SpanId, CharRange)> = visible
+            .into_iter()
+            .map(|span| (span.id, span.range))
+            .chain(tombstones.into_iter().map(|span| (span.id, span.range)))
+            .collect();
+        all.sort_by_key(|(id, _)| *id);
+        all
+    }
+
+    #[test]
+    fn multi_chunk_split_gap_and_queries_match_reference() {
+        let mut seed = 0x51E7_6A9D_0C44_1B2E;
+        for case in 0..20 {
+            let mut spans = VirtualSet::default();
+            let mut display_len = 160;
+            for index in 0..70 {
+                let start = index * 2;
+                spans
+                    .add(
+                        SpanSpec::insert(
+                            CharRange::new(CharPos::new(start), CharPos::new(start + 1)),
+                            None,
+                            access(),
+                        ),
+                        display_len,
+                    )
+                    .unwrap();
+            }
+            for gap in [0usize, 4, 12, 30, 60, 100, 140, 150] {
+                let hidden = format!("H{gap}");
+                spans
+                    .add(
+                        SpanSpec::replace(
+                            CharRange::new(CharPos::new(gap), CharPos::new(gap)),
+                            hidden.clone(),
+                            None,
+                            access(),
+                        ),
+                        display_len,
+                    )
+                    .unwrap();
+                spans
+                    .add(
+                        SpanSpec::replace(
+                            CharRange::new(CharPos::new(gap), CharPos::new(gap)),
+                            hidden,
+                            None,
+                            access(),
+                        ),
+                        display_len,
+                    )
+                    .unwrap();
+            }
+            assert!(spans.chunks.len() > 1, "case {case} did not span chunks");
+            assert_valid_set(&spans);
+
+            for step in 0..12 {
+                let display = Rope::from_str(&"x".repeat(display_len));
+                let projection = TextProjection::new(&display, &spans);
+                let original_source_len = projection.source_len();
+                let pos = CharPos::new((next(&mut seed) as usize) % (display_len + 1));
+                let source_at_pos = projection
+                    .source_of_display(pos)
+                    .map(|p| p.get())
+                    .unwrap_or(0);
+                let source_offset = if next(&mut seed).is_multiple_of(2) {
+                    source_at_pos
+                } else {
+                    (source_at_pos + (next(&mut seed) % 3) as usize).min(original_source_len)
+                };
+                let bias = if next(&mut seed).is_multiple_of(2) {
+                    Bias::Before
+                } else {
+                    Bias::After
+                };
+                let len = 1 + (next(&mut seed) % 3) as usize;
+                let expected =
+                    reference_split_ranges(&spans, pos, len, source_at_pos, source_offset, bias);
+                spans.after_insert_gap_split(pos, len, source_at_pos, source_offset, bias);
+                display_len += len;
+                assert_eq!(
+                    all_ranges(&spans),
+                    expected,
+                    "case {case} step {step} split at {pos:?}"
+                );
+                assert_valid_set(&spans);
+                let display = Rope::from_str(&"x".repeat(display_len));
+                let projection = TextProjection::new(&display, &spans);
+                assert_eq!(
+                    projection.source_len(),
+                    linear_source_len(&spans, display_len),
+                    "case {case} step {step}"
+                );
+                for position in 0..=display_len {
+                    let p = CharPos::new(position);
+                    assert_eq!(
+                        projection.source_of_display(p),
+                        linear_source_of_display(&spans, display_len, p),
+                        "case {case} step {step} display {position}"
+                    );
+                    let expected_boundary: Vec<_> = spans
+                        .iter()
+                        .filter(|span| span.range.start == p || span.range.end == p)
+                        .map(span_identity)
+                        .collect();
+                    assert_eq!(
+                        spans
+                            .boundary_spans(p)
+                            .map(span_identity)
+                            .collect::<Vec<_>>(),
+                        expected_boundary,
+                        "case {case} step {step} boundary {position}"
+                    );
+                }
+                for position in 0..=projection.source_len() {
+                    let p = SourcePos::new(position);
+                    for bias in [Bias::Before, Bias::After] {
+                        let expected = linear_display_of_source(&spans, display_len, p, bias);
+                        assert_eq!(
+                            projection.display_of_source_biased(p, bias),
+                            expected,
+                            "case {case} step {step} source {position} {bias:?}"
+                        );
+                        assert_eq!(
+                            spans.display_of_source_biased_live(p, bias, display_len),
+                            expected,
+                            "case {case} step {step} live source {position} {bias:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boundary_spans_finds_chains_and_adjacent_ends_across_chunks() {
+        let mut spans = VirtualSet::default();
+        let mut ids = Vec::new();
+        for index in 0..30 {
+            let start = index * 2;
+            ids.push(insert(&mut spans, start, start + 1, 100));
+        }
+        let fold_a = replace(&mut spans, 10, 10, "a", 100);
+        let fold_b = replace(&mut spans, 10, 10, "b", 100);
+        assert!(spans.chunks.len() > 1);
+        let at_start: Vec<_> = spans
+            .boundary_spans(CharPos::new(10))
+            .map(|span| span.id)
+            .collect();
+        assert_eq!(at_start, vec![fold_a, fold_b, ids[5]]);
+        let ending: Vec<_> = spans
+            .boundary_spans(CharPos::new(11))
+            .map(|span| span.id)
+            .collect();
+        assert_eq!(ending, vec![ids[5]]);
+        let trailing_end: Vec<_> = spans
+            .boundary_spans(CharPos::new(59))
+            .map(|span| span.id)
+            .collect();
+        assert_eq!(trailing_end, vec![ids[29]]);
+        assert_eq!(
+            spans
+                .boundary_spans(CharPos::new(2))
+                .map(|span| span.id)
+                .collect::<Vec<_>>(),
+            vec![ids[1]]
+        );
     }
 }

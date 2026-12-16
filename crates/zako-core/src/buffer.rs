@@ -20,10 +20,10 @@ use crate::ids::ClientId;
 use crate::marker::{InsertionType, MarkerSet};
 use crate::overlay::OverlaySet;
 use crate::pos::{CellPos, CharPos, CharRange, RealPos, SourcePos};
-use crate::undo::{Edit, UndoGroup, UndoLog, UndoTarget};
+use crate::undo::{Edit, FoldRecord, UndoGroup, UndoLog, UndoTarget};
 use crate::virtuals::{
-    Bias, Region, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess, VirtualError,
-    VirtualSet, VirtualSpan,
+    Bias, Region, SourceAnchor, SpanId, SpanKind, SpanSpec, TextProjection, VirtualAccess,
+    VirtualError, VirtualSet, VirtualSpan,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,7 +126,7 @@ pub struct Buffer {
 
 #[derive(Clone, Copy, Debug)]
 enum SegmentTarget {
-    Source { offset: usize, bias: Bias },
+    Source { anchor: SourceAnchor },
     Virtual { span: SpanId, offset: usize },
 }
 
@@ -398,16 +398,11 @@ impl Buffer {
     }
 
     fn source_target_at(&self, display: CharPos, offset: usize) -> Result<UndoTarget> {
-        let projection = self.projection();
-        let pos = SourcePos::new(offset);
-        let bias = if projection.display_of_source_biased(pos, Bias::Before) == Some(display) {
-            Bias::Before
-        } else if projection.display_of_source_biased(pos, Bias::After) == Some(display) {
-            Bias::After
-        } else {
-            return Err(CoreError::RegionMismatch);
-        };
-        Ok(UndoTarget::Source { offset, bias })
+        let anchor = self
+            .projection()
+            .source_anchor_at(display, offset)
+            .ok_or(CoreError::RegionMismatch)?;
+        Ok(UndoTarget::Source(anchor))
     }
 
     /// Source offset a Real insertion at `display` lands on. A pure fold sits on
@@ -424,61 +419,35 @@ impl Buffer {
     }
 
     fn insert_source_target(&self, display: CharPos, offset: usize) -> Result<UndoTarget> {
-        if self
-            .spans
-            .boundary_spans(display)
-            .any(|span| span.range.is_empty())
-        {
-            Ok(UndoTarget::Source {
-                offset,
-                bias: Bias::After,
-            })
-        } else {
-            self.source_target_at(display, offset)
-        }
+        self.source_target_at(display, offset)
     }
 
-    /// Route a deleted source segment. The start offset skips the hidden text of
-    /// a zero-width `Replace` at the same display gap; `Bias::After` keeps the
-    /// restored text on the source side of that hidden text.
+    /// Route a deleted source segment by its exact start anchor. A segment that
+    /// contains hidden source (a pure fold gap inside the display range) or
+    /// whose endpoints do not map back uniquely is rejected instead of guessed.
     fn source_segment_target(&self, display: CharRange) -> Option<SegmentTarget> {
         let projection = self.projection();
         let offset = self.source_insert_offset(display.start)?;
         let end_offset = self.source_of_display(display.end)?.get();
-        let start = SourcePos::new(offset);
-        let end = SourcePos::new(end_offset);
-        let start_before =
-            projection.display_of_source_biased(start, Bias::Before) == Some(display.start);
-        let end_before =
-            projection.display_of_source_biased(end, Bias::Before) == Some(display.end);
-        let start_after =
-            projection.display_of_source_biased(start, Bias::After) == Some(display.start);
-        let end_after = projection.display_of_source_biased(end, Bias::After) == Some(display.end);
-        let bias = if self
-            .spans
-            .boundary_spans(display.start)
-            .any(|span| span.range.is_empty())
-        {
-            Bias::After
-        } else if start_before && end_before {
-            Bias::Before
-        } else if start_after && end_after {
-            Bias::After
-        } else if start_before {
-            Bias::Before
-        } else if start_after {
-            Bias::After
-        } else {
+        if end_offset < offset || end_offset - offset != display.len() {
             return None;
+        }
+        let anchor = projection.source_anchor_at(display.start, offset)?;
+        let end_anchor = SourceAnchor {
+            offset: end_offset,
+            zero_spans_before: 0,
         };
-        Some(SegmentTarget::Source { offset, bias })
+        if projection.display_of_source_anchor(end_anchor) != Some(display.end) {
+            return None;
+        }
+        Some(SegmentTarget::Source { anchor })
     }
 
     fn restore_cursor(&mut self, target: UndoTarget, region: Region) {
         let point = match target {
-            UndoTarget::Source { offset, bias } => self
+            UndoTarget::Source(anchor) => self
                 .projection()
-                .display_of_source_biased(SourcePos::new(offset), bias)
+                .display_of_source_anchor(anchor)
                 .unwrap_or_else(|| self.end()),
             UndoTarget::Virtual { span, offset } => self
                 .spans
@@ -830,7 +799,7 @@ impl Buffer {
         {
             self.ensure_virtual_writable()?;
         }
-        self.commit_delete(segments)
+        self.commit_delete(segments, Vec::new())
     }
 
     pub fn delete_region(
@@ -838,6 +807,28 @@ impl Buffer {
         start: CharPos,
         end: CharPos,
         region: Region,
+    ) -> Result<String> {
+        self.delete_region_with_folds(start, end, region, true)
+    }
+
+    /// Delete a real region without absorbing pure folds at its boundaries.
+    /// Callers that already planned complete spans (such as `kill-sexp`) use
+    /// this so an unrelated fold at the end of the buffer survives.
+    pub fn delete_region_exact(
+        &mut self,
+        start: CharPos,
+        end: CharPos,
+        region: Region,
+    ) -> Result<String> {
+        self.delete_region_with_folds(start, end, region, false)
+    }
+
+    fn delete_region_with_folds(
+        &mut self,
+        start: CharPos,
+        end: CharPos,
+        region: Region,
+        absorb_folds: bool,
     ) -> Result<String> {
         if start > end || end > self.end() {
             return Err(CoreError::BadRange {
@@ -855,36 +846,58 @@ impl Buffer {
                 if self.spans.contains_strictly(start) || self.spans.contains_strictly(end) {
                     return Err(CoreError::RegionMismatch);
                 }
-                let end_reaches_end = end == self.end();
-                let folds: Vec<SpanId> = self
-                    .spans
-                    .iter()
-                    .filter(|span| {
-                        span.range.is_empty()
-                            && matches!(span.kind, SpanKind::Replace { .. })
-                            && start <= span.range.start
-                            && (span.range.start < end
-                                || (end_reaches_end && span.range.start == end))
-                    })
-                    .map(|span| span.id)
-                    .collect();
+                let mut folds = Vec::new();
                 let mut extended_end = end;
-                for id in folds {
-                    let hidden_len = self
+                if absorb_folds {
+                    let end_reaches_end = end == self.end();
+                    let projection = self.projection();
+                    let ids: Vec<SpanId> = self
                         .spans
-                        .get(id)
-                        .and_then(|span| span.kind.hidden())
-                        .map(|hidden| hidden.chars().count())
-                        .unwrap_or(0);
-                    self.remove_span(id)?;
-                    extended_end += hidden_len;
+                        .iter()
+                        .filter(|span| {
+                            span.range.is_empty()
+                                && matches!(span.kind, SpanKind::Replace { .. })
+                                && start <= span.range.start
+                                && (span.range.start < end
+                                    || (end_reaches_end && span.range.start == end))
+                        })
+                        .map(|span| span.id)
+                        .collect();
+                    let mut records = Vec::with_capacity(ids.len());
+                    for id in ids {
+                        let span = self.spans.get(id).ok_or(CoreError::StaleUndoTarget)?;
+                        let hidden = span
+                            .kind
+                            .hidden()
+                            .ok_or(CoreError::StaleUndoTarget)?
+                            .to_string();
+                        let source_start = projection
+                            .source_range_of_span(id)
+                            .ok_or(CoreError::StaleUndoTarget)?
+                            .start
+                            .get();
+                        records.push(FoldRecord {
+                            id,
+                            hidden,
+                            face: span.face,
+                            access: span.access,
+                            source_start,
+                        });
+                    }
+                    folds = records;
+                    for record in &folds {
+                        extended_end += record.hidden.chars().count();
+                    }
+                    for record in &folds {
+                        self.remove_span(record.id)?;
+                    }
                 }
                 let segments: Vec<DeleteSegment> = self
                     .delete_segments(start, extended_end)?
                     .into_iter()
                     .filter(|segment| matches!(segment.target, SegmentTarget::Source { .. }))
                     .collect();
-                self.commit_delete(segments)
+                self.commit_delete(segments, folds)
             }
             Region::Virtual(id) => {
                 self.ensure_virtual_writable()?;
@@ -910,7 +923,7 @@ impl Buffer {
                     },
                     removed,
                 };
-                self.commit_delete(vec![segment])
+                self.commit_delete(vec![segment], Vec::new())
             }
         }
     }
@@ -966,8 +979,12 @@ impl Buffer {
         Ok(segments)
     }
 
-    fn commit_delete(&mut self, segments: Vec<DeleteSegment>) -> Result<String> {
-        if segments.is_empty() {
+    fn commit_delete(
+        &mut self,
+        segments: Vec<DeleteSegment>,
+        folds: Vec<FoldRecord>,
+    ) -> Result<String> {
+        if segments.is_empty() && folds.is_empty() {
             return Ok(String::new());
         }
         let point_before = self.cursor_target(self.point, self.point_region)?;
@@ -986,7 +1003,7 @@ impl Buffer {
         let region_after = self.point_region;
         for segment in segments.iter().rev() {
             let target = match segment.target {
-                SegmentTarget::Source { offset, bias } => UndoTarget::Source { offset, bias },
+                SegmentTarget::Source { anchor } => UndoTarget::Source(anchor),
                 SegmentTarget::Virtual { span, offset } => UndoTarget::Virtual { span, offset },
             };
             self.undo.record(
@@ -999,6 +1016,7 @@ impl Buffer {
                 region_after,
             );
         }
+        self.undo.record_folds(folds, point_after, region_after);
         Ok(segments
             .iter()
             .map(|segment| segment.removed.as_str())
@@ -1367,10 +1385,11 @@ impl Buffer {
         if group.source_touched {
             self.ensure_source_writable()?;
         }
-        if group
-            .edits
-            .iter()
-            .any(|edit| matches!(edit.target, UndoTarget::Virtual { .. }))
+        if !group.removed_folds.is_empty()
+            || group
+                .edits
+                .iter()
+                .any(|edit| matches!(edit.target, UndoTarget::Virtual { .. }))
         {
             self.ensure_virtual_writable()?;
         }
@@ -1435,6 +1454,9 @@ impl Buffer {
     }
 
     fn apply_group_collect(&mut self, group: &UndoGroup, forward: bool) -> Result<Vec<Edit>> {
+        if forward {
+            self.remove_removed_folds(&group.removed_folds)?;
+        }
         let mut blocks = Vec::new();
         if forward {
             for edit in &group.edits {
@@ -1445,11 +1467,93 @@ impl Buffer {
                 blocks.extend(self.apply_edit_collect(edit, false)?);
             }
         }
+        if !forward {
+            self.restore_removed_folds(&group.removed_folds)?;
+        }
         let mut inverse = Vec::new();
         for block in blocks.into_iter().rev() {
             inverse.extend(block);
         }
         Ok(inverse)
+    }
+
+    fn remove_removed_folds(&mut self, folds: &[FoldRecord]) -> Result<()> {
+        for record in folds {
+            let span = self
+                .spans
+                .get(record.id)
+                .ok_or(CoreError::StaleUndoTarget)?;
+            if !span.range.is_empty() || span.kind.hidden() != Some(record.hidden.as_str()) {
+                return Err(CoreError::StaleUndoTarget);
+            }
+            self.remove_span(record.id)?;
+        }
+        Ok(())
+    }
+
+    fn restore_removed_folds(&mut self, folds: &[FoldRecord]) -> Result<()> {
+        let mut ordered: Vec<&FoldRecord> = folds.iter().collect();
+        ordered.sort_by_key(|record| (record.source_start, record.id));
+        for record in ordered {
+            self.restore_fold(record)?;
+        }
+        Ok(())
+    }
+
+    fn restore_fold(&mut self, record: &FoldRecord) -> Result<()> {
+        if self.spans.get(record.id).is_some() {
+            return Err(CoreError::StaleUndoTarget);
+        }
+        let hidden_len = record.hidden.chars().count();
+        let source_end = record
+            .source_start
+            .checked_add(hidden_len)
+            .ok_or(CoreError::StaleUndoTarget)?;
+        let (start, end) = {
+            let projection = self.projection();
+            if source_end > projection.source_len() {
+                return Err(CoreError::StaleUndoTarget);
+            }
+            let slice = projection.source_slice(CharRange::new(
+                CharPos::new(record.source_start),
+                CharPos::new(source_end),
+            ));
+            if slice != record.hidden {
+                return Err(CoreError::StaleUndoTarget);
+            }
+            let start = projection
+                .display_of_source_biased(SourcePos::new(record.source_start), Bias::Before)
+                .ok_or(CoreError::StaleUndoTarget)?;
+            let end = projection
+                .display_of_source_biased(SourcePos::new(source_end), Bias::Before)
+                .ok_or(CoreError::StaleUndoTarget)?;
+            if start > end || end - start != hidden_len {
+                return Err(CoreError::StaleUndoTarget);
+            }
+            if self.spans.overlapping(start, end).next().is_some() {
+                return Err(CoreError::StaleUndoTarget);
+            }
+            (start, end)
+        };
+        if !self
+            .rope
+            .slice(start.get()..end.get())
+            .chars()
+            .eq(record.hidden.chars())
+        {
+            return Err(CoreError::StaleUndoTarget);
+        }
+        self.provider_delete_display(start, end);
+        let spec = SpanSpec::replace(
+            CharRange::new(start, start),
+            record.hidden.clone(),
+            record.face,
+            record.access,
+        );
+        self.spans.insert_span(record.id, spec);
+        self.normalize_cursor();
+        self.version = self.version.wrapping_add(1);
+        Ok(())
     }
 
     /// Run the delete half then the insert half of one edit, returning the
@@ -1478,14 +1582,24 @@ impl Buffer {
 
     fn delete_target_collect(&mut self, target: UndoTarget, len: usize) -> Result<Vec<Edit>> {
         match target {
-            UndoTarget::Source { offset, bias } => {
+            UndoTarget::Source(anchor) => {
+                let end_offset = anchor
+                    .offset
+                    .checked_add(len)
+                    .ok_or(CoreError::StaleUndoTarget)?;
                 let projection = self.projection();
                 let start = projection
-                    .display_of_source_biased(SourcePos::new(offset), bias)
+                    .display_of_source_anchor(anchor)
                     .ok_or(CoreError::StaleUndoTarget)?;
                 let end = projection
-                    .display_of_source_biased(SourcePos::new(offset + len), bias)
+                    .display_of_source_anchor(SourceAnchor {
+                        offset: end_offset,
+                        zero_spans_before: 0,
+                    })
                     .ok_or(CoreError::StaleUndoTarget)?;
+                if start > end {
+                    return Err(CoreError::StaleUndoTarget);
+                }
                 self.delete_source_range_collect(start, end)
             }
             UndoTarget::Virtual { span, offset } => {
@@ -1511,21 +1625,37 @@ impl Buffer {
 
     fn insert_target(&mut self, target: UndoTarget, text: &str) -> Result<()> {
         match target {
-            UndoTarget::Source { offset, bias } => {
-                let point = self
-                    .projection()
-                    .display_of_source_biased(SourcePos::new(offset), bias)
-                    .ok_or(CoreError::StaleUndoTarget)?;
-                let source_at_pos = self
-                    .projection()
-                    .source_of_display(point)
-                    .ok_or(CoreError::StaleUndoTarget)?
-                    .get();
+            UndoTarget::Source(anchor) => {
+                let (point, source_at_pos, bias) = {
+                    let projection = self.projection();
+                    let point = projection
+                        .display_of_source_anchor(anchor)
+                        .ok_or(CoreError::StaleUndoTarget)?;
+                    let source_at_pos = projection
+                        .source_of_display(point)
+                        .ok_or(CoreError::StaleUndoTarget)?
+                        .get();
+                    let bias = if self
+                        .spans
+                        .boundary_spans(point)
+                        .any(|span| span.range.is_empty())
+                    {
+                        Bias::After
+                    } else if projection
+                        .display_of_source_biased(SourcePos::new(anchor.offset), Bias::Before)
+                        == Some(point)
+                    {
+                        Bias::Before
+                    } else {
+                        Bias::After
+                    };
+                    (point, source_at_pos, bias)
+                };
                 self.raw_insert(
                     point,
                     text,
                     GapInsertion::Source {
-                        offset,
+                        offset: anchor.offset,
                         source_at_pos,
                         bias,
                     },
@@ -1547,10 +1677,10 @@ impl Buffer {
         let segments = self.delete_segments(start, end)?;
         let mut inverse = Vec::new();
         for segment in segments.iter().rev() {
-            if let SegmentTarget::Source { offset, bias } = segment.target {
+            if let SegmentTarget::Source { anchor } = segment.target {
                 self.raw_delete(segment.display.start, segment.display.end);
                 inverse.push(Edit {
-                    target: UndoTarget::Source { offset, bias },
+                    target: UndoTarget::Source(anchor),
                     inserted: segment.removed.clone(),
                     removed: String::new(),
                 });
@@ -3434,15 +3564,9 @@ mod tests {
         buffer.undo_boundary();
         buffer.delete_region(p(0), p(4), Region::Real).unwrap();
         assert_eq!(buffer.text(), "");
-        assert_eq!(buffer.source_text(), "bd");
-        assert_eq!(
-            buffer.spans.get(first).unwrap().range,
-            CharRange::new(p(0), p(0))
-        );
-        assert_eq!(
-            buffer.spans.get(second).unwrap().range,
-            CharRange::new(p(0), p(0))
-        );
+        assert_eq!(buffer.source_text(), "");
+        assert!(buffer.spans.get(first).is_none());
+        assert!(buffer.spans.get(second).is_none());
 
         buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "acef");
@@ -3460,10 +3584,19 @@ mod tests {
 
         buffer.redo().unwrap().unwrap();
         assert_eq!(buffer.text(), "");
-        assert_eq!(buffer.source_text(), "bd");
+        assert_eq!(buffer.source_text(), "");
+        assert!(buffer.spans.get(first).is_none());
         buffer.undo().unwrap().unwrap();
         assert_eq!(buffer.text(), "acef");
         assert_eq!(buffer.source_text(), "abcdef");
+        assert_eq!(
+            buffer.spans.get(first).unwrap().range,
+            CharRange::new(p(1), p(1))
+        );
+        assert_eq!(
+            buffer.spans.get(second).unwrap().range,
+            CharRange::new(p(2), p(2))
+        );
     }
 
     #[test]

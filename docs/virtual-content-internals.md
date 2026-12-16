@@ -134,9 +134,10 @@ pub enum VirtualAccess {
   需要时构建线段树；整段覆盖或稠密命中走 paint 顺序快路径，跳过排序与线段树遍历。
   单次区间查询 O(log n + k)，返回结果保持 paint/id 顺序；100k sparse 暖帧和首帧均在
   16ms 预算内。
-- 渲染时 `build_lines` 对可见视口只查一次 overlay 区间，用反向 paint 的并查集在
-  视口字符网格上一次写入每个位置最顶层 overlay face，再交给 `render_line` 按 cell
-  合成 face；避免逐行查询/排序和逐条 overlay 重复覆盖同一 cell。
+- 渲染时 `build_lines` 按行计算横向 `hscroll..hscroll+width` 可见 cell 对应的
+  buffer 字符区间，只在该区间查询 overlay，并用反向 paint 的并查集在可见字符网格
+  上写入每个位置最顶层 overlay face，再交给 `render_line` 按 cell 合成 face；
+  长行未显示部分不分配网格，也不逐条 overlay 重复覆盖同一 cell。
 
 ### 3.1 编辑与区间调整
 
@@ -159,7 +160,9 @@ pub enum VirtualAccess {
   区间；kill-word / kill-line / region 删除可能跨过 span，要拆成多段 display 删除
   分别执行。被删的是 source 文本，span 内容不变，后续 span 左移；例外是删除区间
   覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖），纯 fold
-  的 span 和 hidden 原文会一起删除，避免留下零宽 hidden span。
+  的 span 和 hidden 原文会一起删除，避免留下零宽 hidden span；该次删除进 undo，
+  undo 恢复 fold 及其 hidden，redo 再一并删除。`%delete-region-exact!` 是不吸收
+  纯 fold 的显式删除变体，供已经自行规划完整 span 的命令（如 `kill-sexp`）使用。
 - **Virtual(s) 删除**：只收缩 span 文本；Insert 变空后保留空壳供 undo，provider
   负责回收。
 - **Replace**：Real 文本里没有替身字符，所以 Real 编辑不会删掉非空 Replace span；
@@ -224,8 +227,9 @@ source:   (foo bar)              → 保存；hidden = "bar"
   不会插到 hidden 前面。
 - `display_of_source(pos)` 默认用 `Before` 边界；`display_of_source_biased(pos, bias)`
   在 `Insert` span 起点选择 span 前/后。`Replace` hidden 末尾紧邻 `Insert` 时，
-  `After` 会跳过这些 `Insert` span 到其后，`Before` 停在 `Insert` 前；undo 的
-  source target 带 bias，因此 provider 刷新后仍能把文本放回原来的一侧。
+  `After` 会跳过这些 `Insert` span 到其后，`Before` 停在 `Insert` 前。内部
+  undo/光标 target 用精确的 `SourceAnchor`（见 §6）而不是猜测 bias；公开的源坐标
+  换算仍保留 `Before` / `After` 语义。
 - 边界约定：span 起点的 source 映射在 span **之前**，span 终点的 source 映射在
   span **之后**；这样 `source_len` 与映射一致。具体规则和属性测试一起固化。
 
@@ -270,8 +274,13 @@ real_text = display 文本去掉所有 span（Insert 和 Replace 都去掉）
 操作**：
 
 ```rust
+struct SourceAnchor {
+    offset: usize,             // source 投影偏移
+    zero_spans_before: usize,  // 同一 offset 上位于该 gap 之前的零源长 span 数
+}
+
 enum UndoTarget {
-    Source(usize),                    // source 投影偏移
+    Source(SourceAnchor),
     Virtual { span: u32, offset: usize }, // span 内偏移
 }
 
@@ -293,10 +302,12 @@ struct RoutedEdit {
   理而不是重建。成功后从实际执行的编辑重建反向配方（包括零宽 Replace 与
   Insert 锚点）：`undo` 把重做配方放到 redo 栈，`redo` 保留原配方在 undo 栈供
   下一次 undo 反向执行。
-- `UndoGroup` 的 `point_before` / `point_after` 也是路由 target（`Source{offset,
-  bias}` 或 `Virtual{span, offset}`），undo 时重新映射到 display；region 一并恢复。
-  provider 的 span 位移不会让光标落到错误的位置。region 指向的 span 已不存在时
-  退回 `Real` 并 clamp。
+- `UndoGroup` 的 `point_before` / `point_after` 也是路由 target（
+  `Source(SourceAnchor)` 或 `Virtual{span, offset}`），undo 时重新映射到 display；
+  region 一并恢复。相邻 `Insert` 等零源长 span 共享同一 source offset 时，display
+  gap 用 `zero_spans_before` 唯一定位，因此夹在 span 之间的 Real gap 也是合法
+  point/编辑目标；provider 增删 span 后该 gap 不再可用时映射失败，不猜测 `Before`。
+  region 指向的 span 已不存在时退回 `Real` 并 clamp。
 - `UndoGroup` 记 `source_touched: bool`；apply/undo/redo 只在 `true` 时置
   `modified`。`source_version` 按实际 source 变化维护。
 - provider 操作（插入/替换/移除 span）不进 undo；buffer `read-only` 允许，`locked`
@@ -304,9 +315,12 @@ struct RoutedEdit {
   不允许静默跳过或半执行。
 - 用户删除整个 `Insert` span 时，span 保留为空的标注以支持 undo；undo 恢复时
   按 Virtual(s) 插入规则右移同位置及之后的 span。provider 负责回收 tombstone。
-  `Replace` 的 `hidden` 不参与 undo；Real 删除跨过零宽 `Replace` 链后，undo
-  按 source offset 把真实文本插回 hidden 之间，无法唯一定位时返回错误而不猜
-  `Before`。
+  Real 删除覆盖纯 `Replace` fold 时，该组记录被删 fold 的 id、hidden、face、
+  access 与 source 起点；undo 先按 `SourceAnchor` 把被删 source 文本插回（包括
+  零宽 `Replace` 链之间），再按原 id 恢复 fold；redo 先移除 fold 再重放删除，
+  不会把 hidden 留在普通文本里或丢失 fold。没有对应 fold 记录时，映射无法唯一
+  定位（source 段长度与 display 不一致、端点落在 span 内或 anchor 越界）返回
+  `RegionMismatch` / `StaleUndoTarget`，不猜 `Before`。
 
 ## 7. 渲染
 
@@ -317,9 +331,11 @@ struct RoutedEdit {
 - span 的 face 作为 `render_line` 的一个额外层。绘制顺序：
   base → span face → highlight → diagnostics → overlays（后画覆盖先画）。
   虚拟文本通常没有语法高亮，所以实际效果就是 span face；诊断和 isearch 仍能覆盖它。
-- overlay 的可见视口查询与顶层 face 计算集中在 `build_lines`：视口字符网格记录每个
-  字符被最后绘制的 overlay face（并查集跳过已赋值位置），`render_line` 只按 cell
-  取网格里的 face；同一 cell 多字符取 id 最大的 overlay 覆盖结果。
+- overlay 的可见区间查询与顶层 face 计算集中在 `build_lines`：每行先按
+  `hscroll` / `width` 算出实际会渲染的 buffer 字符区间，只在该区间分配字符网格，
+  记录每个字符被最后绘制的 overlay face（并查集跳过已赋值位置）；`render_line`
+  只按 cell 取网格里的 face，同一 cell 多字符取 id 最大的 overlay 覆盖结果。长行
+  未横向显示的部分和空行不分配网格。
 - 默认主题的 `virtual` / `fold` face 带背景色，用背景（而不只是前景或斜体）把
   虚拟内容和真实文本区分开；face 本身仍由 Scheme 在 `lisp/core/faces.scm` 定义，
   渲染器不特判 span。
@@ -389,7 +405,8 @@ struct RoutedEdit {
   用 `%virtual-text` 读回。discard 作为独立的后续原语，需要单独设计
   undo/持久化语义。
 - `%virtual-source-range` 返回 span 在 source 投影里的区间：`Replace` 是 hidden
-  的起点和长度，`Insert` 是零宽插入点。
+  的起点和终点，`Insert` 是零宽插入点；按 span 在有序表中的 source 偏移计算，
+  不受同一 display gap 上更早的纯 fold 影响。
 - `%virtual-span-at` 只回答“这个 display 位置在哪个 span 里”；region 状态由
   `%point-region` 单独回答。
 
@@ -406,13 +423,16 @@ struct RoutedEdit {
 (%region-end         buffer region) -> pos
 (%insert-region!     buffer pos text region) -> pos
 (%delete-region!     buffer start end region) -> string
+(%delete-region-exact! buffer start end region) -> string
 ```
 
 - `start` / `end` 是 display 位置；`%region-substring` / `%delete-region!` 只取
   这两个位置之间属于该 region 的文本：Real 跳过其他 span，Virtual 限定在 span 内。
   Real 删除覆盖纯 fold 的 gap 时（起点算覆盖；终点仅在删除到 buffer 末尾时算覆盖）
-  会连同该 fold 及 hidden 原文一起删除。两端必须同属该 region，否则报
-  `RegionMismatch`。
+  会连同该 fold 及 hidden 原文一起删除（undo 恢复 fold，见 §6）。
+  `%delete-region-exact!` 使用相同的 region 规则但不吸收边界纯 fold，供
+  `kill-sexp` 这类先按 source 规划 span 的调用方精确删除真实文本。两端必须同属
+  该 region，且 source 位置能唯一定位，否则报 `RegionMismatch`。
 - `%buffer-insert!` / `%buffer-delete!` 保留为 display 空间的 raw 操作，供 LSP、
   provider 和 undo 使用；交互命令（self-insert、Backspace、C-d、C-k、C-w、
   delete-region、yank）改用 `%insert-region!` / `%delete-region!`，从原语层面

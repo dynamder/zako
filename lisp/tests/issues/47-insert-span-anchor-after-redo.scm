@@ -1,6 +1,8 @@
 ;;; Regression for #47: undo then redo must keep an Insert span anchored where
 ;;; it was, instead of moving it past the surrounding text.
 
+(test-start "insert-span-anchor-after-redo")
+
 (let ((buffer (get-buffer-create "issue-47-target")))
   (set-buffer buffer)
   (insert "abcd")

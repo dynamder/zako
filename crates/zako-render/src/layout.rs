@@ -206,47 +206,7 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
             (line_index < buffer.line_count()).then(|| buffer.line_bounds(line_index))
         })
         .collect();
-    let viewport =
-        bounds
-            .iter()
-            .flatten()
-            .fold(None::<(CharPos, CharPos)>, |acc, &(start, end)| {
-                Some(match acc {
-                    Some((first, last)) => (first.min(start), last.max(end)),
-                    None => (start, end),
-                })
-            });
-    let overlay_start = viewport.map(|(start, _)| start).unwrap_or(CharPos::ZERO);
-    let mut overlay_grid: Vec<Option<(u32, u16)>> = Vec::new();
-    if let Some((viewport_start, viewport_end)) = viewport
-        && viewport_start < viewport_end
-    {
-        let overlays = buffer.overlays.overlapping(viewport_start, viewport_end);
-        if !overlays.is_empty() {
-            let span = viewport_end - viewport_start;
-            overlay_grid = vec![None; span];
-            let mut next_cell: Vec<usize> = (0..=span).collect();
-            let grid_start = viewport_start.get();
-            let grid_end = viewport_end.get();
-            for overlay in overlays.iter().rev() {
-                if dsu_find(&mut next_cell, 0) >= span {
-                    break;
-                }
-                let clip_start = overlay.start.get().max(grid_start);
-                let clip_end = overlay.end.get().min(grid_end);
-                if clip_start >= clip_end {
-                    continue;
-                }
-                let mut index = dsu_find(&mut next_cell, clip_start - grid_start);
-                let end = clip_end - grid_start;
-                while index < end {
-                    overlay_grid[index] = Some((overlay.id, overlay.face));
-                    next_cell[index] = dsu_find(&mut next_cell, index + 1);
-                    index = dsu_find(&mut next_cell, index);
-                }
-            }
-        }
-    }
+    let hscroll = window.hscroll().get();
     let mut lines = Vec::with_capacity(rows);
 
     for row in 0..rows {
@@ -278,6 +238,11 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                 })
                 .collect();
             let line_text = buffer.rope().slice(start.get()..end.get()).to_string();
+            let visible = visible_char_range(&line_text, start, hscroll, width, tab_width);
+            let (overlay_grid, overlay_grid_start) = match visible {
+                Some(range) => (build_overlay_grid(buffer, range), range.start),
+                None => (Vec::new(), start),
+            };
             render_line(LineRender {
                 text: &line_text,
                 base: start,
@@ -285,9 +250,9 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
                 highlight: &highlight,
                 diagnostics: &diagnostics,
                 overlay_grid: &overlay_grid,
-                overlay_grid_start: overlay_start,
+                overlay_grid_start,
                 region,
-                hscroll: window.hscroll().get(),
+                hscroll,
                 width,
                 tab_width,
             })
@@ -302,6 +267,85 @@ fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDis
         });
     }
     lines
+}
+
+/// Buffer chars that produce a cell within the horizontally scrolled window.
+fn visible_char_range(
+    text: &str,
+    base: CharPos,
+    hscroll: usize,
+    width: usize,
+    tab_width: usize,
+) -> Option<CharRange> {
+    if width == 0 {
+        return None;
+    }
+    let tab_width = tab_width.max(1);
+    let mut column = 0usize;
+    let mut visible = 0usize;
+    let mut char_index = base;
+    let mut first: Option<CharPos> = None;
+    let mut last: Option<CharPos> = None;
+    for grapheme in text.graphemes(true) {
+        let start = char_index;
+        char_index += grapheme.chars().count();
+        let advance = if grapheme == "\t" {
+            tab_width - (column % tab_width)
+        } else {
+            UnicodeWidthStr::width(grapheme)
+        };
+        if column + advance <= hscroll || column < hscroll {
+            column += advance;
+            continue;
+        }
+        if visible + advance > width {
+            break;
+        }
+        if advance > 0 {
+            first.get_or_insert(start);
+            last = Some(char_index);
+        } else if first.is_some() {
+            last = Some(char_index);
+        }
+        column += advance;
+        visible += advance;
+    }
+    first
+        .zip(last)
+        .map(|(start, end)| CharRange::new(start, end))
+}
+
+fn build_overlay_grid(buffer: &Buffer, range: CharRange) -> Vec<Option<(u32, u16)>> {
+    if range.is_empty() {
+        return Vec::new();
+    }
+    let overlays = buffer.overlays.overlapping(range.start, range.end);
+    if overlays.is_empty() {
+        return Vec::new();
+    }
+    let span = range.len();
+    let mut grid = vec![None; span];
+    let mut next_cell: Vec<usize> = (0..=span).collect();
+    let grid_start = range.start.get();
+    let grid_end = range.end.get();
+    for overlay in overlays.iter().rev() {
+        if dsu_find(&mut next_cell, 0) >= span {
+            break;
+        }
+        let clip_start = overlay.start.get().max(grid_start);
+        let clip_end = overlay.end.get().min(grid_end);
+        if clip_start >= clip_end {
+            continue;
+        }
+        let mut index = dsu_find(&mut next_cell, clip_start - grid_start);
+        let end = clip_end - grid_start;
+        while index < end {
+            grid[index] = Some((overlay.id, overlay.face));
+            next_cell[index] = dsu_find(&mut next_cell, index + 1);
+            index = dsu_find(&mut next_cell, index);
+        }
+    }
+    grid
 }
 
 /// Render one buffer line to display text and collect face runs from overlays.
@@ -884,6 +928,80 @@ mod tests {
         assert_eq!(line.text, "aZd");
         assert!(line.faces.iter().any(|run| run.face == accent
             && run.cells == CellRange::new(CellPos::new(1), CellPos::new(2))));
+    }
+
+    #[test]
+    fn visible_char_range_clips_long_lines_and_horizontal_scroll() {
+        let text = "a".repeat(10_000);
+        assert_eq!(
+            visible_char_range(&text, CharPos::new(5), 0, 20, 4),
+            Some(CharRange::new(CharPos::new(5), CharPos::new(25)))
+        );
+        assert_eq!(
+            visible_char_range(&text, CharPos::new(5), 100, 20, 4),
+            Some(CharRange::new(CharPos::new(105), CharPos::new(125)))
+        );
+        assert_eq!(
+            visible_char_range("\tbc", CharPos::ZERO, 4, 2, 4),
+            Some(CharRange::new(CharPos::new(1), CharPos::new(3)))
+        );
+        assert_eq!(
+            visible_char_range("你好", CharPos::ZERO, 1, 4, 4),
+            Some(CharRange::new(CharPos::new(1), CharPos::new(2)))
+        );
+        assert_eq!(visible_char_range(&text, CharPos::ZERO, 0, 0, 4), None);
+    }
+
+    #[test]
+    fn long_line_overlays_are_clipped_to_visible_cells() {
+        use std::time::{Duration, Instant};
+        use zako_core::{Color, Face};
+
+        let line = "x".repeat(2_000_000);
+        let mut editor = editor_with(&line, (20, 4));
+        let accent = editor.faces.define("accent", Face::fg(Color::Red));
+        let id = editor.current_buffer_id();
+        editor.buffer_mut(id).unwrap().overlays.add(
+            CharPos::ZERO,
+            CharPos::new(line.chars().count()),
+            accent.0,
+        );
+
+        let started = Instant::now();
+        let frame = build_frame(&editor);
+        let elapsed = started.elapsed();
+        let width = frame.windows[0].rect.w as usize;
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "x".repeat(width));
+        assert_eq!(
+            line.faces,
+            vec![FaceRun {
+                bytes: ByteRange::new(BytePos::ZERO, BytePos::new(width)),
+                cells: CellRange::new(CellPos::ZERO, CellPos::new(width)),
+                face: accent,
+            }]
+        );
+        assert!(
+            elapsed < Duration::from_millis(750),
+            "overlay rendering for a long line took {elapsed:?}"
+        );
+
+        let window = editor.selected_window_id();
+        editor
+            .window_mut(window)
+            .unwrap()
+            .set_hscroll(CellPos::new(1_000_000));
+        let frame = build_frame(&editor);
+        let line = &frame.windows[0].lines[0];
+        assert_eq!(line.text, "x".repeat(width));
+        assert_eq!(
+            line.faces,
+            vec![FaceRun {
+                bytes: ByteRange::new(BytePos::ZERO, BytePos::new(width)),
+                cells: CellRange::new(CellPos::ZERO, CellPos::new(width)),
+                face: accent,
+            }]
+        );
     }
 
     #[test]

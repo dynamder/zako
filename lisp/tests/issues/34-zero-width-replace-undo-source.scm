@@ -1,6 +1,8 @@
 ;;; Regression for #34: undo after deleting next to a zero-width Replace span
 ;;; must restore the original source, not a reordered projection.
 
+(test-start "zero-width-replace-undo-source")
+
 (let ((buffer (get-buffer-create "issue-34-target")))
   (set-buffer buffer)
   (insert "abcd")

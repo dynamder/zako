@@ -6,17 +6,29 @@
 //! self-insert commands; within a boundary consecutive inserts at the same
 //! target are merged into one edit.
 
-use crate::virtuals::{Bias, Region, SpanId};
+use crate::face::FaceId;
+use crate::virtuals::{Region, SourceAnchor, SpanId, VirtualAccess};
 
 /// Routed edit/cursor target. Source offsets survive provider span refreshes;
 /// virtual targets address one span's own text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UndoTarget {
-    /// Offset in the source projection, with the display side to use at a
-    /// virtual span boundary.
-    Source { offset: usize, bias: Bias },
+    /// Exact gap in the source projection, including its position among
+    /// zero-source-length spans sharing the same offset.
+    Source(SourceAnchor),
     /// Offset inside one virtual span's display text.
     Virtual { span: SpanId, offset: usize },
+}
+
+/// A pure fold removed by a real deletion; undo restores it and redo drops it
+/// again as part of the same group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldRecord {
+    pub id: SpanId,
+    pub hidden: String,
+    pub face: Option<FaceId>,
+    pub access: VirtualAccess,
+    pub source_start: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +59,7 @@ pub struct UndoGroup {
     pub region_after: Region,
     /// Any edit in this group changed persisted source text.
     pub source_touched: bool,
+    pub removed_folds: Vec<FoldRecord>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -71,7 +84,7 @@ impl UndoLog {
         if inserted.is_empty() && removed.is_empty() {
             return;
         }
-        let source_touched = matches!(target, UndoTarget::Source { .. });
+        let source_touched = matches!(target, UndoTarget::Source(_));
         if self.open
             && let Some(group) = self.undo.last_mut()
             && let Some(last) = group.edits.last_mut()
@@ -97,6 +110,7 @@ impl UndoLog {
                 region_before,
                 region_after,
                 source_touched,
+                removed_folds: Vec::new(),
             });
             self.open = true;
         }
@@ -112,6 +126,39 @@ impl UndoLog {
         self.redo.clear();
     }
 
+    /// Attach pure folds removed by the edit group being recorded. Undo
+    /// restores them after replaying the source edits; redo removes them before
+    /// replaying the source edits.
+    pub fn record_folds(
+        &mut self,
+        folds: Vec<FoldRecord>,
+        point_after: UndoTarget,
+        region_after: Region,
+    ) {
+        if folds.is_empty() {
+            return;
+        }
+        if !self.open || self.undo.is_empty() {
+            self.undo.push(UndoGroup {
+                edits: Vec::new(),
+                point_before: point_after,
+                point_after,
+                region_before: region_after,
+                region_after,
+                source_touched: false,
+                removed_folds: folds,
+            });
+            self.open = true;
+            self.redo.clear();
+            return;
+        }
+        let group = self.undo.last_mut().expect("checked above");
+        group.point_after = point_after;
+        group.region_after = region_after;
+        group.removed_folds.extend(folds);
+        self.redo.clear();
+    }
+
     /// Editing strictly inside text inserted earlier in the open group starts a
     /// new group: the user went back to replace part of that run.
     fn reenters_last_insert(&self, target: UndoTarget) -> bool {
@@ -121,16 +168,10 @@ impl UndoLog {
         if !last.removed.is_empty() {
             return false;
         }
-        let (
-            UndoTarget::Source {
-                offset: previous, ..
-            },
-            UndoTarget::Source { offset: next, .. },
-        ) = (last.target, target)
-        else {
+        let (UndoTarget::Source(previous), UndoTarget::Source(next)) = (last.target, target) else {
             return false;
         };
-        next > previous && next < previous + last.inserted_len()
+        next.offset > previous.offset && next.offset < previous.offset + last.inserted_len()
     }
 
     pub fn boundary(&mut self) {
@@ -197,12 +238,9 @@ impl UndoLog {
 
 fn contiguous(previous: &UndoTarget, next: UndoTarget, previous_len: usize) -> bool {
     match (previous, next) {
-        (
-            UndoTarget::Source {
-                offset: previous, ..
-            },
-            UndoTarget::Source { offset: next, .. },
-        ) => previous + previous_len == next,
+        (UndoTarget::Source(previous), UndoTarget::Source(next)) => {
+            previous.offset + previous_len == next.offset
+        }
         (
             UndoTarget::Virtual {
                 span: previous_span,
@@ -222,10 +260,10 @@ mod tests {
     use super::*;
 
     fn source(pos: usize) -> UndoTarget {
-        UndoTarget::Source {
+        UndoTarget::Source(SourceAnchor {
             offset: pos,
-            bias: Bias::Before,
-        }
+            zero_spans_before: 0,
+        })
     }
 
     fn group() -> (UndoTarget, UndoTarget, Region, Region) {

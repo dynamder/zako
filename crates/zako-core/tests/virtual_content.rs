@@ -330,6 +330,217 @@ fn collapsed_replace_spans_keep_hidden_source_order_and_source_flags() {
 }
 
 #[test]
+fn adjacent_insert_gaps_are_editable_real_positions() {
+    let mut buffer = Buffer::from_text("t", "abcd");
+    let x = buffer
+        .add_insert_span(
+            CharPos::new(1),
+            "X",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("X span");
+    let y = buffer
+        .add_insert_span(
+            CharPos::new(2),
+            "Y",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("Y span");
+    assert_eq!(buffer.text(), "aXYbcd");
+    assert_eq!(buffer.source_text(), "abcd");
+    assert_eq!(buffer.set_point(CharPos::new(2)), CharPos::new(2));
+    assert_eq!(buffer.point_region(), Region::Real);
+
+    buffer
+        .insert_region(CharPos::new(0), "Z", Region::Real)
+        .expect("editing elsewhere with point at an insert gap");
+    assert_eq!(buffer.text(), "ZaXYbcd");
+    assert_eq!(buffer.source_text(), "Zabcd");
+    assert!(buffer.spans.get(x).is_some());
+    assert!(buffer.spans.get(y).is_some());
+
+    let mut buffer = Buffer::from_text("t", "abcd");
+    let x = buffer
+        .add_insert_span(
+            CharPos::new(1),
+            "X",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("X span");
+    let y = buffer
+        .add_insert_span(
+            CharPos::new(2),
+            "Y",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("Y span");
+    buffer.set_point(CharPos::new(2));
+    buffer
+        .insert_region(CharPos::new(2), "Q", Region::Real)
+        .expect("real insert between adjacent insert spans");
+    assert_eq!(buffer.text(), "aXQYbcd");
+    assert_eq!(buffer.source_text(), "aQbcd");
+    assert_eq!(
+        buffer.span(x).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(2))
+    );
+    assert_eq!(
+        buffer.span(y).unwrap().range,
+        CharRange::new(CharPos::new(3), CharPos::new(4))
+    );
+
+    buffer.undo().expect("undo").expect("undo group");
+    assert_eq!(buffer.text(), "aXYbcd");
+    assert_eq!(buffer.source_text(), "abcd");
+    assert_eq!(
+        buffer.span(y).unwrap().range,
+        CharRange::new(CharPos::new(2), CharPos::new(3))
+    );
+    buffer.redo().expect("redo").expect("redo group");
+    assert_eq!(buffer.text(), "aXQYbcd");
+    assert_eq!(buffer.source_text(), "aQbcd");
+    assert_eq!(
+        buffer.span(y).unwrap().range,
+        CharRange::new(CharPos::new(3), CharPos::new(4))
+    );
+}
+
+#[test]
+fn real_delete_between_two_insert_spans_roundtrips() {
+    let mut buffer = Buffer::from_text("t", "abc");
+    let x = buffer
+        .add_insert_span(
+            CharPos::new(1),
+            "X",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("X span");
+    let y = buffer
+        .add_insert_span(
+            CharPos::new(3),
+            "Y",
+            None,
+            VirtualAccess::ReadOnly { enterable: true },
+        )
+        .expect("Y span");
+    assert_eq!(buffer.text(), "aXbYc");
+    assert_eq!(buffer.source_text(), "abc");
+
+    buffer
+        .delete_region(CharPos::new(2), CharPos::new(3), Region::Real)
+        .expect("delete real text between inserts");
+    assert_eq!(buffer.text(), "aXYc");
+    assert_eq!(buffer.source_text(), "ac");
+    assert_eq!(
+        buffer.span(x).unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(2))
+    );
+    assert_eq!(
+        buffer.span(y).unwrap().range,
+        CharRange::new(CharPos::new(2), CharPos::new(3))
+    );
+
+    buffer.undo().expect("undo").expect("undo group");
+    assert_eq!(buffer.text(), "aXbYc");
+    assert_eq!(buffer.source_text(), "abc");
+    assert_eq!(
+        buffer.span(y).unwrap().range,
+        CharRange::new(CharPos::new(3), CharPos::new(4))
+    );
+
+    buffer.redo().expect("redo").expect("redo group");
+    assert_eq!(buffer.text(), "aXYc");
+    assert_eq!(buffer.source_text(), "ac");
+}
+
+#[test]
+fn raw_delete_around_a_fold_preserves_hidden_source_and_undo() {
+    let mut buffer = Buffer::from_text("t", "abc");
+    buffer
+        .add_replace_span(SourcePos::new(1), SourcePos::new(2), "", None, readonly())
+        .expect("fold b");
+    assert_eq!(buffer.text(), "ac");
+
+    assert_eq!(
+        buffer.delete(CharPos::new(0), CharPos::new(2)).unwrap(),
+        "ac"
+    );
+    assert_eq!(buffer.text(), "");
+    assert_eq!(buffer.source_text(), "b");
+    assert_eq!(buffer.spans.len(), 1);
+
+    buffer.undo().unwrap().unwrap();
+    assert_eq!(buffer.text(), "ac");
+    assert_eq!(buffer.source_text(), "abc");
+    assert_eq!(
+        buffer.spans.iter().next().unwrap().range,
+        CharRange::new(CharPos::new(1), CharPos::new(1))
+    );
+}
+
+#[test]
+fn exact_delete_keeps_a_trailing_pure_fold() {
+    let mut buffer = Buffer::from_text("t", "(a)(b)");
+    buffer
+        .add_replace_span(SourcePos::new(3), SourcePos::new(6), "", None, readonly())
+        .expect("fold second sexp");
+    assert_eq!(buffer.text(), "(a)");
+    assert_eq!(buffer.source_text(), "(a)(b)");
+
+    buffer
+        .delete_region_exact(CharPos::new(0), CharPos::new(3), Region::Real)
+        .expect("delete real sexp");
+    assert_eq!(buffer.text(), "");
+    assert_eq!(buffer.source_text(), "(b)");
+    assert_eq!(buffer.spans.len(), 1);
+
+    buffer.undo().expect("undo").expect("undo group");
+    assert_eq!(buffer.text(), "(a)");
+    assert_eq!(buffer.source_text(), "(a)(b)");
+    assert_eq!(buffer.spans.len(), 1);
+    assert_eq!(
+        buffer.spans.iter().next().unwrap().range,
+        CharRange::new(CharPos::new(3), CharPos::new(3))
+    );
+}
+
+#[test]
+fn set_text_success_clears_editing_state() {
+    use zako_core::marker::InsertionType;
+
+    let mut buffer = Buffer::from_text("t", "abc");
+    let span = buffer
+        .add_insert_span(CharPos::new(1), "XY", None, VirtualAccess::Editable)
+        .expect("insert span");
+    buffer.set_point_region(CharPos::new(2), Region::Virtual(span));
+    buffer.set_mark(CharPos::new(1));
+    let marker = buffer.add_marker(CharPos::new(2), InsertionType::Before);
+    buffer.overlays.add(CharPos::new(0), CharPos::new(1), 1);
+    buffer.insert(CharPos::new(0), "z").expect("source edit");
+    assert!(buffer.modified);
+    assert!(buffer.can_undo());
+
+    buffer.set_text("fresh").expect("set text");
+    assert_eq!(buffer.text(), "fresh");
+    assert_eq!(buffer.source_text(), "fresh");
+    assert_eq!(buffer.point(), CharPos::ZERO);
+    assert_eq!(buffer.point_region(), Region::Real);
+    assert_eq!(buffer.mark(), None);
+    assert_eq!(buffer.markers.get(marker), None);
+    assert!(buffer.overlays.items().is_empty());
+    assert_eq!(buffer.spans.len(), 0);
+    assert!(!buffer.can_undo());
+    assert!(!buffer.can_redo());
+    assert!(!buffer.modified);
+    assert!(buffer.undo().unwrap().is_none());
+}
+
+#[test]
 fn replace_before_a_longer_following_insert_shifts_the_insert() {
     let mut buffer = Buffer::from_text("t", "ab");
     let insert = buffer

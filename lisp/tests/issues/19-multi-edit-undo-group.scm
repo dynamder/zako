@@ -1,6 +1,8 @@
 ;;; Regression for #19: undo must accept valid multi-edit groups, including a
 ;;; bulk replacement and a yank cycle whose final text is shorter.
 
+(test-start "multi-edit-undo-group")
+
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "foo foo foo")
