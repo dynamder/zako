@@ -12,11 +12,11 @@
 (define %guarded-load-expanded #f)
 (define %guarded-engine-add-module #f)
 (define %guarded-expand-syntax #f)
-(define %guarded-engine-new #f)
 
 (define (install-raw-eval-guards!)
   (let ((raw-eval-string %raw-eval-string-primitive)
         (raw-load %raw-load-primitive)
+        (raw-eval-bang %raw-eval-bang-primitive)
         (raw-read-bang %raw-read-bang-primitive)
         (raw-run-bang %raw-run-bang-primitive)
         (raw-expand-bang %raw-expand-bang-primitive)
@@ -35,7 +35,7 @@
     (set! %guarded-eval-bang
           (lambda (source)
             (%ensure-eval-depth source)
-            (error "eval! is disabled: fresh engines do not install depth guards")))
+            (raw-eval-bang source)))
     (set! %guarded-read-bang
           (lambda (source)
             (%ensure-eval-depth source)
@@ -82,9 +82,6 @@
             (%ensure-value-depth value)
             (%ensure-eval-depth (%value->string value))
             (raw-expand-syntax value)))
-    (set! %guarded-engine-new
-          (lambda args
-            (error "Engine::new is disabled: fresh engines do not install depth guards")))
     (set! %raw-eval-string-primitive %raw-eval-string)
     (set! %raw-load-primitive %raw-load)
     (set! %raw-eval-bang-primitive %guarded-eval-bang)
