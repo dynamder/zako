@@ -124,8 +124,9 @@ cargo xtask ci
   只做 eval 的 CLI 客户端共享编辑器，每个 client 有私有 context buffer。
 - **无终端**——`--cli` REPL、`--batch`、彩色帧 dump，以及直接调用命令、断言
   buffer/窗口/face/光标的 Scheme 测试；不模拟按键。
-- **文档**——内置手册（`C-c h i`）以及 `describe-command`、`describe-key`、
-  `apropos`、键位绑定帮助。手册由 `docs/*.md` 生成，随 `lisp/doc` 分发。
+- **文档**——内置文档（`C-c h i`）分为面向新手的教程和便于速查的手册（原语、
+  命令、Scheme API、功能规则），以及 `describe-command`、`describe-key`、
+  `apropos`、键位绑定帮助。文档由 `docs/*.md` 生成，随 `lisp/doc` 分发。
 
 ## 配置
 
@@ -134,7 +135,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按顺序查找 `lisp/core`�
 `require`/`provide` 模块。改 `lisp/core/*.scm` 只需要重启。发布时 `lisp/` 要和
 二进制一起分发。
 
-手册数据在 `lisp/doc`。改 `docs/*.md` 后运行 `cargo xtask docs`；
+内置文档数据在 `lisp/doc`。改 `docs/*.md` 后运行 `cargo xtask docs`；
 `cargo xtask docs --check` 校验生成物是否最新。
 
 用户配置在平台配置目录：
@@ -237,9 +238,15 @@ lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LS
 
 ## 文档
 
-在 zako 里按 `C-c h i` 打开手册。手册源是 `docs/manual.md` 和各章文件，
-`cargo xtask docs` 把它们编译到 `lisp/doc`。
+在 zako 里按 `C-c h i` 打开内置文档。文档分两部分：教程从“没用过终端编辑器”
+讲到能用 Scheme 扩展 zako；手册用于速查原语、命令、Scheme API、功能规则，以及
+设计与实现说明。文档源是 `docs/manual.md` 和各章文件，`cargo xtask docs` 把它们
+编译到 `lisp/doc`。
 
+- 教程：[开始使用](docs/tutorial-start.md)、[日常编辑](docs/tutorial-editing.md)、
+  [编辑 Scheme](docs/tutorial-scheme.md)、[扩展 zako](docs/tutorial-extend.md)
+- 参考：[原语](docs/reference-primitives.md)、[命令](docs/reference-commands.md)、
+  [Scheme API](docs/reference-scheme-api.md)
 - [搜索](docs/isearch.md)
 - [替换](docs/query-replace.md)
 - [kill ring](docs/kill-ring.md)
