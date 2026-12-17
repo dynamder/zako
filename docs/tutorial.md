@@ -5,6 +5,8 @@
 
 这份教程按页讲解，每页只做一件事，照着“动手：”操作就行。练习时的修改只会
 留在当前页，翻页或退出教程后恢复原样，不会写入磁盘；按 `C-c q` 随时可以退出。
+无参数启动时默认停在欢迎页 `*Welcome*`，可以按 `q` 回到 `*scratch*`，或直接按
+`C-c h t` 打开本教程。
 
 教程里，`C-v` 表示按住 Ctrl 再按 v，`M-v` 表示按住 Alt 再按 v，`C-x C-f`
 表示先按 `C-x` 松开，再按 `C-f`。`PageDown`（或 `M-n`）翻到下一页，
@@ -259,8 +261,8 @@ zako and zako and zako
 按 `Tab` 做前缀补全。输入一个不存在的名字并回车会新建一个空 buffer；输入空行
 或按 `C-g` 可以取消。
 
-打开过的文件、`*Tutorial*`、`*scratch*`、帮助和手册 buffer 都在 buffer 列表
-里。切换 buffer 只是改变当前 window 里显示哪份文本，不会丢掉其它 buffer 的
+打开过的文件、`*Welcome*`、`*Tutorial*`、`*scratch*`、帮助和手册 buffer 都在
+buffer 列表里。切换 buffer 只是改变当前 window 里显示哪份文本，不会丢掉其它 buffer 的
 内容，也不会修改磁盘文件。
 
 `C-x k` 关闭当前 buffer：如果它有未保存的修改，会先问你是否真的要杀掉；

@@ -199,7 +199,7 @@ fn issue_24_private_buffer_is_invisible_through_every_primitive() {
 
 #[test]
 fn owner_private_context_is_hidden_from_lists_and_the_shared_window() {
-    let daemon = TestDaemon::start(&root(), "private-window");
+    let daemon = TestDaemon::start_without_welcome(&root(), "private-window");
     let owner = connect(&daemon.endpoint, ClientRole::Cli);
     eval(&owner, 1, "(insert \"SECRET\")");
 
@@ -1023,7 +1023,7 @@ fn issue_39_nested_load_uses_the_client_file_directory() {
 
 #[test]
 fn private_names_do_not_leak_or_break_the_shared_scratch_fallback() {
-    let daemon = TestDaemon::start(&root(), "shared-names");
+    let daemon = TestDaemon::start_without_welcome(&root(), "shared-names");
     let a = connect(&daemon.endpoint, ClientRole::Cli);
     let b = connect(&daemon.endpoint, ClientRole::Cli);
     eval(

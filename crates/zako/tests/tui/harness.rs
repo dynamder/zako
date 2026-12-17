@@ -108,7 +108,20 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn start() -> Self {
+        Self::start_with_init(None)
+    }
+
+    pub fn start_without_welcome() -> Self {
+        Self::start_with_init(Some("(set-welcome-page-enabled! #f)\n"))
+    }
+
+    fn start_with_init(init: Option<&str>) -> Self {
         let mut env = TestEnv::new();
+        if let Some(source) = init {
+            let config_dir = env.config_dir().join("zako");
+            fs::create_dir_all(&config_dir).expect("create tui config dir");
+            fs::write(config_dir.join("init.scm"), source).expect("write tui init");
+        }
         let log = env.home.join("daemon.log");
         let stderr = fs::File::create(&log).expect("create daemon log");
         let mut command = Command::new(zako_binary());

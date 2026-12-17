@@ -16,7 +16,9 @@ use support::root;
 fn tui_shows_the_session_startup() {
     let daemon = Daemon::start();
     let mut tui = Tui::start(&daemon);
-    tui.wait_for("*scratch*");
+    tui.wait_for("*Welcome*");
+    tui.wait_for("欢迎使用 zako");
+    tui.wait_for("C-c h i");
     tui.wait_for("zako 0.1");
     tui.wait_for_cursor(0, 0);
     assert!(
@@ -24,12 +26,34 @@ fn tui_shows_the_session_startup() {
         "TUI did not enter the alternate screen"
     );
     insta::assert_snapshot!("startup", tui.screen_text());
+
+    tui.send(b"t");
+    tui.wait_for("新手教程 · 1/19");
+    tui.send(b"\x03q");
+    tui.wait_for("*Welcome*");
+    tui.send(b"q");
+    tui.wait_for("*scratch*");
+    tui.quit();
+}
+
+#[test]
+fn tui_welcome_page_can_be_disabled_to_start_in_scratch() {
+    let daemon = Daemon::start_without_welcome();
+    let mut tui = Tui::start(&daemon);
+    tui.wait_for("*scratch*");
+    tui.wait_for("zako 0.1");
+    tui.wait_for_cursor(0, 0);
+    assert!(
+        !tui.screen_text().contains("*Welcome*"),
+        "disabled welcome page still opened:\n{}",
+        tui.screen_text()
+    );
     tui.quit();
 }
 
 #[test]
 fn tui_manual_leads_into_paginated_tutorials() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -115,7 +139,7 @@ fn tui_manual_leads_into_paginated_tutorials() {
 
 #[test]
 fn cli_eval_opens_the_file_in_the_tui() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -144,7 +168,7 @@ fn cli_eval_opens_the_file_in_the_tui() {
 
 #[test]
 fn cli_eval_edits_the_shared_buffer() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -170,7 +194,7 @@ fn cli_eval_edits_the_shared_buffer() {
 
 #[test]
 fn tui_typing_updates_the_frame() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -188,7 +212,7 @@ fn tui_typing_updates_the_frame() {
 
 #[test]
 fn tui_typing_does_not_reach_the_cli_context() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -211,7 +235,7 @@ fn tui_typing_does_not_reach_the_cli_context() {
 
 #[test]
 fn tui_find_file_prompt_cancels_with_c_g() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -232,7 +256,7 @@ fn tui_find_file_prompt_cancels_with_c_g() {
 
 #[test]
 fn tui_splits_windows_with_c_x_3() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -250,7 +274,7 @@ fn tui_splits_windows_with_c_x_3() {
 
 #[test]
 fn tui_isearch_finds_and_accepts() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -285,7 +309,7 @@ fn tui_isearch_finds_and_accepts() {
 
 #[test]
 fn tui_isearch_highlights_visible_matches() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -324,7 +348,7 @@ fn tui_isearch_highlights_visible_matches() {
 
 #[test]
 fn tui_isearch_lazy_highlights_follow_scrolling() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -364,7 +388,7 @@ fn tui_isearch_lazy_highlights_follow_scrolling() {
 
 #[test]
 fn tui_isearch_cancels_with_c_g() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -390,7 +414,7 @@ fn tui_isearch_cancels_with_c_g() {
 
 #[test]
 fn tui_isearch_reports_failure_and_wrap() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -441,7 +465,7 @@ fn tui_isearch_reports_failure_and_wrap() {
 
 #[test]
 fn tui_isearch_regexp_recovers_from_an_invalid_pattern() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -479,7 +503,7 @@ fn tui_isearch_regexp_recovers_from_an_invalid_pattern() {
 
 #[test]
 fn tui_isearch_regexp_binding_starts_regexp_mode() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -493,7 +517,7 @@ fn tui_isearch_regexp_binding_starts_regexp_mode() {
 
 #[test]
 fn tui_query_replace_asks_and_undoes_one_replacement() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -542,7 +566,7 @@ fn tui_query_replace_asks_and_undoes_one_replacement() {
 
 #[test]
 fn tui_query_replace_skips_and_exits_on_dot() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -579,7 +603,7 @@ fn tui_query_replace_skips_and_exits_on_dot() {
 
 #[test]
 fn tui_query_replace_regexp_expands_groups() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -613,7 +637,7 @@ fn tui_query_replace_regexp_expands_groups() {
 
 #[test]
 fn tui_isearch_survives_a_concurrent_edit() {
-    let mut daemon = Daemon::start();
+    let mut daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 
@@ -666,7 +690,7 @@ fn tui_isearch_survives_a_concurrent_edit() {
 
 #[test]
 fn tui_quit_restores_the_terminal() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
     assert!(
@@ -678,7 +702,7 @@ fn tui_quit_restores_the_terminal() {
 
 #[test]
 fn tui_quit_confirms_before_discarding() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
     tui.send(b"kept");
@@ -714,7 +738,7 @@ fn tui_quit_confirms_before_discarding() {
 
 #[test]
 fn tui_force_quit_needs_two_presses() {
-    let daemon = Daemon::start();
+    let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
 

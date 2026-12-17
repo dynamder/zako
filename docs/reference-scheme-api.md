@@ -24,9 +24,9 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 3. 调用每个扩展的 `Extension::load(engine, core_dir)`（失败只在 echo/stderr 报错，不阻止会话）；
 4. 发布引擎全局变量给扩展。
 
-`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
+`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
 
-`init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。
+`init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。Rust 在用户 init 加载完成后对 TUI、`--cli` 与 daemon 调用顶层 `(zako-startup)`：当前 buffer 没有访问文件且 `(welcome-page-enabled?)` 为真时打开 `*Welcome*` 并重新回显 banner，否则保持当前 buffer（无文件时即 `*scratch*`）；`--eval`、`--load`、`--query` 与 `--batch` 不调用它。
 
 ### 用户 init 与 headless 入口
 
@@ -34,6 +34,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 - TUI、`--cli` 以及一次性 `--eval`/`--load`/`--query` 的本地会话若该文件存在会自动加载；`--connect` 不允许 `--init`。
 - `--batch` 只有在显式给出 `--init FILE` 时才加载用户 init，之后加载 batch 脚本。
 - 用户 init 加载失败时回显 `init error: ...` 并写 stderr，会话继续。
+- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。
 - 常见 CLI：`--eval SRC`（求值一个表达式并打印结果）、`--load FILE`（可重复，作为一个 `(begin ...)` 求值）、`--cli`（REPL：`:frame`、`:version`、`:eval`、`:quit`，裸行求值）、`--batch FILE`、`--query PATH`（`version`、`snapshot-version`、`frame`、`frame/...`、`buffer/ID/text`）、`--size WxH`、`--json`、`--dump-frame[=text|ansi]`、`--dump-buffer`、`--core DIR`、`--daemon`、`--connect`、`--panic`。`--init FILE` 只适用于 headless 模式（batch 与一次性 eval/load/query）。
 
 ### 求值、加载与通用工具
@@ -414,6 +415,19 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - 顶层辅助 `json-object`、`buffer-state`、`window-state`、`minibuffer-state`、`task-state` 也定义在 `state.scm`（未列入 provide）。
 
 `--eval SRC` 与 `--load FILE` 在一次性会话中求值并打印结果；一次性状态读取可用 `zako --eval "(zako-state)"`。`--connect` 会把 `--eval` 发给正在运行的 daemon（不能同时带 `--init`）。CLI/REPL 与 `--batch` 的选项见上文“用户 init 与 headless 入口”。
+
+## 欢迎页
+
+`welcome.scm` 负责无参数启动时的只读欢迎页 `*Welcome*`（`welcome-mode`，mode line 显示 `Welcome`，`locked` 且 modified 为 `#f`）。正文指路内置文档：手册 `C-c h i`、新手教程 `C-c h t`、Steel Scheme 入门 `C-c h s`、帮助总览 `F1`，以及常用编辑/退出键和关闭欢迎页的配置写法。
+
+| 函数 | 契约 |
+|---|---|
+| `(welcome-page-enabled?)` / `(set-welcome-page-enabled! value)` | 读取/设置无参数启动是否打开欢迎页；默认 `#t`，setter 规范化布尔值并返回结果。 |
+| `(welcome-open)` | 打开或刷新 `*Welcome*` 并聚焦该 buffer，记录返回 buffer 与 point，回显 `Welcome to zako`；命令表同名命令可通过 `M-x` 调用。 |
+| `(welcome-quit)` | 回到打开欢迎页前的 buffer 与 point（buffer 已消失则回退 `*scratch*`），杀掉 `*Welcome*`，回显 `Quit`。 |
+| `(welcome-buffer?)` / `(welcome-mode)` | 判断当前 buffer 是否为 `*Welcome*` / 安装欢迎页 major mode 与 local map。 |
+
+`welcome-mode-map` 绑定 `i` `doc-open-manual`、`t` `tutorial-open`、`s` `scheme-tutorial-open`、`?` `help-for-help`、`q` `welcome-quit`。顶层 `(zako-startup)` 检查配置与当前 buffer 是否访问文件，决定是否调用 `welcome-open`。
 
 ## 手册与帮助辅助
 

@@ -98,6 +98,7 @@ fn start_session(
     core_dir: Option<PathBuf>,
     size: (u16, u16),
     role: ClientRole,
+    run_startup: bool,
 ) -> Result<LocalSession, String> {
     let editor = Arc::new(Mutex::new(Editor::new(size)));
     if let Some(path) = file {
@@ -113,6 +114,7 @@ fn start_session(
             core_dir,
             init_file: Some(init.unwrap_or_else(zako_platform::init_file)),
             load_init: true,
+            run_startup,
             cwd: None,
             extensions: extensions(),
             tui_only_quit: false,
@@ -187,6 +189,7 @@ fn run_interactive(options: TuiOptions, core_dir: Option<PathBuf>) -> Result<(),
         core_dir,
         (width, height),
         ClientRole::Tui,
+        true,
     )?;
     let ui_result = zako_tui::run_ui(session.client.clone(), startup);
     if ui_result.is_err() {
@@ -209,7 +212,14 @@ fn run_cli(options: CliOptions, core_dir: Option<PathBuf>) -> Result<(), String>
         return result;
     }
 
-    let session = start_session(options.file, None, core_dir, options.size, ClientRole::Cli)?;
+    let session = start_session(
+        options.file,
+        None,
+        core_dir,
+        options.size,
+        ClientRole::Cli,
+        true,
+    )?;
     let result = cli::run(session.client.clone());
     session.shutdown();
     let owner_result = session
@@ -245,6 +255,7 @@ fn run_one_shot(options: OneShotOptions, core_dir: Option<PathBuf>) -> Result<()
         core_dir,
         options.size,
         ClientRole::Cli,
+        false,
     )?;
     let client = session.client.clone();
     let result = one_shot_result(&client, &options)?;

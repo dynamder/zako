@@ -31,6 +31,8 @@ pub struct OwnerOptions {
     pub core_dir: Option<PathBuf>,
     pub init_file: Option<PathBuf>,
     pub load_init: bool,
+    /// Run the Scheme `zako-startup` entry point after user init.
+    pub run_startup: bool,
     /// Session working directory; defaults to the process cwd.
     pub cwd: Option<PathBuf>,
     /// Host services installed before the Scheme core loads.
@@ -198,6 +200,13 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
     {
         runtime.set_echo(Some(format!("init error: {error}")), true);
         eprintln!("zako: init error in {}:\n{error}", path.display());
+    }
+
+    if options.run_startup
+        && let Err(error) = engine.call_function_by_name_with_args("zako-startup", vec![])
+    {
+        runtime.set_echo(Some(format!("startup error: {error}")), true);
+        eprintln!("zako: startup error: {error}");
     }
 
     runtime.redisplay();

@@ -142,7 +142,7 @@
 
 ## 默认键位
 
-所有默认绑定由 `init.scm` 的 `install-default-keymap` 装入 `global-map`；core 加载末尾调用 `zako-init` 完成初始化。scm-mode 与手册/帮助 buffer 另有独立 local map。
+所有默认绑定由 `init.scm` 的 `install-default-keymap` 装入 `global-map`；core 加载末尾调用 `zako-init` 完成初始化。用户 init 加载后，无文件参数的交互启动默认打开欢迎页 `*Welcome*`；在 init 中设置 `(set-welcome-page-enabled! #f)` 后停在 `*scratch*`。welcome-mode、scm-mode 与手册/帮助 buffer 另有独立 local map。
 
 ### 全局键位（`global-map`，`init.scm`）
 
@@ -212,6 +212,7 @@
 - `doc-mode-map`：`n` `doc-next`、`p` `doc-prev`、`u` `doc-up`、`m` `doc-menu`、`g` `doc-goto-interactive`、`l` `doc-back`、`q` `doc-quit`、`s` `isearch-forward`、`e` `doc-edit-source`、`?` `doc-help`、`Enter` `doc-follow-link`、`Tab` `doc-next-link`、`S-Tab` `doc-prev-link`。
 - `help-mode-map`：`q` `doc-quit`、`?` `help-for-help`。
 - `tutorial-mode-map`：`PageDown`、`M-n` `tutorial-next`；`PageUp`、`M-p` `tutorial-prev`；`C-c q` `tutorial-quit`；其余键使用全局编辑 map。
+- `welcome-mode-map`（`welcome.scm`）：`i` `doc-open-manual`、`t` `tutorial-open`、`s` `scheme-tutorial-open`、`?` `help-for-help`、`q` `welcome-quit`。
 
 ## 命令列表
 
@@ -387,6 +388,13 @@
 | `apropos` | `C-c h a` | 是：minibuffer `"Apropos: "` | 在命令名与文档中查找子串，在 `*Help*` 列出匹配命令名；空输入 Quit。 |
 | `help-for-help` | `C-c h h`、`F1`；help `?` | 否 | 在 `*Help*` 显示常用帮助键说明（含手册、两种教程入口与教程翻页键）。 |
 
+### 欢迎页（`welcome.scm`，2 个）
+
+| 命令 | 默认键位 | 交互/提示 | 行为 |
+|---|---|---|---|
+| `welcome-open` | 未绑定 | 否 | 打开或刷新只读 `*Welcome*`（`welcome-mode`），记录返回 buffer 与 point，回显 `Welcome to zako`。 |
+| `welcome-quit` | welcome `q` | 否 | 回到打开欢迎页前的 buffer 与 point（已消失则回退 `*scratch*`），杀掉 `*Welcome*`，回显 `Quit`。 |
+
 ### 模式命令（`modes.scm` 的 `define-minor-mode` 生成，2 个）
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
@@ -436,6 +444,9 @@
 (doc-open id)                    ; 打开指定手册节点（不压历史）
 (doc-show id push)               ; push 为真时压入返回历史
 (doc-node-text id)               ; 节点正文或 #f
+(welcome-open)                   ; 打开/刷新 *Welcome*；回显 "Welcome to zako"
+(welcome-page-enabled?)          ; 启动时是否打开欢迎页
+(set-welcome-page-enabled! value) ; 设置开关；返回规范化后的布尔值
 ```
 
 `query-replace-all`、`search-*` 都在当前 buffer 的 point 与 `point-region` 内工作；搜索不会跨出当前 region，正则语法错误会抛错。

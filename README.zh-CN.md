@@ -191,6 +191,10 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 配置文件不存在时忽略；加载出错时在 echo area 报告。无终端模式支持用
 `--init FILE` 加载其他 init 文件。
 
+不带文件参数启动时默认打开只读欢迎页 `*Welcome*`，其中列出内置手册、教程和帮助
+入口。想启动后直接停在 `*scratch*`，在用户 init 中加入
+`(set-welcome-page-enabled! #f)`。
+
 打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
 可以改上限，设为 `0` 表示不限制。
 
