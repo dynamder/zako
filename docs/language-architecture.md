@@ -519,7 +519,7 @@ Workspace edit 规则：
 2. 加载 grammar（`Result`）；失败则禁用语法 consumer 并提示，不阻止 LSP。
 3. 编译 query；失败则只禁用对应 consumer。
 4. 注册 consumer 配置（capture→face、indent、injection 映射）。
-5. `LspExtension::poll` 在后台线程自动启动 `auto_start` 为真的 ServerSpec（profile 的 `servers` 为空时回退到 `ZAKO_LSP_COMMAND` 兜底 server；`ZAKO_LSP_AUTOSTART=0` 可关闭）；session 按 `(server, root)` 复用，同一 key 只自动尝试一次，失败可见且不阻塞编辑。
+5. `LspExtension::poll` 在后台线程自动启动 `auto_start` 为真的 ServerSpec（profile 的 `servers` 为空时回退到 `ZAKO_LSP_COMMAND` 兜底 server；全局开关由 Scheme `(set-lsp-auto-start! #f)` 控制，默认开启）；session 按 `(server, root)` 复用，同一 key 只自动尝试一次，失败可见且不阻塞编辑。
 6. 发送 `didOpen`（首次）或 `didChange`；后者经过 250 ms 静默窗口并合并连续更新。
 
 ### 8.2 buffer 语言变化
@@ -690,7 +690,7 @@ Workspace edit 规则：
 | typed consumers | `%folds` / `%textobjects` / `%symbols`；`folds`、`textobjects`、`symbols` query；Scheme 提供 `mark-textobject`、`mark-symbol`、`show-folds`、`show-symbols` |
 | auto-mode 单一来源 | `auto-mode-alist` 按 profile 的 file-types 选择 mode，不再维护第二份后缀表 |
 | LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退 `ZAKO_LSP_COMMAND`/`ZAKO_LSP_ARGS`（默认 `steel-language-server`） |
-| LSP 自动启动与空闲诊断 | `LspExtension::poll` 扫描共享带文件 buffer，后台线程按 `auto_start` 自动启动（`ZAKO_LSP_AUTOSTART=0` 可关闭）；同一 `(server, root)` 手动或自动只尝试一次，`lsp-stop` 取消进行中的启动且不触发重启；`%next-event` 100 ms 空闲 tick 轮询并提交变化帧；`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在 250 ms 静默窗口后合并为最新版本发送 |
+| LSP 自动启动与空闲诊断 | `LspExtension::poll` 扫描共享带文件 buffer，后台线程按 `auto_start` 自动启动（Scheme `set-lsp-auto-start!` / `%lsp-set-auto-start!` 控制总开关，默认开启）；同一 `(server, root)` 手动或自动只尝试一次，`lsp-stop` 取消进行中的启动且不触发重启；`%next-event` 100 ms 空闲 tick 轮询并提交变化帧；`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在 250 ms 静默窗口后合并为最新版本发送 |
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
 | capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental |
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close；窗口路径中的 Windows verbatim 前缀在 URI 转换时剥离 |

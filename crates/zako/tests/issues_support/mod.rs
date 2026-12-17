@@ -24,7 +24,6 @@ pub fn root() -> PathBuf {
 pub fn zako() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_zako"));
     command.current_dir(root());
-    command.env("ZAKO_LSP_AUTOSTART", "0");
     command
 }
 

@@ -210,7 +210,8 @@ Headless modes accept `--init FILE` to load a different init file.
 
 Launching without a file argument opens the read-only `*Welcome*` page, which points to
 the manual, tutorials and help keys. Add `(set-welcome-page-enabled! #f)` to your init
-file to start in `*scratch*` instead.
+file to start in `*scratch*` instead. Language servers auto-start by default; add
+`(set-lsp-auto-start! #f)` to disable that.
 
 Files above 128 MB are refused when opening, with the size and the limit in the error.
 `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.
@@ -224,7 +225,6 @@ Environment variables:
 | `ZAKO_ENDPOINT` | Daemon endpoint; supports `tcp://host:port` in addition to the default local socket or named pipe. |
 | `STEEL_HOME` / `ZAKO_STEEL_HOME` | Steel package directory; defaults to `<data dir>/steel`. |
 | `ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` | Fallback language server command and whitespace-separated arguments when a language profile has no server list. |
-| `ZAKO_LSP_AUTOSTART` | Set to `0`/`false` to disable automatic LSP startup; enabled by default. |
 
 ## Key bindings
 

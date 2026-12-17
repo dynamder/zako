@@ -21,6 +21,12 @@
 (define (lsp-status)
   (message (string-append "LSP: " (%lsp-status))))
 
+(define (lsp-auto-start?)
+  (%lsp-auto-start?))
+
+(define (set-lsp-auto-start! value)
+  (%lsp-set-auto-start! (if value #t #f)))
+
 (define (lsp-capabilities)
   (let ((value (with-handler
                  (lambda (error) (vector "error" (value->string error)))
@@ -140,5 +146,6 @@
                    lsp-show-diagnostics)
 
 (provide
-  lsp-capabilities lsp-configuration lsp-goto-definition lsp-hover lsp-request
-  lsp-show-diagnostics lsp-start lsp-status lsp-stop)
+  lsp-auto-start? lsp-capabilities lsp-configuration lsp-goto-definition lsp-hover
+  lsp-request lsp-show-diagnostics lsp-start lsp-status lsp-stop
+  set-lsp-auto-start!)

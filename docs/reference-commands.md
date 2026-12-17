@@ -359,7 +359,7 @@
 
 ### LSP（`lsp.scm`，8 个）
 
-`lsp.scm` 由 LSP host 扩展在 core 之后加载（`Extension::load` 读取 `lisp/core/lsp.scm`），不在 `init.scm` 的 require 列表中。默认行为是打开匹配文件后后台自动启动 `auto_start` 的 server（可用 `ZAKO_LSP_AUTOSTART=0` 关闭）；编辑停止 250 ms 后才发送 `didChange`，空闲事件循环也会轮询并提交新诊断。
+`lsp.scm` 由 LSP host 扩展在 core 之后加载（`Extension::load` 读取 `lisp/core/lsp.scm`），不在 `init.scm` 的 require 列表中。默认行为是打开匹配文件后后台自动启动 `auto_start` 的 server（可在用户 init 中写 `(set-lsp-auto-start! #f)` 关闭）；编辑停止 250 ms 后才发送 `didChange`，空闲事件循环也会轮询并提交新诊断。
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
 |---|---|---|---|

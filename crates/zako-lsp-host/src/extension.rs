@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,7 @@ pub(crate) struct LspState {
     exit: Mutex<Option<String>>,
     start: Mutex<StartState>,
     start_cond: Condvar,
+    auto_start: AtomicBool,
 }
 
 impl LspState {
@@ -67,7 +69,16 @@ impl LspState {
             exit: Mutex::new(None),
             start: Mutex::new(StartState::default()),
             start_cond: Condvar::new(),
+            auto_start: AtomicBool::new(true),
         }
+    }
+
+    pub(crate) fn auto_start_enabled(&self) -> bool {
+        self.auto_start.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_auto_start(&self, enabled: bool) {
+        self.auto_start.store(enabled, Ordering::SeqCst);
     }
 
     pub(crate) fn mark_attempted(&self, key: &SessionKey) {
@@ -367,16 +378,6 @@ impl Extension for LspExtension {
     }
 }
 
-fn auto_start_enabled() -> bool {
-    match std::env::var("ZAKO_LSP_AUTOSTART") {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "off" | "no"
-        ),
-        Err(_) => true,
-    }
-}
-
 impl LspExtension {
     fn process_completions(&self, editor: &mut Editor, runtime: Option<&Runtime>) -> bool {
         let mut changed = false;
@@ -425,7 +426,7 @@ impl LspExtension {
     }
 
     fn auto_start(&self, editor: &Editor, runtime: Option<&Runtime>) {
-        if !auto_start_enabled() {
+        if !self.state.auto_start_enabled() {
             return;
         }
         let Some(runtime) = runtime else {

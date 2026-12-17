@@ -1,5 +1,7 @@
 ;;; scm-test.scm --- regression tests for scm-mode editing primitives.
 
+(set-lsp-auto-start! #f)
+
 (define *checks* 0)
 
 (define (check name expected actual)

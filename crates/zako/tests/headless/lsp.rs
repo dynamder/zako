@@ -51,7 +51,6 @@ fn lsp_auto_starts_without_manual_start() {
     "#;
     let output = zako()
         .args(["--eval", source])
-        .env("ZAKO_LSP_AUTOSTART", "1")
         .env("ZAKO_LSP_HOME", &home)
         .env("ZAKO_LSP_COMMAND", python)
         .env("ZAKO_LSP_ARGS", "lisp/tests/fixtures/fake-lsp.py")
@@ -65,6 +64,49 @@ fn lsp_auto_starts_without_manual_start() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "auto-ok:3");
     let _ = std::fs::remove_file(&sample);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn lsp_auto_start_can_be_disabled_in_scheme_init() {
+    let Some(python) = python_command() else {
+        eprintln!("skipping LSP auto-start disable: no Python interpreter");
+        return;
+    };
+    let work = root().join("target/lsp-auto-work");
+    std::fs::create_dir_all(&work).expect("create lsp auto work dir");
+    let sample = work.join("disabled.scm");
+    std::fs::write(&sample, "(define x 1)\n(display x)\n").expect("write disabled sample");
+    let init = root().join(format!("target/lsp-auto-off-{}.scm", std::process::id()));
+    std::fs::write(&init, "(set-lsp-auto-start! #f)\n").expect("write lsp init");
+    let home = root().join(format!("target/lsp-home-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let source = r#"
+        (let ((buffer (set-buffer (visit-file "target/lsp-auto-work/disabled.scm"))))
+          (set-auto-mode)
+          (let loop ((left 50))
+            (if (<= left 0)
+                (string-append "auto-off:"
+                               (number->string (%buffer-diagnostics-count buffer)))
+                (begin (%sleep-ms 20) (%redisplay) (loop (- left 1))))))
+    "#;
+    let output = zako()
+        .args(["--eval", source, "--init"])
+        .arg(&init)
+        .env("ZAKO_LSP_HOME", &home)
+        .env("ZAKO_LSP_COMMAND", python)
+        .env("ZAKO_LSP_ARGS", "lisp/tests/fixtures/fake-lsp.py")
+        .output()
+        .expect("run auto-start disabled eval");
+    assert!(
+        output.status.success(),
+        "auto-start disable failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "auto-off:0");
+    let _ = std::fs::remove_file(&sample);
+    let _ = std::fs::remove_file(&init);
     let _ = std::fs::remove_dir_all(&home);
 }
 

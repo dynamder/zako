@@ -419,10 +419,10 @@ fn lsp_auto_start_publishes_diagnostics_while_idle() {
     let envs = vec![
         ("ZAKO_LSP_COMMAND", python.to_string()),
         ("ZAKO_LSP_ARGS", fake),
-        ("ZAKO_LSP_AUTOSTART", "1".to_string()),
         ("ZAKO_LSP_HOME", slash(&base.join("lsp-home"))),
     ];
-    let daemon = TestDaemon::start_with_env(&root(), "lsp-idle", &envs);
+    let daemon =
+        TestDaemon::start_with_init(&root(), "lsp-idle", "(set-lsp-auto-start! #t)\n", &envs);
     let client = connect(&daemon.endpoint, ClientRole::Cli);
     let rel = format!("target/lsp-idle-{}/sample.scm", std::process::id());
     let buffer = eval(

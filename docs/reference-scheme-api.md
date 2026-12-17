@@ -34,7 +34,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 - TUI、`--cli` 以及一次性 `--eval`/`--load`/`--query` 的本地会话若该文件存在会自动加载；`--connect` 不允许 `--init`。
 - `--batch` 只有在显式给出 `--init FILE` 时才加载用户 init，之后加载 batch 脚本。
 - 用户 init 加载失败时回显 `init error: ...` 并写 stderr，会话继续。
-- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。
+- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。LSP 自动启动默认开启；在用户 init 中写 `(set-lsp-auto-start! #f)` 可关闭。
 - 常见 CLI：`--eval SRC`（求值一个表达式并打印结果）、`--load FILE`（可重复，作为一个 `(begin ...)` 求值）、`--cli`（REPL：`:frame`、`:version`、`:eval`、`:quit`，裸行求值）、`--batch FILE`、`--query PATH`（`version`、`snapshot-version`、`frame`、`frame/...`、`buffer/ID/text`）、`--size WxH`、`--json`、`--dump-frame[=text|ansi]`、`--dump-buffer`、`--core DIR`、`--daemon`、`--connect`、`--panic`。`--init FILE` 只适用于 headless 模式（batch 与一次性 eval/load/query）。
 
 ### 求值、加载与通用工具
@@ -390,8 +390,10 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 ## LSP
 
-`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）。默认情况下，共享且带文件的 buffer 在事件边界会被后台自动启动 `auto_start` 的 ServerSpec（profile 的 `servers` 为空时使用兜底 server），由 `ZAKO_LSP_AUTOSTART=0` 可关闭；同一 `(server, root)` 只自动尝试一次。`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在最后一次编辑后等待 250 ms 再以最新版本发送；空闲 tick 会轮询扩展并在模型变化时提交新帧，因此无需额外输入即可看到新诊断。
+`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）。默认情况下，共享且带文件的 buffer 在事件边界会被后台自动启动 `auto_start` 的 ServerSpec（profile 的 `servers` 为空时使用兜底 server）；可用 `(set-lsp-auto-start! #f)` 关闭自动启动，同一 `(server, root)` 只自动尝试一次。`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在最后一次编辑后等待 250 ms 再以最新版本发送；空闲 tick 会轮询扩展并在模型变化时提交新帧，因此无需额外输入即可看到新诊断。
 
+- `(lsp-auto-start?)`：返回是否启用 LSP 自动启动（默认 `#t`）。
+- `(set-lsp-auto-start! value)`：设置是否启用 LSP 自动启动，规范化布尔值并返回设置结果；不停止已启动的会话。
 - `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话（会等待同 key 的自动启动结束并标记为已尝试）；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
 - `(lsp-stop)`：停止所有会话、清空共享诊断并回显 `"LSP: <status>"`；不会触发后续自动重启。
 - `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。

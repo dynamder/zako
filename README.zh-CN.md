@@ -193,7 +193,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 
 不带文件参数启动时默认打开只读欢迎页 `*Welcome*`，其中列出内置手册、教程和帮助
 入口。想启动后直接停在 `*scratch*`，在用户 init 中加入
-`(set-welcome-page-enabled! #f)`。
+`(set-welcome-page-enabled! #f)`。语言服务器默认自动启动；在用户 init 中加入
+`(set-lsp-auto-start! #f)` 可关闭自动启动。
 
 打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
 可以改上限，设为 `0` 表示不限制。
@@ -207,7 +208,6 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 | `ZAKO_ENDPOINT` | daemon 端点；除默认的本地 socket 或 named pipe 外，也支持 `tcp://host:port`。 |
 | `STEEL_HOME` / `ZAKO_STEEL_HOME` | Steel 包目录；默认为 `<数据目录>/steel`。 |
 | `ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` | 语言 profile 未配置 server 时使用的兜底语言服务器命令和以空白分隔的参数。 |
-| `ZAKO_LSP_AUTOSTART` | 设为 `0`/`false` 可关闭 LSP 自动启动；默认开启。 |
 
 ## 默认键位
 

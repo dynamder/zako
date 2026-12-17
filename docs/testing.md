@@ -169,9 +169,13 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 脚本自己的 `target/tests/<case>/lsp.log`，断言直接读这个日志。Rust 测试负责设置
 `ZAKO_TEST_PYTHON` / `ZAKO_TEST_SECRET_*`，没有 Python 时跳过 LSP 用例。
 
-多数测试子进程默认设置 `ZAKO_LSP_AUTOSTART=0`，避免普通脚本打开 `.scm` buffer 时
-意外拉起真实语言服务器；自动启动用例显式覆盖为 `1`（`headless::lsp::lsp_auto_starts_without_manual_start`
-与 `issues_daemon_visibility::lsp_auto_start_publishes_diagnostics_while_idle`）。
+普通测试通过 Scheme 配置关闭自动启动：`lisp/tests/harness.scm`、`core-test.scm`、
+`scm-test.scm` 调用 `(set-lsp-auto-start! #f)`，daemon 与 TUI 测试在隔离配置目录的
+`init.scm` 中写入同样的设置，避免普通脚本打开 `.scm` buffer 时意外拉起真实语言服务器。
+自动启动用例默认开启，或用写有 `(set-lsp-auto-start! #t)` 的 init 显式开启
+（`headless::lsp::lsp_auto_starts_without_manual_start`、
+`headless::lsp::lsp_auto_start_can_be_disabled_in_scheme_init` 与
+`issues_daemon_visibility::lsp_auto_start_publishes_diagnostics_while_idle`）。
 
 ## 3. 异步
 
