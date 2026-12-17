@@ -13,6 +13,7 @@
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "virtuals.scm")
+(require "dish.scm")
 
 (define *running* (box #t))
 (define (running?) (unbox *running*))
@@ -508,9 +509,12 @@
 ;; --- files / buffers ------------------------------------------------------
 
 (define (find-file path)
-  (visit-file path)
-  (set-auto-mode)
-  (message (string-append "Opened " (buffer-name (current-buffer)))))
+  (if (file-directory? (expand-file-name path))
+      (dish-open path)
+      (begin
+        (visit-file path)
+        (set-auto-mode)
+        (message (string-append "Opened " (buffer-name (current-buffer)))))))
 
 (define (find-file-interactive)
   (let ((path (read-from-minibuffer "Find file: " "")))
