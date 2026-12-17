@@ -45,7 +45,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 | OS / 版本                      | Windows 11 25H2, 26200.9711 |
 | 终端 / 版本                      | Wezterm nightly             |
 | 终端字体                         | JetBrainsMonoNL Nerd Font   |
-| `zako --version` 输出          | 0.1.0                       |
+| `zako --version` 输出          | 0.1.1                       |
 | `lisp/core` 来源               | 仓库内 / 与 exe 同目录（L 组）        |
 | 是否装了 `steel-language-server` | 是（K 组）                      |
 
@@ -60,7 +60,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现 `*Welcome*` 欢迎页，列出
     `C-c h i` 手册、`C-c h t` 新手教程、`C-c h s` Steel Scheme 入门、`F1` 帮助
     等文档入口；mode-line 为 ` *Welcome*  Welcome  L1:1  -`；底部提示行
-    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。在用户 init 中写 `(set-welcome-page-enabled! #f)` 后重启，应出现空白 `*scratch*` 且 mode-line 为 ` *scratch*  Scheme  L1:1  -`。
+    `zako 0.1.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。在用户 init 中写 `(set-welcome-page-enabled! #f)` 后重启，应出现空白 `*scratch*` 且 mode-line 为 ` *scratch*  Scheme  L1:1  -`。
   - 实测：
   - 结论：时间对人类不可感知，体感是瞬间
 

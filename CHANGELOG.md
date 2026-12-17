@@ -3,6 +3,25 @@
 Notable changes to zako, newest first. Versions match `Cargo.toml`; a release
 tag is `v<version>`.
 
+## [0.1.1] - 2026-12-18
+
+### Added
+
+- Startup `*Welcome*` page with links to the manual, tutorials and help keys;
+  disable it with `(set-welcome-page-enabled! #f)`.
+- Diagnostics list and navigation: `diagnostics-list` merges LSP diagnostics
+  with tree-sitter syntax errors, and `next-error` / `previous-error` (`M-g n`
+  / `M-g p`) jump through them with staleness checks.
+- LSP servers start automatically in the background for matching files, and
+  diagnostics are displayed while idle without further input. Auto-start is
+  controlled by the Scheme box variable `*lsp-auto-start*`; edits send
+  `didChange` after a 250 ms quiet window with coalesced versions.
+
+### Fixed
+
+- Windows verbatim paths (`\\?\`) are stripped when converting files to LSP
+  URIs, so diagnostics and document sync reach the matching buffer.
+
 ## [0.1.0] - 2026-12-17
 
 First public prototype.

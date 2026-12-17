@@ -22,7 +22,7 @@ zako 希望提供一个 Emacs 风格、对新手友好、便于快速定制，�
 
 ## 当前状态
 
-zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
+zako 当前版本为 0.1.1，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
 平台；macOS 目前尚未测试。
 
 目前可用的功能包括：
@@ -50,15 +50,15 @@ LSP 服务器（默认是 `steel-language-server`）会在 `auto_start` 启用�
 Windows（PowerShell）：
 
 ```powershell
-Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.1.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.1.1-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.1.1-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux：
 
 ```sh
-tar -xzf zako-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.1.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.1.1-x86_64-unknown-linux-gnu/zako
 ```
 
 请把 `lisp/` 放在可执行文件旁边；核心是按可执行文件位置查找的，因此压缩包不需要

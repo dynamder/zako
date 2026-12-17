@@ -24,7 +24,7 @@ are implemented in Scheme under `lisp/core` and can be modified directly.
 
 ## Status
 
-zako is at version 0.1.0 and is under active development. Windows and Linux are
+zako is at version 0.1.1 and is under active development. Windows and Linux are
 supported and tested in CI; macOS is currently untested.
 
 The following functionality is usable today:
@@ -55,15 +55,15 @@ top-level directory named `zako-v<version>-<target>` containing the binary, `lis
 Windows (PowerShell):
 
 ```powershell
-Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.1.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.1.1-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.1.1-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux:
 
 ```sh
-tar -xzf zako-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.1.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.1.1-x86_64-unknown-linux-gnu/zako
 ```
 
 Keep `lisp/` next to the binary; the core is located relative to the executable, so the
