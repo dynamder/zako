@@ -207,6 +207,10 @@ User configuration is loaded from the platform config directory after the core:
 A missing init file is ignored; an error while loading it is reported in the echo area.
 Headless modes accept `--init FILE` to load a different init file.
 
+Launching without a file argument opens the read-only `*Welcome*` page, which points to
+the manual, tutorials and help keys. Add `(set-welcome-page-enabled! #f)` to your init
+file to start in `*scratch*` instead.
+
 Files above 128 MB are refused when opening, with the size and the limit in the error.
 `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.
 

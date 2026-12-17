@@ -2,27 +2,27 @@
 source: crates/zako/tests/tui/main.rs
 expression: tui.screen_text()
 ---
+欢迎使用 zako！
+
+内置文档从这些入口打开：
+  手册          C-c h i（或在本页按 i）
+    完整参考资料：原语、命令、Scheme API、功能指南与实现说明
+  新手教程      C-c h t（或按 t）
+    从打开文件到扩展 zako，按 PageDown/PageUp 翻页
+  Steel Scheme 入门  C-c h s（或按 s）
+    面向没学过 Lisp 的读者，边读边在页内求值
+  帮助总览      F1
+    C-c h f 查命令  C-c h k 查按键  C-c h a 搜命令  C-c h b 键位表
+
+常用操作：
+  C-x C-f 打开文件    C-x b 切换 buffer    M-x 执行命令
+  C-x C-e 在 *scratch* 里求值 Scheme    C-x C-c 退出
+
+内置文档由 docs/ 下的 Markdown 生成；改完运行 cargo xtask docs。
+本页按 q 返回。若不想在启动时看到欢迎页，在用户 init.scm 中写：
+  (set-welcome-page-enabled! #f)
+之后无参数启动会停在 *scratch*。
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
- *scratch*  Scheme  L1:1  -
+ *Welcome*  Welcome  L1:1  -
 zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual

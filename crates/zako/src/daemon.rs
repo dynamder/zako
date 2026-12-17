@@ -40,6 +40,7 @@ pub fn run(core_dir: Option<PathBuf>) -> Result<(), String> {
             core_dir,
             init_file: Some(zako_platform::init_file()),
             load_init: true,
+            run_startup: true,
             cwd: None,
             extensions: crate::extensions(),
             tui_only_quit: true,

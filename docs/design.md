@@ -484,6 +484,7 @@ lisp/
                  buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
                  scm.scm events.scm util.scm vars.scm isearch.scm query-replace.scm
+                 doc.scm welcome.scm
 ```
 
 不用 `mod.rs`，用 `xxx.rs` + `xxx/`。

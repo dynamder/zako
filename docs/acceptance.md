@@ -56,16 +56,17 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 - [x] **A1 首帧内容**
   
-  - 操作：在目标终端运行 `target\release\zako.exe`。
-  - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现空白 `*scratch*`；mode-line 为
-    ` *scratch*  Scheme  L1:1  -`；底部提示行
-    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。
+  - 操作：在目标终端运行 `target\release\zako.exe`（不带文件参数）。
+  - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现 `*Welcome*` 欢迎页，列出
+    `C-c h i` 手册、`C-c h t` 新手教程、`C-c h s` Steel Scheme 入门、`F1` 帮助
+    等文档入口；mode-line 为 ` *Welcome*  Welcome  L1:1  -`；底部提示行
+    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。在用户 init 中写 `(set-welcome-page-enabled! #f)` 后重启，应出现空白 `*scratch*` 且 mode-line 为 ` *scratch*  Scheme  L1:1  -`。
   - 实测：
   - 结论：时间对人类不可感知，体感是瞬间
 
 - [ ] **A2 正常退出 `C-x C-c`**
   
-  - 操作：`*scratch*` 里输入几个字，按 `C-x C-c`。
+  - 操作：在 `*scratch*`（欢迎页按 `q` 返回，或配置关闭欢迎页）里输入几个字，按 `C-x C-c`。
   - 期望：先提示 `Save modified buffers? (y/n)`；直接 Enter 或非 `y`/`n` 回答会提示
     `Quit canceled` 并留在编辑器；回答 `n` 后还要在
     `Discard 1 unsaved buffer (*scratch*)? (y/n)` 输入 `y`（或 `yes`，大小写不敏感）

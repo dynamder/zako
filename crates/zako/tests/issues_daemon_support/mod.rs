@@ -54,6 +54,14 @@ impl TestDaemon {
         Self::start_with_env(cwd, label, &[])
     }
 
+    pub fn start_without_welcome(cwd: &Path, label: &str) -> Self {
+        let config = isolated_home(label).join("config").join("zako");
+        fs::create_dir_all(&config).expect("create issues config dir");
+        fs::write(config.join("init.scm"), "(set-welcome-page-enabled! #f)\n")
+            .expect("write issues init");
+        Self::start_with_env(cwd, label, &[])
+    }
+
     pub fn start_with_env(cwd: &Path, label: &str, envs: &[(&str, String)]) -> Self {
         let logs = root().join("target/issues-logs");
         fs::create_dir_all(&logs).expect("create issues log dir");

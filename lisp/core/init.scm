@@ -22,6 +22,7 @@
 (require "isearch.scm")
 (require "query-replace.scm")
 (require "doc.scm")
+(require "welcome.scm")
 (require "tasks.scm")
 (require "state.scm")
 (require "scm.scm")
@@ -143,5 +144,14 @@
       (scm-mode))
   (refresh-modelines)
   (message (zako-banner)))
+
+(define (zako-startup)
+  (if (and (welcome-page-enabled?)
+           (not (buffer-file-name (current-buffer))))
+      (begin
+        (welcome-open)
+        (refresh-modelines)
+        (message (zako-banner)))
+      #t))
 
 (zako-init)
