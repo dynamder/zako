@@ -36,8 +36,8 @@ zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支
   和若干只做 eval 的 CLI 客户端共享）。
 
 尚未实现：imenu、通用补全、register、矩形操作、多 frame、soft wrap 和鼠标编辑。
-LSP 功能需要外部语言服务器（默认是 `steel-language-server`），并且需要先用
-`M-x lsp-start` 启动。
+LSP 服务器（默认是 `steel-language-server`）会在 `auto_start` 启用时随匹配文件自动
+启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装
 
@@ -207,6 +207,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 | `ZAKO_ENDPOINT` | daemon 端点；除默认的本地 socket 或 named pipe 外，也支持 `tcp://host:port`。 |
 | `STEEL_HOME` / `ZAKO_STEEL_HOME` | Steel 包目录；默认为 `<数据目录>/steel`。 |
 | `ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` | 语言 profile 未配置 server 时使用的兜底语言服务器命令和以空白分隔的参数。 |
+| `ZAKO_LSP_AUTOSTART` | 设为 `0`/`false` 可关闭 LSP 自动启动；默认开启。 |
 
 ## 默认键位
 
@@ -233,7 +234,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `M-x` | 执行命令（支持前缀补全） |
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |
-| `M-.` | 跳到定义（需要先 `M-x lsp-start`） |
+| `M-.` | 跳到定义（匹配文件会自动启动 LSP） |
 | `C-c C-f` | 折叠或展开位置处的代码 |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | 插入 / 虚拟化 / 写回 / 切换 / 删除虚拟内容 |
 | `C-c v n` / `C-c v p` | 下一个 / 上一个虚拟 region |
@@ -250,7 +251,8 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | scm-mode：`C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | 加载当前文件 / check-parens / 匹配括号 / 缩进 region |
 | scm-mode：`C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode：`C-c C-f` | 折叠或展开位置处的代码 |
-| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断计数 |
+| `M-g n` / `M-g p` | 下一条 / 上一条诊断 |
+| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断列表 |
 
 ## 开发
 

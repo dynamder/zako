@@ -6,6 +6,7 @@ use crate::support::{root, zako_binary};
 pub fn zako() -> Command {
     let mut command = Command::new(zako_binary());
     command.current_dir(root());
+    command.env("ZAKO_LSP_AUTOSTART", "0");
     command
 }
 
@@ -93,6 +94,7 @@ pub fn spawn_daemon() -> Daemon {
     let mut child = Command::new(zako_binary())
         .arg("--daemon")
         .env("ZAKO_ENDPOINT", "tcp://127.0.0.1:0")
+        .env("ZAKO_LSP_AUTOSTART", "0")
         .stdout(std::process::Stdio::null())
         .stderr(stderr)
         .spawn()

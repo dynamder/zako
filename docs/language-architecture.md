@@ -323,7 +323,7 @@ pub struct Capture {
 | `capabilities_override` | 追加/覆盖 client capabilities |
 | `features` | 该 server 负责哪些能力（only/except 或显式集合） |
 | `timeout` | 单请求超时 |
-| `auto_start` | 模式激活时是否自动启动 |
+| `auto_start` | 模式激活时是否自动启动（默认 true；`LspExtension::poll` 在后台消费） |
 
 `SessionKey = (server_name, workspace_root)`。多个 buffer、多个 mode 可以共享同一个 session；同一语言可以绑定多个 ServerSpec。
 
@@ -485,10 +485,10 @@ Workspace edit 规则：
 2. `%syntax-ensure` 增量解析；旧 tree/query 结果失效。
 3. `injections` consumer 运行；为嵌入语言建立/更新子 LanguageTree。
 4. 视口内高亮：对主语言和子语言分别跑 `highlights`，合并成 `HighlightRun`。
-5. LSP 文档同步按 version 入队；不阻塞当前帧。
+5. LSP 文档同步按 version 入队；不阻塞当前帧。首次 `didOpen` 立即发送，之后的 `didChange` 在最后一次编辑后 250 ms 无新变更才发送，并把连续更新合并为最新版本。
 6. 缩进只在用户按 Tab/回车或显式命令时按行计算。
 7. textobject/symbol 按命令触发。
-8. 诊断/进度在事件边界泵入。
+8. 诊断/进度在事件边界泵入；`%next-event` 的空闲 100 ms tick 也会 poll 扩展，模型变化时提交新帧，因此空闲时诊断也会出现。
 
 ### 7.2 频率与线程
 
@@ -500,7 +500,7 @@ Workspace edit 规则：
 | indent | 每行/命令 | owner 线程，可回调 Scheme |
 | textobject/fold/symbol | 命令/按需 | owner 线程 |
 | LSP 请求 | 命令 | 后台线程 + task |
-| LSP 通知 | 事件边界 | 传输线程 → 事件泵 |
+| LSP 通知 | 事件边界与空闲 tick | 传输线程 → 事件泵 |
 
 ### 7.3 嵌入语言
 
@@ -519,8 +519,8 @@ Workspace edit 规则：
 2. 加载 grammar（`Result`）；失败则禁用语法 consumer 并提示，不阻止 LSP。
 3. 编译 query；失败则只禁用对应 consumer。
 4. 注册 consumer 配置（capture→face、indent、injection 映射）。
-5. 按 `auto_start` 启动 ServerSpec；session 按 `(server, root)` 复用。
-6. 发送 `didOpen`（首次）或 `didChange`。
+5. `LspExtension::poll` 在后台线程自动启动 `auto_start` 为真的 ServerSpec（profile 的 `servers` 为空时回退到 `ZAKO_LSP_COMMAND` 兜底 server；`ZAKO_LSP_AUTOSTART=0` 可关闭）；session 按 `(server, root)` 复用，同一 key 只自动尝试一次，失败可见且不阻塞编辑。
+6. 发送 `didOpen`（首次）或 `didChange`；后者经过 250 ms 静默窗口并合并连续更新。
 
 ### 8.2 buffer 语言变化
 
@@ -539,8 +539,8 @@ Workspace edit 规则：
 ### 8.4 server 退出/崩溃
 
 - Rust 标记 session 状态，清空该 server 的诊断（或标记 stale）。
-- 投递事件；Scheme 决定提示、重启、或保持停止。
-- 不自动无限重启；重启策略带退避/次数上限。
+- 投递事件；echo/`lsp-status` 报告退出原因并清除该 source 的诊断。
+- 不自动重启：自动启动按 `(server, root)` 只尝试一次；需要重启时显式 `lsp-start`。重启/退避策略仍待补。
 
 ### 8.5 配置变更
 
@@ -689,10 +689,11 @@ Workspace edit 规则：
 | injection 语言别名 | 按 profile id → `define-language-alias` 显式别名 → `lsp_language_id` 解析 |
 | typed consumers | `%folds` / `%textobjects` / `%symbols`；`folds`、`textobjects`、`symbols` query；Scheme 提供 `mark-textobject`、`mark-symbol`、`show-folds`、`show-symbols` |
 | auto-mode 单一来源 | `auto-mode-alist` 按 profile 的 file-types 选择 mode，不再维护第二份后缀表 |
-| LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退环境变量 |
+| LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退 `ZAKO_LSP_COMMAND`/`ZAKO_LSP_ARGS`（默认 `steel-language-server`） |
+| LSP 自动启动与空闲诊断 | `LspExtension::poll` 扫描共享带文件 buffer，后台线程按 `auto_start` 自动启动（`ZAKO_LSP_AUTOSTART=0` 可关闭）；同一 `(server, root)` 手动或自动只尝试一次，`lsp-stop` 取消进行中的启动且不触发重启；`%next-event` 100 ms 空闲 tick 轮询并提交变化帧；`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在 250 ms 静默窗口后合并为最新版本发送 |
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
 | capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental |
-| 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close |
+| 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close；窗口路径中的 Windows verbatim 前缀在 URI 转换时剥离 |
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 以 typed `ServerRequestId` 交给 host，应用 `changes` / `documentChanges` 文本编辑后回包；文件操作暂拒绝；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存；`%buffer-diagnostics` 暴露完整 display 行；`diagnostics.scm` 合并 LSP 诊断与 tree-sitter 语法错误，提供诊断列表 `*Diagnostics*`、`next-error`/`previous-error` 与版本校验跳转 |
 | LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
@@ -701,7 +702,7 @@ Workspace edit 规则：
 | workspace edit | `workspace/applyEdit` 作为 typed request 交给 host；支持 `changes`/`documentChanges` 文本编辑，后台加载目标文件，版本不符或文件操作则回失败 |
 | workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
-| 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、workspace/applyEdit、didSave/didClose、多来源诊断 |
+| 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、workspace/applyEdit、didSave/didClose、多来源诊断、无手动启动的自动启动、空闲 tick 发布诊断与 250 ms 空闲去抖合并 |
 
 ## 14. 调研参考
 

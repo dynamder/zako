@@ -404,6 +404,59 @@ fn issue_57_size_applies_to_batch_and_cli() {
 }
 
 #[test]
+fn lsp_auto_start_publishes_diagnostics_while_idle() {
+    let Some(python) = test_python() else {
+        return;
+    };
+    let base = root()
+        .join("target")
+        .join(format!("lsp-idle-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).expect("create idle fixture dir");
+    let sample = base.join("sample.scm");
+    fs::write(&sample, "(define x 1)\n(display x)\n").expect("write idle sample");
+    let fake = slash(&root().join("lisp/tests/fixtures/fake-lsp.py"));
+    let envs = vec![
+        ("ZAKO_LSP_COMMAND", python.to_string()),
+        ("ZAKO_LSP_ARGS", fake),
+        ("ZAKO_LSP_AUTOSTART", "1".to_string()),
+        ("ZAKO_LSP_HOME", slash(&base.join("lsp-home"))),
+    ];
+    let daemon = TestDaemon::start_with_env(&root(), "lsp-idle", &envs);
+    let client = connect(&daemon.endpoint, ClientRole::Cli);
+    let rel = format!("target/lsp-idle-{}/sample.scm", std::process::id());
+    let buffer = eval(
+        &client,
+        1,
+        &format!("(begin (set-buffer (visit-file \"{rel}\")) (set-auto-mode) (%current-buffer))"),
+    );
+    let version = |client: &std::sync::Arc<zako_protocol::RemoteClient>, id: u64| {
+        client.send(ClientMessage::Query {
+            id,
+            query: Query::SnapshotVersion,
+        });
+        match recv_reply(client, id) {
+            QueryResult::Text(text) => text.trim().parse::<u64>().expect("snapshot version"),
+            other => panic!("unexpected snapshot reply: {other:?}"),
+        }
+    };
+    let before = version(&client, 2);
+    std::thread::sleep(Duration::from_millis(1500));
+    let after = version(&client, 3);
+    assert!(
+        after > before,
+        "idle loop did not commit an updated frame: {before} -> {after}"
+    );
+    let count = eval(
+        &client,
+        4,
+        &format!("(%buffer-diagnostics-count {})", buffer.trim()),
+    );
+    assert_eq!(count.trim(), "3");
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
 fn lsp_primitives_reject_invisible_private_buffers_with_the_same_error() {
     let Some(python) = test_python() else {
         return;

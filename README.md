@@ -39,8 +39,9 @@ The following functionality is usable today:
   shared by a TUI and eval-only CLI clients.
 
 Not yet implemented: imenu, general completion, registers, rectangle operations,
-multiple frames, soft wrap, and mouse-driven editing. LSP features require a language
-server (by default `steel-language-server`) and must be started with `M-x lsp-start`.
+multiple frames, soft wrap, and mouse-driven editing. LSP servers (by default
+`steel-language-server`) start automatically for matching files when `auto_start` is
+enabled; document diagnostics are sent after 250 ms of edit inactivity.
 
 ## Installation
 
@@ -223,6 +224,7 @@ Environment variables:
 | `ZAKO_ENDPOINT` | Daemon endpoint; supports `tcp://host:port` in addition to the default local socket or named pipe. |
 | `STEEL_HOME` / `ZAKO_STEEL_HOME` | Steel package directory; defaults to `<data dir>/steel`. |
 | `ZAKO_LSP_COMMAND` / `ZAKO_LSP_ARGS` | Fallback language server command and whitespace-separated arguments when a language profile has no server list. |
+| `ZAKO_LSP_AUTOSTART` | Set to `0`/`false` to disable automatic LSP startup; enabled by default. |
 
 ## Key bindings
 
@@ -249,7 +251,7 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | `M-x` | run command (prefix completion) |
 | `C-g` (`Esc`) | cancel prefix / interrupt |
 | `C-x C-e` | eval-last-sexp |
-| `M-.` | go to definition (start LSP with `M-x lsp-start` first) |
+| `M-.` | go to definition (LSP starts automatically for matching files) |
 | `C-c C-f` | fold or unfold at point |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | insert / virtualize / realize / toggle / delete virtual content |
 | `C-c v n` / `C-c v p` | next / previous virtual region |
@@ -266,7 +268,8 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | scm-mode: `C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | load file / check parens / match paren / indent region |
 | scm-mode: `C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode: `C-c C-f` | fold or unfold at point |
-| scm-mode: `C-c C-h` / `C-c C-d` | LSP hover / diagnostic count |
+| `M-g n` / `M-g p` | next / previous diagnostic |
+| scm-mode: `C-c C-h` / `C-c C-d` | LSP hover / diagnostics list |
 
 ## Development
 

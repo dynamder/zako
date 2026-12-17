@@ -1,19 +1,21 @@
 //! The extension object: session registry, event pumping and status.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::json;
 use steel::steel_vm::engine::Engine;
 use zako_core::ids::BufferId;
 use zako_core::{BufferVisibility, Editor};
+use zako_lang::profile::ServerSpec;
 use zako_lisp::{Extension, Runtime};
 use zako_lsp::Event;
 
-use crate::native;
-use crate::session::{Session, apply_diagnostics, path_to_uri, uri_to_path};
+use crate::native::{self, fallback_server, workspace_root};
+use crate::session::{Session, apply_diagnostics, path_to_uri, same_file, uri_to_path};
 use crate::workspace_edit;
 
 pub(crate) type SessionKey = (String, PathBuf);
@@ -27,6 +29,24 @@ pub(crate) struct Binding {
     pub lsp_language_id: String,
 }
 
+#[derive(Clone)]
+struct AutoStartCompletion {
+    buffer: BufferId,
+    profile_id: String,
+    lsp_language_id: String,
+    key: SessionKey,
+    server: String,
+    result: Result<(), String>,
+}
+
+#[derive(Default)]
+struct StartState {
+    attempted: HashSet<SessionKey>,
+    starting: HashSet<SessionKey>,
+    completions: Vec<AutoStartCompletion>,
+    epoch: u64,
+}
+
 pub(crate) struct LspState {
     sessions: Mutex<HashMap<SessionKey, Arc<Session>>>,
     bindings: Mutex<HashMap<BufferId, Vec<Binding>>>,
@@ -34,6 +54,8 @@ pub(crate) struct LspState {
     /// Why the most recent session ended, kept until the next start/stop so
     /// `lsp-status` does not silently fall back to `off`.
     exit: Mutex<Option<String>>,
+    start: Mutex<StartState>,
+    start_cond: Condvar,
 }
 
 impl LspState {
@@ -43,7 +65,69 @@ impl LspState {
             bindings: Mutex::new(HashMap::new()),
             status: Mutex::new("off".to_string()),
             exit: Mutex::new(None),
+            start: Mutex::new(StartState::default()),
+            start_cond: Condvar::new(),
         }
+    }
+
+    pub(crate) fn mark_attempted(&self, key: &SessionKey) {
+        self.start.lock().attempted.insert(key.clone());
+    }
+
+    fn begin_auto_start(&self, key: &SessionKey) -> Option<u64> {
+        let mut start = self.start.lock();
+        if start.attempted.contains(key) || start.starting.contains(key) {
+            return None;
+        }
+        start.attempted.insert(key.clone());
+        start.starting.insert(key.clone());
+        Some(start.epoch)
+    }
+
+    pub(crate) fn wait_until_started(&self, key: &SessionKey, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut start = self.start.lock();
+        while start.starting.contains(key) {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            self.start_cond.wait_for(&mut start, deadline - now);
+        }
+    }
+
+    fn take_completions(&self) -> Vec<AutoStartCompletion> {
+        std::mem::take(&mut self.start.lock().completions)
+    }
+
+    fn finish_auto_start(
+        &self,
+        mut completion: AutoStartCompletion,
+        started_epoch: u64,
+        result: Result<Session, String>,
+    ) {
+        let mut start = self.start.lock();
+        let report = match result {
+            Ok(session) if start.epoch == started_epoch => {
+                let mut sessions = self.sessions.lock();
+                sessions
+                    .entry(completion.key.clone())
+                    .or_insert_with(|| Arc::new(session));
+                completion.result = Ok(());
+                true
+            }
+            Ok(_) => false,
+            Err(reason) if start.epoch == started_epoch => {
+                completion.result = Err(reason);
+                true
+            }
+            Err(_) => false,
+        };
+        start.starting.remove(&completion.key);
+        if report {
+            start.completions.push(completion);
+        }
+        self.start_cond.notify_all();
     }
 
     pub(crate) fn session(&self, key: &SessionKey) -> Option<Arc<Session>> {
@@ -126,6 +210,12 @@ impl LspState {
     }
 
     pub(crate) fn stop_all(&self) {
+        {
+            let mut start = self.start.lock();
+            start.epoch += 1;
+            start.completions.clear();
+            self.start_cond.notify_all();
+        }
         for session in self.sessions.lock().values() {
             session.close_documents();
         }
@@ -174,92 +264,102 @@ impl Extension for LspExtension {
         zako_lisp::engine::load_file(engine, &path)
     }
 
-    fn poll(&self, editor: &mut Editor) {
-        let sessions = self.state.sessions();
-        if sessions.is_empty() {
-            return;
-        }
+    fn poll(&self, editor: &mut Editor) -> bool {
         let runtime = self.runtime.lock().upgrade();
-        for session in &sessions {
-            let (events, _logs, exited) = session.drain();
-            for event in events {
-                match event {
-                    Event::Notification { method, params } => match method.as_str() {
-                        "textDocument/publishDiagnostics" => apply_diagnostics(
-                            editor,
-                            &params,
-                            session.capabilities.encoding,
-                            &session.name,
-                        ),
-                        "window/showMessage" => {
-                            if let Some(message) = params.get("message").and_then(|m| m.as_str()) {
-                                editor.chrome.echo = Some(message.to_string());
+        let mut changed = self.process_completions(editor, runtime.as_deref());
+        self.auto_start(editor, runtime.as_deref());
+        let sessions = self.state.sessions();
+        if !sessions.is_empty() {
+            for session in &sessions {
+                let (events, _logs, exited) = session.drain();
+                for event in events {
+                    match event {
+                        Event::Notification { method, params } => match method.as_str() {
+                            "textDocument/publishDiagnostics" => {
+                                apply_diagnostics(
+                                    editor,
+                                    &params,
+                                    session.capabilities.encoding,
+                                    &session.name,
+                                );
+                                changed = true;
                             }
-                        }
-                        _ => {}
-                    },
-                    Event::Request { id, method, params } => {
-                        if method == "workspace/applyEdit" {
-                            match workspace_edit::apply(
-                                editor,
-                                session.capabilities.encoding,
-                                &session.root,
-                                &params,
-                            ) {
-                                Ok(files) => {
-                                    editor.chrome.echo =
-                                        Some(format!("LSP: applied edit to {files} file(s)"));
-                                    let _ = session.respond(&id, json!({ "applied": true }));
-                                }
-                                Err(reason) => {
-                                    editor.chrome.echo =
-                                        Some(format!("LSP: edit not applied: {reason}"));
-                                    let _ = session.respond(
-                                        &id,
-                                        json!({ "applied": false, "failureReason": reason }),
-                                    );
+                            "window/showMessage" => {
+                                if let Some(message) =
+                                    params.get("message").and_then(|m| m.as_str())
+                                {
+                                    editor.chrome.echo = Some(message.to_string());
+                                    changed = true;
                                 }
                             }
-                        } else {
-                            let _ = session.respond_error(&id, -32601, "method not found");
+                            _ => {}
+                        },
+                        Event::Request { id, method, params } => {
+                            if method == "workspace/applyEdit" {
+                                match workspace_edit::apply(
+                                    editor,
+                                    session.capabilities.encoding,
+                                    &session.root,
+                                    &params,
+                                ) {
+                                    Ok(files) => {
+                                        editor.chrome.echo =
+                                            Some(format!("LSP: applied edit to {files} file(s)"));
+                                        let _ = session.respond(&id, json!({ "applied": true }));
+                                    }
+                                    Err(reason) => {
+                                        editor.chrome.echo =
+                                            Some(format!("LSP: edit not applied: {reason}"));
+                                        let _ = session.respond(
+                                            &id,
+                                            json!({ "applied": false, "failureReason": reason }),
+                                        );
+                                    }
+                                }
+                                changed = true;
+                            } else {
+                                let _ = session.respond_error(&id, -32601, "method not found");
+                            }
                         }
+                        Event::Log(_) | Event::Exited(_) => {}
                     }
-                    Event::Log(_) | Event::Exited(_) => {}
+                }
+                if let Some(reason) = exited {
+                    let key = (session.name.clone(), session.root.clone());
+                    self.state.remove_session(&key);
+                    let mut message = format!("LSP: {} exited ({reason})", session.name);
+                    if let Some(line) = session.recent_logs().last() {
+                        message.push_str(&format!("; last: {line}"));
+                    }
+                    editor.chrome.echo = Some(message.clone());
+                    self.state.set_exit(message);
+                    for (_, buffer) in editor.buffers_mut() {
+                        if buffer.visibility != BufferVisibility::Shared {
+                            continue;
+                        }
+                        buffer.diagnostics.retain(|diagnostic| {
+                            diagnostic.source.as_deref() != Some(&session.name)
+                        });
+                    }
+                    changed = true;
                 }
             }
-            if let Some(reason) = exited {
-                let key = (session.name.clone(), session.root.clone());
-                self.state.remove_session(&key);
-                let mut message = format!("LSP: {} exited ({reason})", session.name);
-                if let Some(line) = session.recent_logs().last() {
-                    message.push_str(&format!("; last: {line}"));
-                }
-                editor.chrome.echo = Some(message.clone());
-                self.state.set_exit(message);
-                for (_, buffer) in editor.buffers_mut() {
-                    if buffer.visibility != BufferVisibility::Shared {
-                        continue;
-                    }
-                    buffer
-                        .diagnostics
-                        .retain(|diagnostic| diagnostic.source.as_deref() != Some(&session.name));
-                }
+
+            self.detach_stale_languages(editor, runtime.as_deref());
+            self.close_vanished_documents(editor, &sessions);
+            self.adopt_buffers(editor, runtime.as_deref());
+            self.sync_buffers(editor, &sessions);
+
+            let live = self.state.sessions();
+            if let Some(session) = live.first() {
+                self.state.set_status(format!(
+                    "{} ({})",
+                    session.name,
+                    session.capabilities.encoding.as_str()
+                ));
             }
         }
-
-        self.detach_stale_languages(editor, runtime.as_deref());
-        self.close_vanished_documents(editor, &sessions);
-        self.adopt_buffers(editor, runtime.as_deref());
-        self.sync_buffers(editor, &sessions);
-
-        let live = self.state.sessions();
-        if let Some(session) = live.first() {
-            self.state.set_status(format!(
-                "{} ({})",
-                session.name,
-                session.capabilities.encoding.as_str()
-            ));
-        }
+        changed
     }
 
     fn status(&self) -> Option<String> {
@@ -267,7 +367,131 @@ impl Extension for LspExtension {
     }
 }
 
+fn auto_start_enabled() -> bool {
+    match std::env::var("ZAKO_LSP_AUTOSTART") {
+        Ok(value) => !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
+        Err(_) => true,
+    }
+}
+
 impl LspExtension {
+    fn process_completions(&self, editor: &mut Editor, runtime: Option<&Runtime>) -> bool {
+        let mut changed = false;
+        for completion in self.state.take_completions() {
+            match completion.result {
+                Ok(()) => {
+                    let Some(session) = self.state.session(&completion.key) else {
+                        continue;
+                    };
+                    let matches_profile = |buffer: &zako_core::Buffer| {
+                        buffer.visibility == BufferVisibility::Shared
+                            && Self::language_of(runtime, buffer).as_deref()
+                                == Some(completion.profile_id.as_str())
+                    };
+                    let target = editor
+                        .buffer(completion.buffer)
+                        .ok()
+                        .filter(|buffer| matches_profile(buffer))
+                        .map(|_| completion.buffer)
+                        .or_else(|| {
+                            editor
+                                .buffers()
+                                .find_map(|(id, buffer)| matches_profile(buffer).then_some(id))
+                        });
+                    if let Some(id) = target {
+                        self.state.register(
+                            id,
+                            completion.profile_id,
+                            completion.lsp_language_id,
+                            session,
+                        );
+                    }
+                }
+                Err(reason) => {
+                    if self.state.session(&completion.key).is_some() {
+                        continue;
+                    }
+                    let message = format!("LSP: error: {}: {reason}", completion.server);
+                    editor.chrome.echo = Some(message.clone());
+                    self.state.set_exit(message);
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    fn auto_start(&self, editor: &Editor, runtime: Option<&Runtime>) {
+        if !auto_start_enabled() {
+            return;
+        }
+        let Some(runtime) = runtime else {
+            return;
+        };
+        let root = workspace_root(&runtime.cwd);
+        let globals = runtime.globals();
+        let mut candidates: Vec<(BufferId, String, String, ServerSpec, SessionKey)> = Vec::new();
+        for (id, buffer) in editor.buffers() {
+            if buffer.visibility != BufferVisibility::Shared || buffer.file.is_none() {
+                continue;
+            }
+            let Some(profile) = runtime.profile_for_buffer(buffer) else {
+                continue;
+            };
+            let mut specs = profile.servers.clone();
+            if specs.is_empty() {
+                specs.push(fallback_server(&profile.lsp_language_id));
+            }
+            for spec in specs {
+                if !spec.auto_start {
+                    continue;
+                }
+                let key = (spec.name.clone(), root.clone());
+                if self.state.session(&key).is_some() {
+                    continue;
+                }
+                let lsp_language_id = spec
+                    .language_id
+                    .clone()
+                    .unwrap_or_else(|| profile.lsp_language_id.clone());
+                candidates.push((id, profile.id.clone(), lsp_language_id, spec, key));
+            }
+        }
+        for (buffer, profile_id, lsp_language_id, spec, key) in candidates {
+            let Some(epoch) = self.state.begin_auto_start(&key) else {
+                continue;
+            };
+            let completion = AutoStartCompletion {
+                buffer,
+                profile_id,
+                lsp_language_id,
+                key,
+                server: spec.name.clone(),
+                result: Ok(()),
+            };
+            let state = self.state.clone();
+            let thread_completion = completion.clone();
+            let thread_root = root.clone();
+            let thread_globals = globals.clone();
+            let spawned = std::thread::Builder::new()
+                .name("zako-lsp-start".to_string())
+                .spawn(move || {
+                    let result = Session::start(&spec, &thread_root, &thread_globals);
+                    state.finish_auto_start(thread_completion, epoch, result);
+                });
+            if let Err(error) = spawned {
+                self.state.finish_auto_start(
+                    completion,
+                    epoch,
+                    Err(format!("cannot spawn auto-start thread: {error}")),
+                );
+            }
+        }
+    }
+
     fn language_of(runtime: Option<&Runtime>, buffer: &zako_core::Buffer) -> Option<String> {
         runtime
             .and_then(|runtime| runtime.profile_for_buffer(buffer))
@@ -372,7 +596,10 @@ impl LspExtension {
                 };
                 let open = editor.buffers().any(|(_, buffer)| {
                     buffer.visibility == BufferVisibility::Shared
-                        && buffer.file.as_deref() == Some(path.as_path())
+                        && buffer
+                            .file
+                            .as_deref()
+                            .is_some_and(|file| same_file(file, &path))
                 });
                 if !open {
                     session.queue_close(&uri);
@@ -394,13 +621,15 @@ impl LspExtension {
             let Some(path) = buffer.file.as_ref() else {
                 continue;
             };
-            let uri = path_to_uri(path);
-            let version = buffer.source_version;
-            let text = buffer.source_text();
-            let modified = buffer.modified;
-            updates.push((uri, version, text, modified, entries));
+            updates.push((
+                id,
+                path_to_uri(path),
+                buffer.source_version,
+                buffer.modified,
+                entries,
+            ));
         }
-        for (uri, version, text, modified, entries) in updates {
+        for (id, uri, version, modified, entries) in updates {
             for binding in entries {
                 let Some(session) = sessions
                     .iter()
@@ -408,9 +637,19 @@ impl LspExtension {
                 else {
                     continue;
                 };
-                session.queue_update(&uri, &binding.lsp_language_id, version, || text.clone());
+                session.queue_update(&uri, &binding.lsp_language_id, version, || {
+                    editor
+                        .buffer(id)
+                        .map(|buffer| buffer.source_text())
+                        .unwrap_or_default()
+                });
                 if !modified {
-                    session.queue_save(&uri, version, || text.clone());
+                    session.queue_save(&uri, version, || {
+                        editor
+                            .buffer(id)
+                            .map(|buffer| buffer.source_text())
+                            .unwrap_or_default()
+                    });
                 }
             }
         }

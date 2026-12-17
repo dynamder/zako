@@ -216,7 +216,7 @@ fn symbol_row(symbol: &Symbol) -> SteelVal {
 /// The editor's workspace is the directory zako was started in. Inside a git
 /// checkout it is the nearest ancestor containing `.git`, which may be a file
 /// for worktrees and submodules.
-fn workspace_root(cwd: &Path) -> PathBuf {
+pub(crate) fn workspace_root(cwd: &Path) -> PathBuf {
     let mut dir = cwd;
     loop {
         if dir.join(".git").exists() {
@@ -229,7 +229,7 @@ fn workspace_root(cwd: &Path) -> PathBuf {
     }
 }
 
-fn fallback_server(lsp_language_id: &str) -> ServerSpec {
+pub(crate) fn fallback_server(lsp_language_id: &str) -> ServerSpec {
     let command =
         std::env::var("ZAKO_LSP_COMMAND").unwrap_or_else(|_| "steel-language-server".to_string());
     let args: Vec<String> = std::env::var("ZAKO_LSP_ARGS")
@@ -272,6 +272,11 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                     spec.language_id = Some(profile.lsp_language_id.clone());
                 }
                 let key: SessionKey = (spec.name.clone(), root.clone());
+                state.mark_attempted(&key);
+                state.wait_until_started(
+                    &key,
+                    std::time::Duration::from_millis(spec.timeout_ms.saturating_add(5000)),
+                );
                 if let Some(session) = state.session(&key) {
                     state.register(
                         id,

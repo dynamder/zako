@@ -39,7 +39,8 @@ pub fn isolate(command: &mut Command, label: &str) {
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("LOCALAPPDATA", home.join("data"))
         .env("XDG_DATA_HOME", home.join("data"))
-        .env("STEEL_HOME", root().join("target/steel-home"));
+        .env("STEEL_HOME", root().join("target/steel-home"))
+        .env("ZAKO_LSP_AUTOSTART", "0");
 }
 
 pub struct TestDaemon {

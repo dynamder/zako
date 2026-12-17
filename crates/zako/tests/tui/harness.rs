@@ -50,6 +50,7 @@ impl TestEnv {
         command
             .current_dir(root())
             .env("ZAKO_ENDPOINT", &self.endpoint)
+            .env("ZAKO_LSP_AUTOSTART", "0")
             .env_remove("NO_COLOR");
         for (key, value) in self.isolated_paths() {
             command.env(key, value);
@@ -59,6 +60,7 @@ impl TestEnv {
     fn configure_pty(&self, command: &mut CommandBuilder) {
         command.cwd(root());
         command.env("ZAKO_ENDPOINT", &self.endpoint);
+        command.env("ZAKO_LSP_AUTOSTART", "0");
         command.env_remove("NO_COLOR");
         for (key, value) in self.isolated_paths() {
             command.env(key, value);

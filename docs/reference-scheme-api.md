@@ -390,10 +390,10 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 ## LSP
 
-`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）：
+`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）。默认情况下，共享且带文件的 buffer 在事件边界会被后台自动启动 `auto_start` 的 ServerSpec（profile 的 `servers` 为空时使用兜底 server），由 `ZAKO_LSP_AUTOSTART=0` 可关闭；同一 `(server, root)` 只自动尝试一次。`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在最后一次编辑后等待 250 ms 再以最新版本发送；空闲 tick 会轮询扩展并在模型变化时提交新帧，因此无需额外输入即可看到新诊断。
 
-- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
-- `(lsp-stop)`：停止会话并回显 `"LSP: <status>"`。
+- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话（会等待同 key 的自动启动结束并标记为已尝试）；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
+- `(lsp-stop)`：停止所有会话、清空共享诊断并回显 `"LSP: <status>"`；不会触发后续自动重启。
 - `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。
 - `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... folding=..."`；出错时回显错误文本。
 - `(lsp-configuration section)`：向 server 查询 `workspace/configuration` 的指定 section（支持点路径，如 `"steel.diagnostics"`）；返回 JSON 字符串；捕获错误时回显 `"LSP: ..."` 并返回 `#f`。
@@ -467,7 +467,7 @@ pub trait Extension: Send + Sync {
     fn name(&self) -> &'static str;
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
     fn load(&self, _engine: &mut Engine, _core_dir: &Path) -> Result<(), String> { Ok(()) }
-    fn poll(&self, _editor: &mut Editor) {}
+    fn poll(&self, _editor: &mut Editor) -> bool { false }
     fn status(&self) -> Option<String> { None }
 }
 
@@ -477,7 +477,7 @@ pub type Extensions = Arc<[Arc<dyn Extension>]>;
 - `name`：稳定扩展名，用于 `%extension-status` 与 `zako-state` 的 `lsp.status` 查询，也用于 `load` 失败时的错误前缀。
 - `register`：在 core 加载前调用，向 Steel `Engine` 注册本扩展的原语（此时 `native::register` 已注册完编辑器原语）；可保存 `Arc<Runtime>` 的弱引用供 `poll` 使用。当前 `LspExtension` 在此注册 `%lsp-*` 与 `%task-spawn-lsp`。
 - `load`：在 core 加载之后调用，用 `core_dir` 找到并加载扩展自己的 Scheme 层（`LspExtension` 加载 `core_dir/lsp.scm`）；返回 `Err(message)` 时运行时把 `"extension <name>: <message>"` 写入 echo 与 stderr 但继续启动。
-- `poll`：在事件边界被调用（`%next-event` 阻塞前以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、状态更新）；绝不在绘制/纯 view 阶段做 I/O。
+- `poll`：在事件边界被调用（`%next-event` 阻塞前、`%next-event` 等待循环的空闲 tick 以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、自动启动、状态更新）；返回 `#t` 表示可见模型变化，空闲 tick 据此提交新帧；绝不在绘制/纯 view 阶段做 I/O。
 - `status`：返回扩展状态字符串，`None` 表示无状态；`%extension-status name` 把它暴露给 Scheme（无状态返回 `#f`）。
 
 ### Host 扩展接线
@@ -490,7 +490,7 @@ pub(crate) fn extensions() -> zako_lisp::Extensions {
 }
 ```
 
-该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)`。
+该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界与空闲 tick 调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)` 并返回是否有扩展报告可见变化。
 
 ### 添加原生原语
 

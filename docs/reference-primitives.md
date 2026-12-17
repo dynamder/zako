@@ -325,12 +325,14 @@ LSP 原语由 `LspExtension::register`（`crates/zako-lsp-host/src/extension.rs`
 
 - 带 `buffer` 参数的 `%lsp-*` 原语要求该 buffer 对当前 viewer 可见且是共享 buffer，否则报 `no such buffer`；私有 context buffer 对它们一律不可见。`%lsp-stop` 和 `%lsp-status` 不接受 buffer，作用于整个扩展状态。
 - 除 `%lsp-start`、`%lsp-stop`、`%lsp-status` 外，每个 `%lsp-*` 原语都要求该 buffer 已绑定到活动的 LSP 会话，否则报 `no language server`。`%lsp-start` 建立绑定；`LspExtension::poll` 会在事件边界把同语言的其他共享 buffer 绑定到已有会话，并负责文档同步、写入诊断和处理 `workspace/applyEdit`。
+- 自动启动：`ZAKO_LSP_AUTOSTART` 未设为假值时（默认开启），`LspExtension::poll` 会扫描共享、带文件且能解析出 profile 的 buffer，在后台线程为 `auto_start` 为真的 ServerSpec 启动会话；profile 的 `servers` 为空时使用兜底 `default` server。同一 `(server, root)` 只尝试一次，手动 `%lsp-start`/`%lsp-stop` 后不会自动重试或重启，失败在 echo 与 `%lsp-status` 中可见。
+- 空转与诊断延迟：`%next-event` 每 100 ms 的空闲 tick 会轮询扩展，扩展报告可见模型变化时提交新帧，因此空闲时也能收到并显示 LSP 通知。`didOpen`/`didSave`/`didClose` 立即发送；`didChange` 在最后一次编辑后等待 250 ms 静默窗口再发送，并把同一 URI 的连续更新合并为最新版本。
 - 位置参数是 display char 索引，发请求前会按协商的 position encoding（`utf-8`、`utf-16` 或 `utf-32`，默认 `utf-16`）从 source 投影转换；带位置请求要求 buffer 有关联文件（否则 `buffer has no file`）且位置位于 real 文本（否则 `point is not in real text`）。返回的范围会通过 `display_of_source_clamped` 转回 display 坐标。同步请求可能阻塞到会话请求超时（`ServerSpec.timeout-ms`，默认 3000ms），请求错误和超时作为 Scheme 错误抛出。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
-| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根是会话 cwd 向上最近的含 `.git`（文件或目录均可）的祖先，否则为 cwd。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
-| `(%lsp-stop) => string` | 停止所有 LSP 会话：对每个会话发送已打开文档的 `didClose`，清空会话与 buffer 绑定、清除上次退出信息并把状态置为 `"off"`；同时清空所有共享 buffer 上的 diagnostics（私有 context 不动）。返回 `"off"`。 |
+| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根是会话 cwd 向上最近的含 `.git`（文件或目录均可）的祖先，否则为 cwd。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；若同一 key 的后台自动启动仍在进行会先等待其结束，并记录该 key 为已尝试（之后 `%lsp-stop` 不会触发自动重启）。每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
+| `(%lsp-stop) => string` | 停止所有 LSP 会话：对每个会话发送已打开文档的 `didClose`，清空会话与 buffer 绑定、清除上次退出信息并把状态置为 `"off"`；同时清空所有共享 buffer 上的 diagnostics（私有 context 不动），并使进行中的后台自动启动在完成后丢弃。已尝试的自动启动 key 保持记录，不会在后续 poll 中自动重启。返回 `"off"`。 |
 | `(%lsp-status) => string` | 返回扩展状态文本。没有活动会话时返回上次退出消息（若有）或当前状态（初始为 `"off"`）；有活动会话时返回状态字符串，并在末尾以 `\n  ` 前缀附加每个会话最近的 server stderr 日志。不需要 buffer 参数。 |
 | `(%lsp-hover buffer position) => string` | 要求共享可见 buffer、活动会话、关联文件，且 display 位置 position 位于 real 文本。同步发送 `textDocument/hover` 请求；把结果 `contents` 解析为文本（字符串；或对象的 `value`；或数组各项递归拼接并用换行连接），无法解析或没有内容时返回 `""`。忽略本地 hover capability 检查，由服务器响应；请求失败或超时抛错。 |
 | `(%lsp-definition buffer position) => #(buffer-id start end) 或 #()` | 要求共享可见 buffer、活动会话、关联文件，且 position 位于 real 文本。同步发送 `textDocument/definition`；从响应的第一个 Location、Location[] 或 LocationLink[] 取得目标。目标 URI 必须解析为工作区根内已存在的普通文件，否则返回 `#()`。找到目标时，优先复用正在访问该文件的共享 buffer（并切换选中 window 显示它），否则打开并聚焦该文件；把目标 source 位置按协商编码转回并 clamp 到 display，返回目标 buffer 的 `#(buffer-id start end)`（display char 范围）。请求或打开文件出错抛错；没有结果返回 `#()`。 |
@@ -368,9 +370,9 @@ pub trait Extension: Send + Sync {
     fn name(&self) -> &'static str;
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
     fn load(&self, engine: &mut Engine, core_dir: &Path) -> Result<(), String>;
-    fn poll(&self, editor: &mut Editor);
+    fn poll(&self, editor: &mut Editor) -> bool;
     fn status(&self) -> Option<String>;
 }
 ```
 
-`register` 在 core 之前注册扩展自己的 native；`load` 在 core 之后加载扩展的 Scheme 层，失败只写入 echo 区；`poll` 只在 `%next-event` 和 `%redisplay` 的事件边界调用，不应在视图构建中执行 I/O；`status` 供 `%extension-status` 查询。当前随核心发布的扩展是 `LspExtension`：它在 `register` 中注册上一节列出的 13 个 LSP 原语，并在 `load` 中加载 `lisp/core/lsp.scm`。
+`register` 在 core 之前注册扩展自己的 native；`load` 在 core 之后加载扩展的 Scheme 层，失败只写入 echo 区；`poll` 只在 `%next-event`、`%next-event` 空闲 tick 和 `%redisplay` 的事件边界调用，返回真表示可见模型变化（空闲 tick 会提交新帧），不应在视图构建中执行 I/O；`status` 供 `%extension-status` 查询。当前随核心发布的扩展是 `LspExtension`：它在 `register` 中注册上一节列出的 13 个 LSP 原语，并在 `load` 中加载 `lisp/core/lsp.scm`。

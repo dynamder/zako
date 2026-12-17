@@ -905,12 +905,15 @@ impl Runtime {
     }
 
     /// Drain extension I/O and let each service update the model. This is an
-    /// event-pump concern: `view` and `commit` stay I/O-free.
-    pub fn poll_extensions(&self) {
+    /// event-pump concern: `view` and `commit` stay I/O-free. Returns true when
+    /// an extension changed the visible model.
+    pub fn poll_extensions(&self) -> bool {
         let mut editor = self.editor.lock();
+        let mut changed = false;
         for extension in self.extensions.iter() {
-            extension.poll(&mut editor);
+            changed |= extension.poll(&mut editor);
         }
+        changed
     }
 
     /// Normalize the model before a frame is built. This is the only phase
