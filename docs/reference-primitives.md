@@ -33,6 +33,7 @@
 | `(%set-mode-name! id name) => void` | 直接设置 buffer 的 `mode_name` 字符串；不校验名字、不发 hook、不触发 redisplay。 |
 | `(%set-buffer-language! id language) => void` | 设置 buffer 的 language profile ID；`""` 表示清除。同时清掉缓存的 `highlight` 与 `diagnostics`。不校验 profile 是否存在（解析时按显式 ID 或路径推断）。 |
 | `(%buffer-modified? id) => bool` | 返回 `modified` 标志。 |
+| `(%buffer-version id) => integer` | 返回 buffer 的 display 版本号；source 编辑、virtual 变更与保存都会递增。 |
 | `(%set-buffer-modified! id flag) => void` | 直接设置 `modified`；不改 `version`、不记 undo。 |
 | `(%buffer-read-only? id) => bool` | source 是否不可写；`read-only` 和 `locked` 模式都返回 `#t`。 |
 | `(%buffer-edit-mode id) => string` | 返回 `"writable"`、`"read-only"` 或 `"locked"`。 |
@@ -277,6 +278,7 @@
 | `(%symbols buffer) => vector` | 运行 `symbols` query，返回 `#(name kind start end selection-start selection-end)` 的向量（display 范围；没有 name capture 时 selection 两项为 `-1`）。 |
 | `(%symbol-at buffer position) => #(name kind start end) 或 #()` | 在包含 display 位置 position 的 symbol 中选 source 范围最小者，返回其 `#(name kind start end)`（display 范围）；没有返回 `#()`；position 必须位于 real 文本。 |
 | `(%syntax-errors buffer) => vector` | 把 tree-sitter 的 ERROR/MISSING 节点转成 `#(start end severity message source)` 的向量；范围为 display 坐标，severity 为 `1`，source 为 `"tree-sitter"`。没有 profile 返回空。 |
+| `(%buffer-diagnostics buffer) => vector` | 返回挂在 buffer 上的 diagnostics 行 `#(start end severity message source code)` 的向量；范围为 display 坐标，空 source/code 为 `""`；按 start、severity、source、message、end 排序。落在 Replace 隐藏文本内的位置按 `display_of_source_clamped` 映射到替身起点。要求共享可见 buffer。 |
 | `(%buffer-diagnostics-count buffer) => integer` | 返回挂在 buffer 上的 diagnostics 数量（由 LSP 等写入；`%set-buffer-language!` 会清空；tree-sitter 语法错误不存入该列表）。 |
 | `(%language-health) => vector` | 返回按 key 排序的 `#(key message)` 错误列表（language:consumer → message），包含解析、查询、注入和高亮 consumer 的错误。 |
 | `(%language-profiles) => vector` | 返回所有已注册 profile 的 ID 字符串向量（含内置 `scheme`，同 ID 注册会替换原位）。 |

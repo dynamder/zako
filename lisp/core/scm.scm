@@ -542,7 +542,7 @@
 (define-key scm-mode-map (kbd "C-c C-s") 'mark-symbol)
 (define-key scm-mode-map (kbd "C-c C-f") 'fold-toggle)
 (define-key scm-mode-map (kbd "C-c C-h") 'lsp-hover)
-(define-key scm-mode-map (kbd "C-c C-d") 'lsp-show-diagnostics)
+(define-key scm-mode-map (kbd "C-c C-d") 'diagnostics-list)
 
 ;; --- registration and mode hook -----------------------------------------
 

@@ -7,6 +7,7 @@
 (require "messages.scm")
 (require "buffer.scm")
 (require "languages.scm")
+(require "diagnostics.scm")
 
 (define (lsp-start)
   (let ((status (with-handler
@@ -89,8 +90,7 @@
         (else (message (string-append "LSP error: " (vector-ref result 2))))))))
 
 (define (lsp-show-diagnostics)
-  (message (string-append "Diagnostics: "
-                          (number->string (%buffer-diagnostics-count (current-buffer))))))
+  (diagnostics-list))
 
 ;; LSP-first sources for the generic fold/symbol consumers. Returning #f lets
 ;; languages.scm fall back to its tree-sitter source.
@@ -136,7 +136,7 @@
 (register-command! 'lsp-request "Send a generic LSP request (method, JSON params)." lsp-request)
 (register-command! 'lsp-goto-definition "Jump to the definition at point." lsp-goto-definition)
 (register-command! 'lsp-hover "Show hover information at point." lsp-hover)
-(register-command! 'lsp-show-diagnostics "Show the diagnostic count for this buffer."
+(register-command! 'lsp-show-diagnostics "Show diagnostics for this buffer."
                    lsp-show-diagnostics)
 
 (provide

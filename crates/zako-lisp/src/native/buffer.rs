@@ -285,6 +285,12 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             Ok(rt.editor.lock().buffer(id).map_err(core_err)?.modified)
         }
     });
+    prim(engine, &rt, "%buffer-version", |rt| {
+        move |id: i64| -> Result<usize, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            Ok(rt.editor.lock().buffer(id).map_err(core_err)?.version as usize)
+        }
+    });
     prim(engine, &rt, "%buffer-mode-name", |rt| {
         move |id: i64| -> Result<String, SteelErr> {
             let id = visible_buffer_id(&rt, id)?;

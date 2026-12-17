@@ -356,6 +356,7 @@ pub struct Capture {
 - `%folds`/`%symbols` 只描述 tree-sitter 来源；`languages.scm` 的 `folds`/`symbols`/`symbol-at` 先尝试 LSP source hook，hook 未安装、能力不支持或请求失败时回退 tree-sitter，失败信息可见。
 - 不提供“按节点名分支”的原语（如 `%is-list`、`%is-string`）。
 - query 编译失败返回错误；同一个 query 失败只提示一次，并禁用对应 consumer。
+- 诊断事实原语：`%syntax-errors` 返回 tree-sitter `ERROR`/`MISSING` 行，`%buffer-diagnostics` 返回挂在 `Buffer.diagnostics` 上的完整行 `#(start end severity message source code)`（display 坐标、排序稳定）；`%buffer-version` 暴露 display 版本号。tree-sitter 语法错误不写入 `Buffer.diagnostics`，由 `diagnostics.scm` 在 Scheme 层与 LSP 诊断合并。
 
 ### 5.2 LSP
 
@@ -459,7 +460,7 @@ Workspace edit 规则：
 - **symbol**：LSP documentSymbol 优先还是 tags query；如何映射 kind。
 
 当前 fold/symbol 的仲裁：`languages.scm` 默认用 tree-sitter，`lsp.scm` 在扩展加载时安装 LSP source hook；server 支持对应能力时先取 LSP，缺少会话/能力或请求失败则回退。
-- **diagnostic**：LSP 诊断与 TS 语法错误的合并、severity 映射。
+- **diagnostic**：`diagnostics.scm` 合并 `%buffer-diagnostics` 与 `%syntax-errors`，按 display 坐标排序并提供 `*Diagnostics*` 列表、`next-error`/`previous-error`（`M-g n`/`M-g p`）与带版本校验的跳转；tree-sitter 语法错误不写入 `Buffer.diagnostics`，`%buffer-set-diagnostics!` 尚未实现。
 
 当前 typed consumer 的 query 协议（不是固定枚举，query 作者可扩展对象/kind）：
 
@@ -693,7 +694,7 @@ Workspace edit 规则：
 | capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental |
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close |
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 以 typed `ServerRequestId` 交给 host，应用 `changes` / `documentChanges` 文本编辑后回包；文件操作暂拒绝；string id 正确回显 |
-| diagnostics 合并 | 按来源替换，多个 server 的诊断共存 |
+| diagnostics 合并 | 按来源替换，多个 server 的诊断共存；`%buffer-diagnostics` 暴露完整 display 行；`diagnostics.scm` 合并 LSP 诊断与 tree-sitter 语法错误，提供诊断列表 `*Diagnostics*`、`next-error`/`previous-error` 与版本校验跳转 |
 | LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
 | LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
 | 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group |

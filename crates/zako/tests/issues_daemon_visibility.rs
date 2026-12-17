@@ -146,6 +146,11 @@ fn issue_24_private_buffer_is_invisible_through_every_primitive() {
             format!("(%buffer-diagnostics-count {secret})"),
         ),
         (
+            "%buffer-diagnostics",
+            format!("(%buffer-diagnostics {secret})"),
+        ),
+        ("%buffer-version", format!("(%buffer-version {secret})")),
+        (
             "%set-mode-name!",
             format!("(%set-mode-name! {secret} \"PWNED\")"),
         ),

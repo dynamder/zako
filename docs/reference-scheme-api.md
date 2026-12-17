@@ -284,7 +284,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(%define-face name fg bg bold italic underline dim)` → face id（用户 face 从 8 开始；`name` 已存在则重定义）。颜色接受颜色名（`black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`gray`/`grey`、`dark-gray`/`dark-grey`、`light-red`/`light-green`/`light-yellow`/`light-blue`/`light-magenta`/`light-cyan`、`white`）或 `#RRGGBB`；`""`、`default`、`none` 表示不设置（背景同理）。未知颜色名或畸形十六进制抛 `"invalid colour: ..."`。
 - `(%face-id name)` → id；未知 face 抛 `"unknown face: ..."`。
 - `(%overlay-add buffer start end face-name)` → overlay id；范围越界或未知 face 抛错。`(%overlay-remove buffer id)` → 是否移除（幂等，未知/已移除返回 `#f`）；`(%overlay-clear buffer)` 清空该 buffer 的 overlay。Overlay 是临时显示装饰，不改变文本；`set-buffer-text!` 会清空 overlay。
-- `(%buffer-diagnostics-count buffer)` 返回诊断数，`lsp-show-diagnostics` 使用它。
+- `(%buffer-diagnostics buffer)` 返回挂在 buffer 上的诊断行 `#(start end severity message source code)`（display 坐标，按 start/severity/source/message/end 排序）；`(%buffer-diagnostics-count buffer)` 返回诊断数。`diagnostics.scm` 把前者与 `%syntax-errors` 合并成统一诊断列表；`(%buffer-version buffer)` 用于列表跳转前的陈旧检查。
 
 ### 显示选项
 
@@ -377,6 +377,17 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 底层查询入口 `%query-run` 对当前 buffer 执行任意命名 query，返回 `#(pattern captures metadata)` 行，capture 行是 `#(name kind start end)`；其它 `%language-*`、`%tree-*`、`%parse-partial-sexp`、`%scan-sexps`、`%defun-bounds` 等原语详见[原语参考](reference-primitives.md)。`scm-mode` 用 `%set-buffer-language!` 把 buffer 绑定到 `"scheme"`；`*lsp-*` 源由 LSP host 管理。
 
+## 诊断
+
+`diagnostics.scm` 提供语言无关的诊断列表与跳转（不按语言分支）：
+
+- `(diagnostics-for-buffer buffer)`：合并 `(%buffer-diagnostics buffer)` 与 `(%syntax-errors buffer)`（语法错误 source 为 `"tree-sitter"`），返回按 start、severity、source、message、end 排序的条目列表；内部条目形状为 `(buffer version start end severity message source code)`。`%syntax-errors` 失败时不丢弃已有诊断，错误文本由 `diagnostics-list` 附带回显。
+- `(diagnostics-list)`：打开或刷新只读 `*Diagnostics*`（`diagnostics-list-mode`），每行一条诊断，格式 `<buffer>:<line>:<col>: <severity>: <message>[ [source code]]`（消息内换行替换为空格），回显 `Diagnostics: N`；空列表显示 `No diagnostics`。从源 buffer 打开时记录返回 buffer/point；从列表调用时刷新原来源 buffer；来源 buffer 消失时回显 `Diagnostics source buffer is gone`。
+- `(next-error)` / `(previous-error)`：源 buffer 中按 point 前后跳到最近诊断并环绕；在 `*Diagnostics*` 中按当前行跳到下一条/上一条；跳转前校验来源 buffer 存在且 `(%buffer-version buffer)` 与列表记录一致（否则回显 `Diagnostics are stale; run diagnostics-list again` 并留在原处），成功后回显 `Diagnostic: <severity>: <message>`；无诊断回显 `No diagnostics`。
+- `(diagnostics-goto)`：跳到列表当前行对应诊断；无对应条目回显 `No diagnostic here`；非列表 buffer 回显 `Not in diagnostics list`。
+- `(diagnostics-quit)`：回到打开列表前的 buffer/point（不存在则回退 `*scratch*`），回显 `Quit`。
+- 严重级别名称：1 `error`、2 `warning`、3 `info`、4 `hint`，其余 `diagnostic`。
+
 ## LSP
 
 `lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）：
@@ -389,7 +400,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
 - `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
-- `(lsp-show-diagnostics)`：回显 `"Diagnostics: N"`。
+- `(lsp-show-diagnostics)`：兼容入口，调用 `(diagnostics-list)` 打开当前 buffer 的诊断列表。
 - 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
 - LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
 

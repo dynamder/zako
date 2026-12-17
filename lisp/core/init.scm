@@ -14,6 +14,7 @@
 (require "files.scm")
 (require "modes.scm")
 (require "languages.scm")
+(require "diagnostics.scm")
 (require "fold.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
@@ -113,6 +114,10 @@
   (define-key global-map (kbd "C-M-r") 'isearch-backward-regexp)
   (define-key global-map (kbd "M-%") 'query-replace)
   (define-key global-map (kbd "C-M-%") 'query-replace-regexp)
+
+  ;; Diagnostics
+  (define-key global-map (kbd "M-g n") 'next-error)
+  (define-key global-map (kbd "M-g p") 'previous-error)
 
   ;; Misc
   (define-key global-map (kbd "C-c C-f") 'fold-toggle)
