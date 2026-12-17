@@ -211,7 +211,7 @@ Headless modes accept `--init FILE` to load a different init file.
 Launching without a file argument opens the read-only `*Welcome*` page, which points to
 the manual, tutorials and help keys. Add `(set-welcome-page-enabled! #f)` to your init
 file to start in `*scratch*` instead. Language servers auto-start by default; add
-`(set-lsp-auto-start! #f)` to disable that.
+`(set-box! *lsp-auto-start* #f)` to disable that.
 
 Files above 128 MB are refused when opening, with the size and the limit in the error.
 `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.

@@ -1,7 +1,8 @@
 ;;; core-test.scm --- headless smoke tests for the Scheme core.
 ;;; Run with: target/debug/zako.exe --batch lisp/tests/core-test.scm
 
-(set-lsp-auto-start! #f)
+(set-box! *lsp-auto-start* #f)
+(run-hooks 'after-init-hook)
 
 (define *checks* 0)
 

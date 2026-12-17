@@ -1,7 +1,8 @@
 ;;; harness.scm --- assertions and key input for CLI-driven tests.
 ;;; Loaded by a test script that runs under `zako --load FILE`.
 
-(set-lsp-auto-start! #f)
+(set-box! *lsp-auto-start* #f)
+(run-hooks 'after-init-hook)
 
 (define *checks* 0)
 

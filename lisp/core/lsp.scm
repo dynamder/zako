@@ -4,10 +4,19 @@
 
 (require "util.scm")
 (require "vars.scm")
+(require "hooks.scm")
 (require "messages.scm")
 (require "buffer.scm")
 (require "languages.scm")
 (require "diagnostics.scm")
+
+(define *lsp-auto-start* (box #t))
+(add-hook 'after-init-hook
+          (lambda () (%lsp-set-auto-start! (if (unbox *lsp-auto-start*) #t #f))))
+(add-hook 'before-event-hook
+          (lambda () (%lsp-set-auto-start! (if (unbox *lsp-auto-start*) #t #f))))
+(add-hook 'after-change-major-mode-hook
+          (lambda () (%lsp-set-auto-start! (if (unbox *lsp-auto-start*) #t #f))))
 
 (define (lsp-start)
   (let ((status (with-handler
@@ -20,12 +29,6 @@
 
 (define (lsp-status)
   (message (string-append "LSP: " (%lsp-status))))
-
-(define (lsp-auto-start?)
-  (%lsp-auto-start?))
-
-(define (set-lsp-auto-start! value)
-  (%lsp-set-auto-start! (if value #t #f)))
 
 (define (lsp-capabilities)
   (let ((value (with-handler
@@ -146,6 +149,5 @@
                    lsp-show-diagnostics)
 
 (provide
-  lsp-auto-start? lsp-capabilities lsp-configuration lsp-goto-definition lsp-hover
-  lsp-request lsp-show-diagnostics lsp-start lsp-status lsp-stop
-  set-lsp-auto-start!)
+  *lsp-auto-start* lsp-capabilities lsp-configuration lsp-goto-definition lsp-hover
+  lsp-request lsp-show-diagnostics lsp-start lsp-status lsp-stop)

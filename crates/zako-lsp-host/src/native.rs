@@ -342,11 +342,6 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         let state = status_state.clone();
         move || -> String { state.status_text() }
     });
-    let auto_start_state = state.clone();
-    prim(engine, &rt, "%lsp-auto-start?", move |_rt| {
-        let state = auto_start_state.clone();
-        move || -> bool { state.auto_start_enabled() }
-    });
     let set_auto_start_state = state.clone();
     prim(engine, &rt, "%lsp-set-auto-start!", move |_rt| {
         let state = set_auto_start_state.clone();

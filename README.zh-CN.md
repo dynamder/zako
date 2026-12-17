@@ -194,7 +194,7 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 不带文件参数启动时默认打开只读欢迎页 `*Welcome*`，其中列出内置手册、教程和帮助
 入口。想启动后直接停在 `*scratch*`，在用户 init 中加入
 `(set-welcome-page-enabled! #f)`。语言服务器默认自动启动；在用户 init 中加入
-`(set-lsp-auto-start! #f)` 可关闭自动启动。
+`(set-box! *lsp-auto-start* #f)` 可关闭自动启动。
 
 打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
 可以改上限，设为 `0` 表示不限制。

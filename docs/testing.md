@@ -170,10 +170,10 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 `ZAKO_TEST_PYTHON` / `ZAKO_TEST_SECRET_*`，没有 Python 时跳过 LSP 用例。
 
 普通测试通过 Scheme 配置关闭自动启动：`lisp/tests/harness.scm`、`core-test.scm`、
-`scm-test.scm` 调用 `(set-lsp-auto-start! #f)`，daemon 与 TUI 测试在隔离配置目录的
-`init.scm` 中写入同样的设置，避免普通脚本打开 `.scm` buffer 时意外拉起真实语言服务器。
-自动启动用例默认开启，或用写有 `(set-lsp-auto-start! #t)` 的 init 显式开启
-（`headless::lsp::lsp_auto_starts_without_manual_start`、
+`scm-test.scm` 设置 `(set-box! *lsp-auto-start* #f)` 并运行 `after-init-hook`，daemon 与
+TUI 测试在隔离配置目录的 `init.scm` 中写入同样的 `set-box!`，避免普通脚本打开 `.scm`
+buffer 时意外拉起真实语言服务器。自动启动用例默认开启，或显式写入
+`(set-box! *lsp-auto-start* #t)`（`headless::lsp::lsp_auto_starts_without_manual_start`、
 `headless::lsp::lsp_auto_start_can_be_disabled_in_scheme_init` 与
 `issues_daemon_visibility::lsp_auto_start_publishes_diagnostics_while_idle`）。
 

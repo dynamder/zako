@@ -1,10 +1,11 @@
-;;; lsp-auto-start-setting --- the Scheme-level auto-start switch.
+;;; lsp-auto-start-setting --- the Scheme-level auto-start box.
 
 (test-start "lsp-auto-start-setting")
 
-(set-lsp-auto-start! #f)
-(check "auto start disabled" #f (lsp-auto-start?))
-(check "setter normalizes true" #t (set-lsp-auto-start! 1))
-(check "auto start enabled" #t (lsp-auto-start?))
-(check "setter normalizes false" #f (set-lsp-auto-start! #f))
-(check "auto start disabled again" #f (lsp-auto-start?))
+(check "harness disabled auto start" #f (unbox *lsp-auto-start*))
+(set-box! *lsp-auto-start* #t)
+(check "auto start can be enabled" #t (unbox *lsp-auto-start*))
+(run-hooks 'after-init-hook)
+(set-box! *lsp-auto-start* #f)
+(run-hooks 'after-init-hook)
+(check "auto start stays disabled" #f (unbox *lsp-auto-start*))

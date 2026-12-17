@@ -78,7 +78,7 @@ fn lsp_auto_start_can_be_disabled_in_scheme_init() {
     let sample = work.join("disabled.scm");
     std::fs::write(&sample, "(define x 1)\n(display x)\n").expect("write disabled sample");
     let init = root().join(format!("target/lsp-auto-off-{}.scm", std::process::id()));
-    std::fs::write(&init, "(set-lsp-auto-start! #f)\n").expect("write lsp init");
+    std::fs::write(&init, "(set-box! *lsp-auto-start* #f)\n").expect("write lsp init");
     let home = root().join(format!("target/lsp-home-off-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     let source = r#"
