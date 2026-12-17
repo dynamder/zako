@@ -160,13 +160,13 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 ```rust
 fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
 fn load(&self, engine: &mut Engine, core_dir: &Path) -> Result<(), String>;
-fn poll(&self, editor: &mut Editor);
+fn poll(&self, editor: &mut Editor) -> bool;
 fn status(&self) -> Option<String>;
 ```
 
 - `register` 在 core 之前注册 native；
 - `load` 在 core 之后加载扩展自己的 Scheme 层，失败只在 echo area 报错，不阻止会话；
-- `poll` 只在 `%next-event` 的事件边界调用，`view`/`commit` 不碰 I/O；
+- `poll` 只在 `%next-event` 的事件边界（含空闲 tick）与 `%redisplay` 调用，返回是否改变了可见模型以便提交新帧；`view`/`commit` 不碰 I/O；
 - `status` 供 `(zako-state)` 一类通用观测使用。
 
 LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载

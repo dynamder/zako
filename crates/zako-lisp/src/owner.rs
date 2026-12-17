@@ -202,6 +202,11 @@ fn owner_main(channels: OwnerChannels, options: OwnerOptions) -> Result<(), Stri
         eprintln!("zako: init error in {}:\n{error}", path.display());
     }
 
+    if let Err(error) = engine::run_hook(&mut engine, "after-init-hook") {
+        runtime.set_echo(Some(format!("init hook error: {error}")), true);
+        eprintln!("zako: init hook error: {error}");
+    }
+
     if options.run_startup
         && let Err(error) = engine.call_function_by_name_with_args("zako-startup", vec![])
     {
@@ -314,6 +319,11 @@ fn run_headless_inner(options: HeadlessOptions) -> Result<HeadlessOutcome, Strin
 {error}",
             path.display()
         );
+    }
+
+    if let Err(error) = engine::run_hook(&mut engine, "after-init-hook") {
+        runtime.set_echo(Some(format!("init hook error: {error}")), true);
+        eprintln!("zako: init hook error: {error}");
     }
 
     engine::load_file(&mut engine, &script)?;

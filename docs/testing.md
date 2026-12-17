@@ -169,13 +169,21 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 脚本自己的 `target/tests/<case>/lsp.log`，断言直接读这个日志。Rust 测试负责设置
 `ZAKO_TEST_PYTHON` / `ZAKO_TEST_SECRET_*`，没有 Python 时跳过 LSP 用例。
 
+普通测试通过 Scheme 配置关闭自动启动：`lisp/tests/harness.scm`、`core-test.scm`、
+`scm-test.scm` 设置 `(set-box! *lsp-auto-start* #f)` 并运行 `after-init-hook`，daemon 与
+TUI 测试在隔离配置目录的 `init.scm` 中写入同样的 `set-box!`，避免普通脚本打开 `.scm`
+buffer 时意外拉起真实语言服务器。自动启动用例默认开启，或显式写入
+`(set-box! *lsp-auto-start* #t)`（`headless::lsp::lsp_auto_starts_without_manual_start`、
+`headless::lsp::lsp_auto_start_can_be_disabled_in_scheme_init` 与
+`issues_daemon_visibility::lsp_auto_start_publishes_diagnostics_while_idle`）。
+
 ## 3. 异步
 
 `%next-event` 的顺序：
 
 1. 已到达的 async 事件先返回；
 2. 再处理 client mailbox；
-3. 都没有就阻塞等待，100 ms tick 检查 quit。
+3. 都没有就阻塞等待；100 ms tick 检查 quit、轮询扩展（自动启动/文档同步/LSP 通知），扩展报告模型变化时提交新帧。
 
 `session/eval-barriers.scm` 直接调用 `%next-event` + `dispatch-async!`
 验证顺序；不需要按键，也不需要 `sleep` 的固定窗口。

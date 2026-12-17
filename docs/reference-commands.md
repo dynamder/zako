@@ -181,6 +181,7 @@
 | 搜索 | `C-s` / `C-r` | `isearch-forward` / `isearch-backward` |
 | 搜索 | `C-M-s` / `C-M-r` | `isearch-forward-regexp` / `isearch-backward-regexp` |
 | 替换 | `M-%` / `C-M-%` | `query-replace` / `query-replace-regexp` |
+| 诊断 | `M-g n` / `M-g p` | `next-error` / `previous-error` |
 | 杂项 | `C-c C-f` | `fold-toggle` |
 | 杂项 | `M-x` | `execute-extended-command` |
 | 杂项 | `M-.` | `lsp-goto-definition` |
@@ -205,7 +206,7 @@
 | `C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | `load-current-file` / `check-parens` / `match-paren` / `indent-region` |
 | `C-c C-t` / `C-c C-s` | `mark-textobject` / `mark-symbol` |
 | `C-c C-f` | `fold-toggle` |
-| `C-c C-h` / `C-c C-d` | `lsp-hover` / `lsp-show-diagnostics` |
+| `C-c C-h` / `C-c C-d` | `lsp-hover` / `diagnostics-list` |
 
 ### `doc-mode-map`、`help-mode-map` 与 `tutorial-mode-map`（`doc.scm`）
 
@@ -213,6 +214,7 @@
 - `help-mode-map`：`q` `doc-quit`、`?` `help-for-help`。
 - `tutorial-mode-map`：`PageDown`、`M-n` `tutorial-next`；`PageUp`、`M-p` `tutorial-prev`；`C-c q` `tutorial-quit`；其余键使用全局编辑 map。
 - `welcome-mode-map`（`welcome.scm`）：`i` `doc-open-manual`、`t` `tutorial-open`、`s` `scheme-tutorial-open`、`?` `help-for-help`、`q` `welcome-quit`。
+- `diagnostics-list-mode-map`（`diagnostics.scm`）：`Enter` `diagnostics-goto`、`n` `next-error`、`p` `previous-error`、`g` `diagnostics-list`、`q` `diagnostics-quit`。
 
 ## 命令列表
 
@@ -345,20 +347,30 @@
 | `show-folds` | 未绑定 | 否 | 回显 `Folds: N`。 |
 | `show-symbols` | 未绑定 | 否 | 回显 `Symbols: N`。 |
 
-### LSP（`lsp.scm`，8 个）
-
-`lsp.scm` 由 LSP host 扩展在 core 之后加载（`Extension::load` 读取 `lisp/core/lsp.scm`），不在 `init.scm` 的 require 列表中。
+### 诊断（`diagnostics.scm`，5 个）
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
 |---|---|---|---|
-| `lsp-start` | 未绑定 | 否 | 为当前 buffer 启动/复用对应语言 server；回显 `LSP: <status>`，失败回显 `LSP: error: ...`。 |
-| `lsp-stop` | 未绑定 | 否 | 停止语言服务；回显 `LSP: <status>`。 |
+| `diagnostics-list` | scm `C-c C-d`、diagnostics-list `g` | 否 | 合并当前 buffer 的 `Buffer.diagnostics` 与 tree-sitter 语法错误，显示在只读 `*Diagnostics*`（`diagnostics-list-mode`），回显 `Diagnostics: N`；已在列表时刷新原来源 buffer；`%syntax-errors` 失败时保留已有诊断并在回显中附带 `(syntax: ...)`；来源 buffer 消失回显 `Diagnostics source buffer is gone`。 |
+| `next-error` | 全局 `M-g n`、diagnostics-list `n` | 否 | 源 buffer 中跳到 point 之后最近一条诊断（末尾环绕到首条）；列表中跳到当前行之后的下一条；回显 `Diagnostic: <severity>: <message>`；无诊断回显 `No diagnostics`；来源 buffer 已变化时回显 `Diagnostics are stale; run diagnostics-list again`。 |
+| `previous-error` | 全局 `M-g p`、diagnostics-list `p` | 否 | 源 buffer 中跳到 point 之前最近一条诊断（开头环绕到末条）；列表中跳到当前行之前的上一行；其余提示同上。 |
+| `diagnostics-goto` | diagnostics-list `Enter` | 否 | 跳到列表当前行对应的诊断；没有对应条目回显 `No diagnostic here`；非诊断列表 buffer 回显 `Not in diagnostics list`。 |
+| `diagnostics-quit` | diagnostics-list `q` | 否 | 回到打开诊断列表前的 buffer 与 point（已消失则回退 `*scratch*`），回显 `Quit`。 |
+
+### LSP（`lsp.scm`，8 个）
+
+`lsp.scm` 由 LSP host 扩展在 core 之后加载（`Extension::load` 读取 `lisp/core/lsp.scm`），不在 `init.scm` 的 require 列表中。默认行为是打开匹配文件后后台自动启动 `auto_start` 的 server（可在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 关闭）；编辑停止 250 ms 后才发送 `didChange`，空闲事件循环也会轮询并提交新诊断。
+
+| 命令 | 默认键位 | 交互/提示 | 行为 |
+|---|---|---|---|
+| `lsp-start` | 未绑定 | 否 | 为当前 buffer 启动/复用对应语言 server；回显 `LSP: <status>`，失败回显 `LSP: error: ...`。默认情况下匹配文件会自动启动，此命令用于手动启动、等待进行中的自动启动或重试失败项。 |
+| `lsp-stop` | 未绑定 | 否 | 停止全部语言服务并回显 `LSP: <status>`；已尝试的自动启动 key 会被记录，后续不会自动重启。 |
 | `lsp-status` | 未绑定 | 否 | 显示当前 LSP 状态文本。 |
 | `lsp-capabilities` | 未绑定 | 否 | 回显协商能力：`encoding=... save=... hover=... definition=... symbols=... folding=...`；出错时回显错误。 |
 | `lsp-request` | 未绑定 | 否（函数带两个参数） | `(lsp-request method params)` 发送通用请求并等待任务结果，回显结果或错误，返回结果向量。 |
 | `lsp-goto-definition` | 全局 `M-.` | 否 | 在后台任务中请求定义并等待；成功切换 buffer、设置 auto-mode、跳到位置并回显 `Definition`；`No definition`、`Definition cancelled` 或 `LSP error: ...`。 |
 | `lsp-hover` | scm `C-c C-h` | 否 | 等待 hover 结果并回显文本；空文本回显 `No hover information`，取消/错误有对应消息。 |
-| `lsp-show-diagnostics` | scm `C-c C-d` | 否 | 回显当前 buffer 诊断数量 `Diagnostics: N`。 |
+| `lsp-show-diagnostics` | 未绑定 | 否 | 兼容入口：调用 `diagnostics-list` 列出当前 buffer 诊断并回显 `Diagnostics: N`。 |
 
 ### 手册与帮助（`doc.scm`，23 个）
 

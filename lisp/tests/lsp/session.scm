@@ -45,6 +45,41 @@
       (check-face "warning face" 2 2 "warning")
       (check-face "info face" 2 10 "info")
 
+      (let ((source (current-buffer)))
+        (let ((entries (diagnostics-list)))
+          (check "lsp diagnostics listed" 3 (length entries))
+          (check-echo "lsp diagnostics echo" "Diagnostics: 3")
+          (check "lsp diagnostics first line"
+                 "sample.scm:1:1: error: fake error [lsp-test]"
+                 (%buffer-line-text (current-buffer) 0))
+          (check "lsp diagnostics warning line"
+                 "sample.scm:2:2: warning: fake warning [lsp-test]"
+                 (%buffer-line-text (current-buffer) 1))
+          (diagnostics-goto)
+          (check "lsp diagnostic goto buffer" #t (eq? source (current-buffer)))
+          (check-point "lsp diagnostic goto point" 1 1)
+          (check-echo "lsp diagnostic goto echo" "Diagnostic: error: fake error")
+          (next-error)
+          (check-point "lsp next error point" 2 2)
+          (check-echo "lsp next error echo" "Diagnostic: warning: fake warning")
+          (next-error)
+          (check-point "lsp next error info" 2 10)
+          (check-echo "lsp next error info echo" "Diagnostic: info: fake info")
+          (previous-error)
+          (check-point "lsp previous error point" 2 2)
+          (previous-error)
+          (check-point "lsp previous error wraps" 1 1)))
+
+      (let* ((source (current-buffer)))
+        (goto-char (point-max))
+        (insert "(")
+        (let ((entries (diagnostics-list)))
+          (check "merged lsp and syntax diagnostics" 4 (length entries))
+          (check "merged diagnostics last line"
+                 "sample.scm:3:1: error: syntax error [tree-sitter]"
+                 (%buffer-line-text (current-buffer) 3)))
+        (set-buffer source))
+
       (goto-char 22)
       (lsp-goto-definition)
       (check-point "definition point" 2 3)

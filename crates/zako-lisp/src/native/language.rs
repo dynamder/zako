@@ -480,6 +480,43 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
 
+    prim(engine, &rt, "%buffer-diagnostics", |rt| {
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
+            let id = visible_buffer_id(&rt, buffer)?;
+            let editor = rt.editor.lock();
+            let handle = editor.buffer(id).map_err(super::core_err)?;
+            let mut rows: Vec<_> = handle
+                .diagnostics
+                .iter()
+                .map(|diagnostic| {
+                    (
+                        display_start(handle, CharPos::new(diagnostic.start.get())),
+                        display_end(handle, CharPos::new(diagnostic.end.get())),
+                        diagnostic.severity,
+                        diagnostic.message.clone(),
+                        diagnostic.source.clone().unwrap_or_default(),
+                        diagnostic.code.clone().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            rows.sort_by(|a, b| (a.0, a.2, &a.4, &a.3, a.1).cmp(&(b.0, b.2, &b.4, &b.3, b.1)));
+            Ok(vector(
+                rows.into_iter()
+                    .map(|(start, end, severity, message, source, code)| {
+                        vector(vec![
+                            n(start),
+                            n(end),
+                            n(severity as usize),
+                            s(message),
+                            s(source),
+                            s(code),
+                        ])
+                    })
+                    .collect(),
+            ))
+        }
+    });
+
     prim(engine, &rt, "%language-health", |rt| {
         move || -> SteelVal {
             let health = rt.lang.lock().health();
@@ -526,4 +563,174 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .unwrap_or(SteelVal::Void)
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use parking_lot::Mutex;
+    use steel::SteelVal;
+    use steel::steel_vm::engine::Engine;
+    use zako_core::ids::key_to_u64;
+    use zako_core::pos::SourcePos;
+    use zako_core::{BufferId, Diagnostic, Editor};
+    use zako_protocol::ReplyRoutes;
+    use zako_render::RenderSlot;
+
+    use crate::runtime::Runtime;
+
+    fn engine_and_buffer(text: &str) -> (Arc<Runtime>, Engine, BufferId) {
+        zako_platform::prepare_steel_home().expect("STEEL_HOME");
+        let editor = Arc::new(Mutex::new(Editor::new((80, 24))));
+        let (_tx, mailbox) = crossbeam_channel::unbounded();
+        let (replies, _reply_rx) = crossbeam_channel::unbounded();
+        let runtime = Runtime::new(
+            editor,
+            mailbox,
+            replies,
+            ReplyRoutes::new(),
+            RenderSlot::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            PathBuf::from("."),
+            Default::default(),
+        );
+        let engine = crate::engine::create_engine(&runtime);
+        let mut editor = runtime.editor.lock();
+        let id = editor.create_buffer("diag-test");
+        editor.buffer_mut(id).unwrap().set_text(text).unwrap();
+        drop(editor);
+        (runtime, engine, id)
+    }
+
+    fn push_diagnostics(runtime: &Runtime, id: BufferId, diagnostics: Vec<Diagnostic>) {
+        runtime.editor.lock().buffer_mut(id).unwrap().diagnostics = diagnostics;
+    }
+
+    fn run_value(engine: &mut Engine, source: String) -> SteelVal {
+        engine
+            .run(source.clone())
+            .unwrap_or_else(|error| panic!("{source}: {error}"))
+            .pop()
+            .expect("one value")
+    }
+
+    fn vector_items(value: SteelVal) -> Vec<SteelVal> {
+        match value {
+            SteelVal::VectorV(values) => values.iter().cloned().collect(),
+            other => panic!("expected vector, got {other:?}"),
+        }
+    }
+
+    fn row_values(value: SteelVal) -> Vec<SteelVal> {
+        vector_items(value)
+    }
+
+    fn int_value(value: &SteelVal) -> isize {
+        match value {
+            SteelVal::IntV(number) => *number,
+            other => panic!("expected integer, got {other:?}"),
+        }
+    }
+
+    fn string_value(value: &SteelVal) -> String {
+        match value {
+            SteelVal::StringV(text) => text.to_string(),
+            other => panic!("expected string, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn buffer_diagnostics_returns_sorted_display_rows() {
+        let (_runtime, mut engine, id) = engine_and_buffer("abc\ndef");
+        push_diagnostics(
+            &_runtime,
+            id,
+            vec![
+                Diagnostic {
+                    start: SourcePos::new(6),
+                    end: SourcePos::new(7),
+                    severity: 2,
+                    message: "warn".to_string(),
+                    source: Some("lsp".to_string()),
+                    code: None,
+                },
+                Diagnostic {
+                    start: SourcePos::new(0),
+                    end: SourcePos::new(3),
+                    severity: 1,
+                    message: "err".to_string(),
+                    source: None,
+                    code: Some("E1".to_string()),
+                },
+            ],
+        );
+        let rows = vector_items(run_value(
+            &mut engine,
+            format!("(%buffer-diagnostics {})", key_to_u64(id) as i64),
+        ));
+        assert_eq!(rows.len(), 2);
+        let first = row_values(rows[0].clone());
+        assert_eq!(int_value(&first[0]), 0);
+        assert_eq!(int_value(&first[1]), 3);
+        assert_eq!(int_value(&first[2]), 1);
+        assert_eq!(string_value(&first[3]), "err");
+        assert_eq!(string_value(&first[4]), "");
+        assert_eq!(string_value(&first[5]), "E1");
+        let second = row_values(rows[1].clone());
+        assert_eq!(int_value(&second[0]), 6);
+        assert_eq!(int_value(&second[1]), 7);
+        assert_eq!(int_value(&second[2]), 2);
+        assert_eq!(string_value(&second[3]), "warn");
+        assert_eq!(string_value(&second[4]), "lsp");
+        assert_eq!(string_value(&second[5]), "");
+    }
+
+    #[test]
+    fn buffer_diagnostics_maps_virtual_text_and_rejects_unknown_buffers() {
+        let (runtime, mut engine, id) = engine_and_buffer("abc");
+        push_diagnostics(
+            &runtime,
+            id,
+            vec![Diagnostic {
+                start: SourcePos::new(0),
+                end: SourcePos::new(2),
+                severity: 1,
+                message: "err".to_string(),
+                source: None,
+                code: None,
+            }],
+        );
+        let scheme_id = key_to_u64(id) as i64;
+        run_value(
+            &mut engine,
+            format!("(%virtual-insert {scheme_id} 0 \">>\" \"\" #f #t)"),
+        );
+        let rows = vector_items(run_value(
+            &mut engine,
+            format!("(%buffer-diagnostics {scheme_id})"),
+        ));
+        let row = row_values(rows[0].clone());
+        assert_eq!(int_value(&row[0]), 2);
+        assert_eq!(int_value(&row[1]), 4);
+
+        let before = int_value(&run_value(
+            &mut engine,
+            format!("(%buffer-version {scheme_id})"),
+        ));
+        run_value(
+            &mut engine,
+            format!("(%buffer-insert! {scheme_id} 0 \"z\")"),
+        );
+        let after = int_value(&run_value(
+            &mut engine,
+            format!("(%buffer-version {scheme_id})"),
+        ));
+        assert!(after > before, "version should change after an edit");
+
+        assert!(engine.run("(%buffer-diagnostics 999999)").is_err());
+    }
 }

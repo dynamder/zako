@@ -45,7 +45,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 | OS / 版本                      | Windows 11 25H2, 26200.9711 |
 | 终端 / 版本                      | Wezterm nightly             |
 | 终端字体                         | JetBrainsMonoNL Nerd Font   |
-| `zako --version` 输出          | 0.1.0                       |
+| `zako --version` 输出          | 0.1.1                       |
 | `lisp/core` 来源               | 仓库内 / 与 exe 同目录（L 组）        |
 | 是否装了 `steel-language-server` | 是（K 组）                      |
 
@@ -60,7 +60,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 期望：约 0.2 s（缓存热）/ 0.8 s（冷）内出现 `*Welcome*` 欢迎页，列出
     `C-c h i` 手册、`C-c h t` 新手教程、`C-c h s` Steel Scheme 入门、`F1` 帮助
     等文档入口；mode-line 为 ` *Welcome*  Welcome  L1:1  -`；底部提示行
-    `zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。在用户 init 中写 `(set-welcome-page-enabled! #f)` 后重启，应出现空白 `*scratch*` 且 mode-line 为 ` *scratch*  Scheme  L1:1  -`。
+    `zako 0.1.1  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual`；无闪烁、无残影。在用户 init 中写 `(set-welcome-page-enabled! #f)` 后重启，应出现空白 `*scratch*` 且 mode-line 为 ` *scratch*  Scheme  L1:1  -`。
   - 实测：
   - 结论：时间对人类不可感知，体感是瞬间
 
@@ -228,7 +228,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 - [ ] **C8 `C-g` 中断长命令**
   
-  - 操作：`M-x lsp-start`（未启动 server 时）或 `C-c C-h` hover 期间按 `C-g`。
+  - 操作：`M-x lsp-start`（手动启动 server 时）或 `C-c C-h` hover 期间按 `C-g`。
   - 期望：尽量中断；已知 LSP 请求是同步等待（最长 3 s），期间 `C-g` 不生效
     ——记录实际等待时长与手感。
   - 实测：
@@ -545,15 +545,15 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 - [ ] **K1 启动**
   
-  - 操作：在含 `.scm` 的项目里 `M-x lsp-start`。
-  - 期望：echo `LSP: <状态>`；首次启动可能等 server 索引工作区（超时 15 s），记录耗时。
+  - 操作：在含 `.scm` 的项目里打开文件（默认自动启动），以及手动 `M-x lsp-start` 重试。
+  - 期望：打开匹配文件后无需手动命令即在后台启动 default server（`lsp-status` 可见），不阻塞编辑；手动命令 echo `LSP: <状态>`；首次启动可能等 server 索引工作区（超时 15 s），记录耗时。
   - 实测：
   - 结论：
 
 - [ ] **K2 诊断**
   
-  - 操作：写一个未定义符号 / 少括号，等一会儿。
-  - 期望：诊断面出现在对应位置（error 红、warning 黄）；`C-c C-d` 显示计数。
+  - 操作：写一个未定义符号 / 少括号，停止输入等一会儿（无需再按键，约 250 ms 去抖后 server 诊断随空闲 tick 出现）。
+  - 期望：诊断面出现在对应位置（error 红、warning 黄）；`C-c C-d` 打开 `*Diagnostics*` 并回显计数，`M-g n`/`M-g p` 或列表内 `Enter` 可跳转。
   - 实测：
   - 结论：
 
@@ -573,8 +573,8 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 - [ ] **K5 未安装 server**
   
-  - 操作：没有 `steel-language-server` 时 `M-x lsp-start`。
-  - 期望：明确报错（`error: ...`），不崩溃，其他功能不受影响。
+  - 操作：没有 `steel-language-server` 时打开 `.scm` 文件（自动启动失败）或 `M-x lsp-start`。
+  - 期望：明确报错（`LSP: error: ...`）且只提示一次，不崩溃、不反复重试，其他功能不受影响。
   - 实测：
   - 结论：
 

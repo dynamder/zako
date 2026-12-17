@@ -22,7 +22,7 @@ zako 希望提供一个 Emacs 风格、对新手友好、便于快速定制，�
 
 ## 当前状态
 
-zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
+zako 当前版本为 0.1.1，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
 平台；macOS 目前尚未测试。
 
 目前可用的功能包括：
@@ -36,8 +36,8 @@ zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支
   和若干只做 eval 的 CLI 客户端共享）。
 
 尚未实现：imenu、通用补全、register、矩形操作、多 frame、soft wrap 和鼠标编辑。
-LSP 功能需要外部语言服务器（默认是 `steel-language-server`），并且需要先用
-`M-x lsp-start` 启动。
+LSP 服务器（默认是 `steel-language-server`）会在 `auto_start` 启用时随匹配文件自动
+启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装
 
@@ -50,15 +50,15 @@ LSP 功能需要外部语言服务器（默认是 `steel-language-server`），�
 Windows（PowerShell）：
 
 ```powershell
-Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.1.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.1.1-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.1.1-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux：
 
 ```sh
-tar -xzf zako-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.1.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.1.1-x86_64-unknown-linux-gnu/zako
 ```
 
 请把 `lisp/` 放在可执行文件旁边；核心是按可执行文件位置查找的，因此压缩包不需要
@@ -193,7 +193,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 
 不带文件参数启动时默认打开只读欢迎页 `*Welcome*`，其中列出内置手册、教程和帮助
 入口。想启动后直接停在 `*scratch*`，在用户 init 中加入
-`(set-welcome-page-enabled! #f)`。
+`(set-welcome-page-enabled! #f)`。语言服务器默认自动启动；在用户 init 中加入
+`(set-box! *lsp-auto-start* #f)` 可关闭自动启动。
 
 打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
 可以改上限，设为 `0` 表示不限制。
@@ -233,7 +234,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `M-x` | 执行命令（支持前缀补全） |
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |
-| `M-.` | 跳到定义（需要先 `M-x lsp-start`） |
+| `M-.` | 跳到定义（匹配文件会自动启动 LSP） |
 | `C-c C-f` | 折叠或展开位置处的代码 |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | 插入 / 虚拟化 / 写回 / 切换 / 删除虚拟内容 |
 | `C-c v n` / `C-c v p` | 下一个 / 上一个虚拟 region |
@@ -250,7 +251,8 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | scm-mode：`C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | 加载当前文件 / check-parens / 匹配括号 / 缩进 region |
 | scm-mode：`C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode：`C-c C-f` | 折叠或展开位置处的代码 |
-| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断计数 |
+| `M-g n` / `M-g p` | 下一条 / 上一条诊断 |
+| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断列表 |
 
 ## 开发
 

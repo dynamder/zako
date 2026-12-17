@@ -34,7 +34,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 - TUI、`--cli` 以及一次性 `--eval`/`--load`/`--query` 的本地会话若该文件存在会自动加载；`--connect` 不允许 `--init`。
 - `--batch` 只有在显式给出 `--init FILE` 时才加载用户 init，之后加载 batch 脚本。
 - 用户 init 加载失败时回显 `init error: ...` 并写 stderr，会话继续。
-- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。
+- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。LSP 自动启动默认开启；在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 可关闭。
 - 常见 CLI：`--eval SRC`（求值一个表达式并打印结果）、`--load FILE`（可重复，作为一个 `(begin ...)` 求值）、`--cli`（REPL：`:frame`、`:version`、`:eval`、`:quit`，裸行求值）、`--batch FILE`、`--query PATH`（`version`、`snapshot-version`、`frame`、`frame/...`、`buffer/ID/text`）、`--size WxH`、`--json`、`--dump-frame[=text|ansi]`、`--dump-buffer`、`--core DIR`、`--daemon`、`--connect`、`--panic`。`--init FILE` 只适用于 headless 模式（batch 与一次性 eval/load/query）。
 
 ### 求值、加载与通用工具
@@ -162,7 +162,7 @@ Buffer-local 表按键为 buffer id、变量名为 symbol 存储；读取和写�
 - `(remove-hook name function)`：移除所有 `equal?` 的该函数，返回 `name`。
 - `(run-hooks name)`：按当前列表顺序逐个调用；每个调用的错误被 `with-handler` 捕获并 `error-message "Hook error: ..."`，不会中断后续钩子。返回未指定（`for-each` 结果）。
 - `(hook-functions name)`：返回该钩子的函数列表（无则为 `'()`）。
-- 核心已使用的钩子名：`post-command-hook`（命令循环每轮事件后运行）、`after-change-major-mode-hook`（`define-derived-mode` 末尾与 `doc-mode`/`help-mode` 末尾）、`scm-mode-hook`、`minor-mode-hook`。
+- 核心已使用的钩子名：`after-init-hook`（用户 init 加载后、交互启动或 headless 脚本之前）、`before-event-hook`（`next-event` 每次阻塞前）、`post-command-hook`（命令循环每轮事件后运行）、`after-change-major-mode-hook`（`define-derived-mode` 末尾与 `doc-mode`/`help-mode` 末尾）、`scm-mode-hook`、`minor-mode-hook`。
 
 ## 窗口、frame 与 mode line
 
@@ -284,7 +284,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(%define-face name fg bg bold italic underline dim)` → face id（用户 face 从 8 开始；`name` 已存在则重定义）。颜色接受颜色名（`black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`gray`/`grey`、`dark-gray`/`dark-grey`、`light-red`/`light-green`/`light-yellow`/`light-blue`/`light-magenta`/`light-cyan`、`white`）或 `#RRGGBB`；`""`、`default`、`none` 表示不设置（背景同理）。未知颜色名或畸形十六进制抛 `"invalid colour: ..."`。
 - `(%face-id name)` → id；未知 face 抛 `"unknown face: ..."`。
 - `(%overlay-add buffer start end face-name)` → overlay id；范围越界或未知 face 抛错。`(%overlay-remove buffer id)` → 是否移除（幂等，未知/已移除返回 `#f`）；`(%overlay-clear buffer)` 清空该 buffer 的 overlay。Overlay 是临时显示装饰，不改变文本；`set-buffer-text!` 会清空 overlay。
-- `(%buffer-diagnostics-count buffer)` 返回诊断数，`lsp-show-diagnostics` 使用它。
+- `(%buffer-diagnostics buffer)` 返回挂在 buffer 上的诊断行 `#(start end severity message source code)`（display 坐标，按 start/severity/source/message/end 排序）；`(%buffer-diagnostics-count buffer)` 返回诊断数。`diagnostics.scm` 把前者与 `%syntax-errors` 合并成统一诊断列表；`(%buffer-version buffer)` 用于列表跳转前的陈旧检查。
 
 ### 显示选项
 
@@ -377,19 +377,30 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 底层查询入口 `%query-run` 对当前 buffer 执行任意命名 query，返回 `#(pattern captures metadata)` 行，capture 行是 `#(name kind start end)`；其它 `%language-*`、`%tree-*`、`%parse-partial-sexp`、`%scan-sexps`、`%defun-bounds` 等原语详见[原语参考](reference-primitives.md)。`scm-mode` 用 `%set-buffer-language!` 把 buffer 绑定到 `"scheme"`；`*lsp-*` 源由 LSP host 管理。
 
+## 诊断
+
+`diagnostics.scm` 提供语言无关的诊断列表与跳转（不按语言分支）：
+
+- `(diagnostics-for-buffer buffer)`：合并 `(%buffer-diagnostics buffer)` 与 `(%syntax-errors buffer)`（语法错误 source 为 `"tree-sitter"`），返回按 start、severity、source、message、end 排序的条目列表；内部条目形状为 `(buffer version start end severity message source code)`。`%syntax-errors` 失败时不丢弃已有诊断，错误文本由 `diagnostics-list` 附带回显。
+- `(diagnostics-list)`：打开或刷新只读 `*Diagnostics*`（`diagnostics-list-mode`），每行一条诊断，格式 `<buffer>:<line>:<col>: <severity>: <message>[ [source code]]`（消息内换行替换为空格），回显 `Diagnostics: N`；空列表显示 `No diagnostics`。从源 buffer 打开时记录返回 buffer/point；从列表调用时刷新原来源 buffer；来源 buffer 消失时回显 `Diagnostics source buffer is gone`。
+- `(next-error)` / `(previous-error)`：源 buffer 中按 point 前后跳到最近诊断并环绕；在 `*Diagnostics*` 中按当前行跳到下一条/上一条；跳转前校验来源 buffer 存在且 `(%buffer-version buffer)` 与列表记录一致（否则回显 `Diagnostics are stale; run diagnostics-list again` 并留在原处），成功后回显 `Diagnostic: <severity>: <message>`；无诊断回显 `No diagnostics`。
+- `(diagnostics-goto)`：跳到列表当前行对应诊断；无对应条目回显 `No diagnostic here`；非列表 buffer 回显 `Not in diagnostics list`。
+- `(diagnostics-quit)`：回到打开列表前的 buffer/point（不存在则回退 `*scratch*`），回显 `Quit`。
+- 严重级别名称：1 `error`、2 `warning`、3 `info`、4 `hint`，其余 `diagnostic`。
+
 ## LSP
 
-`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）：
+`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）。默认情况下，共享且带文件的 buffer 在事件边界会被后台自动启动 `auto_start` 的 ServerSpec（profile 的 `servers` 为空时使用兜底 server）；顶层 box 变量 `*lsp-auto-start*`（默认 `(box #t)`，用 `unbox` 读取）控制总开关，在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 可关闭自动启动，不停止已启动的会话；同一 `(server, root)` 只自动尝试一次。`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在最后一次编辑后等待 250 ms 再以最新版本发送；空闲 tick 会轮询扩展并在模型变化时提交新帧，因此无需额外输入即可看到新诊断。
 
-- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
-- `(lsp-stop)`：停止会话并回显 `"LSP: <status>"`。
+- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话（会等待同 key 的自动启动结束并标记为已尝试）；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
+- `(lsp-stop)`：停止所有会话、清空共享诊断并回显 `"LSP: <status>"`；不会触发后续自动重启。
 - `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。
 - `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... folding=..."`；出错时回显错误文本。
 - `(lsp-configuration section)`：向 server 查询 `workspace/configuration` 的指定 section（支持点路径，如 `"steel.diagnostics"`）；返回 JSON 字符串；捕获错误时回显 `"LSP: ..."` 并返回 `#f`。
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
 - `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
-- `(lsp-show-diagnostics)`：回显 `"Diagnostics: N"`。
+- `(lsp-show-diagnostics)`：兼容入口，调用 `(diagnostics-list)` 打开当前 buffer 的诊断列表。
 - 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
 - LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
 
@@ -456,7 +467,7 @@ pub trait Extension: Send + Sync {
     fn name(&self) -> &'static str;
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
     fn load(&self, _engine: &mut Engine, _core_dir: &Path) -> Result<(), String> { Ok(()) }
-    fn poll(&self, _editor: &mut Editor) {}
+    fn poll(&self, _editor: &mut Editor) -> bool { false }
     fn status(&self) -> Option<String> { None }
 }
 
@@ -466,7 +477,7 @@ pub type Extensions = Arc<[Arc<dyn Extension>]>;
 - `name`：稳定扩展名，用于 `%extension-status` 与 `zako-state` 的 `lsp.status` 查询，也用于 `load` 失败时的错误前缀。
 - `register`：在 core 加载前调用，向 Steel `Engine` 注册本扩展的原语（此时 `native::register` 已注册完编辑器原语）；可保存 `Arc<Runtime>` 的弱引用供 `poll` 使用。当前 `LspExtension` 在此注册 `%lsp-*` 与 `%task-spawn-lsp`。
 - `load`：在 core 加载之后调用，用 `core_dir` 找到并加载扩展自己的 Scheme 层（`LspExtension` 加载 `core_dir/lsp.scm`）；返回 `Err(message)` 时运行时把 `"extension <name>: <message>"` 写入 echo 与 stderr 但继续启动。
-- `poll`：在事件边界被调用（`%next-event` 阻塞前以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、状态更新）；绝不在绘制/纯 view 阶段做 I/O。
+- `poll`：在事件边界被调用（`%next-event` 阻塞前、`%next-event` 等待循环的空闲 tick 以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、自动启动、状态更新）；返回 `#t` 表示可见模型变化，空闲 tick 据此提交新帧；绝不在绘制/纯 view 阶段做 I/O。
 - `status`：返回扩展状态字符串，`None` 表示无状态；`%extension-status name` 把它暴露给 Scheme（无状态返回 `#f`）。
 
 ### Host 扩展接线
@@ -479,7 +490,7 @@ pub(crate) fn extensions() -> zako_lisp::Extensions {
 }
 ```
 
-该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)`。
+该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界与空闲 tick 调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)` 并返回是否有扩展报告可见变化。
 
 ### 添加原生原语
 
