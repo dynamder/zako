@@ -197,7 +197,7 @@
 
 ## 文件与路径
 
-相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开或 `..` 规范化；`%find-file` 与 `%expand-file-name` 用简单的 cwd join。
+相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开；`%find-file` 与 `%expand-file-name` 用简单的 cwd join，而 `%normalize-path`、`%path-join` 及新的路径操作原语会做词法规范化（去掉 `.`/`..`，不解析符号链接）。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
@@ -216,6 +216,12 @@
 | `(%read-directory path) => vector` | 列出目录项名称并排序；目录名追加 `/`；`path` 为空或相对时按会话 cwd 解析。读目录错误抛出。 |
 | `(%basename path) => string` | 路径最后一段（`file_name`）；没有则返回 `""`。不访问文件系统、不解析相对路径。 |
 | `(%dirname path) => string` | 路径父目录（`parent`）；没有则返回 `""`。不访问文件系统。 |
+| `(%normalize-path path) => string` | 把相对路径按会话 cwd 变为绝对路径，并词法移除 `.`/`..` 分量；不访问文件系统、不解析符号链接。 |
+| `(%path-join base child) => string` | 把 `base` 按会话 cwd 解析后与 `child` 拼接（`child` 为绝对路径时替换 `base`），再按 `%normalize-path` 规范化并返回字符串。 |
+| `(%file-stat path) => vector` | 按会话 cwd 解析路径；路径不存在返回 `#()`；否则返回 `#(is-directory is-symlink size mtime mode)`。`is-directory`/`size`/`mode` 跟随符号链接，断链时回退到链接自身元数据；`mtime` 是 UTC `"YYYY-MM-DD HH:MM"` 字符串；`mode` 是 10 字符权限串（Unix 取真实位，其他平台按只读/可写近似）。其他 IO 错误抛出。 |
+| `(%delete-path path recursive) => void` | 按会话 cwd 解析路径并删除：符号链接只删除链接本身；目录在 `recursive` 为真时递归删除，否则只删除空目录；普通文件直接删除。路径不存在或 IO 错误抛出。 |
+| `(%rename-path from to) => void` | 按会话 cwd 解析两个路径并调用文件系统重命名；目标存在时的覆盖行为取决于平台（Unix 可覆盖文件），需要防覆盖时由 Scheme 调用方预检。IO 错误抛出。 |
+| `(%copy-path from to) => void` | 按会话 cwd 解析路径；复制普通文件或递归复制目录（跟随符号链接）。拒绝把目录复制进它自身或子目录；目标父目录不存在时由文件系统报错。IO 错误抛出。 |
 
 ## 语法与 sexp
 

@@ -23,6 +23,7 @@
 - [替换：query-replace 与 regexp](query-replace.md)
 - [kill ring：剪切、复制与 yank](kill-ring.md)
 - [虚拟内容：可编辑的显示文本层](virtual-content.md)
+- [Dish：类 dired 的目录编辑器](dish.md)
 - [scm-mode：编辑 Scheme](scheme-mode.md)
 
 ### 实现与架构

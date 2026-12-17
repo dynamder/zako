@@ -24,7 +24,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 3. 调用每个扩展的 `Extension::load(engine, core_dir)`（失败只在 echo/stderr 报错，不阻止会话）；
 4. 发布引擎全局变量给扩展。
 
-`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
+`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`dish`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
 
 `init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。Rust 在用户 init 加载完成后对 TUI、`--cli` 与 daemon 调用顶层 `(zako-startup)`：当前 buffer 没有访问文件且 `(welcome-page-enabled?)` 为真时打开 `*Welcome*` 并重新回显 banner，否则保持当前 buffer（无文件时即 `*scratch*`）；`--eval`、`--load`、`--query` 与 `--batch` 不调用它。
 
@@ -185,11 +185,17 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 
 ### 路径与文件系统
 
-- `(expand-file-name path)`：相对路径按会话 cwd（`%getcwd`）展开为绝对路径；注意不是按 buffer 所在目录展开。
+- `(expand-file-name path)`：相对路径按会话 cwd（`%getcwd`）展开为绝对路径；注意不是按 buffer 所在目录展开，不做 `.`/`..` 规范化。
+- `(normalize-path path)`：按会话 cwd 转为绝对路径并词法去掉 `.`/`..`（不解析符号链接），返回规范化字符串。
+- `(path-join base child)`：解析 `base` 后拼接 `child`（绝对 `child` 替换 `base`）并返回规范化路径。
 - `(default-directory)`：会话 cwd 字符串。
 - `(file-exists? path)` / `(file-directory? path)`：路径是否存在/是否为目录。
+- `(file-stat path)`：返回 `#(is-directory is-symlink size mtime mode)` 或路径不存在时的 `#()`；`mtime` 为 UTC `"YYYY-MM-DD HH:MM"`，`mode` 为 10 字符权限串；其他 IO 错误抛出。
 - `(directory-files path)`：列出目录项并排序；目录名带尾部 `/`；空 `path` 表示会话 cwd；IO 错误抛出。
 - `(make-directory path)`：递归创建目录（`create_dir_all`），返回 `#t`；失败抛 IO 错误。
+- `(delete-path path recursive)`：删除文件/符号链接（只删链接本身）或目录；目录在 `recursive` 为假时只能删空目录；IO/不存在错误抛出。
+- `(rename-path source target)`：文件系统重命名；覆盖行为取决于平台，调用方通常先检查目标。
+- `(copy-path source target)`：复制文件或递归复制目录（跟随符号链接）；拒绝把目录复制进自身。
 - `(basename path)` / `(dirname path)`：返回文件名/父目录字符串；无法取得时返回 `""`。
 
 ### 访问、保存与插入
@@ -415,6 +421,49 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - 顶层辅助 `json-object`、`buffer-state`、`window-state`、`minibuffer-state`、`task-state` 也定义在 `state.scm`（未列入 provide）。
 
 `--eval SRC` 与 `--load FILE` 在一次性会话中求值并打印结果；一次性状态读取可用 `zako --eval "(zako-state)"`。`--connect` 会把 `--eval` 发给正在运行的 daemon（不能同时带 `--init`）。CLI/REPL 与 `--batch` 的选项见上文“用户 init 与 headless 入口”。
+
+## Dish 目录编辑器
+
+`dish.scm` 用可编辑的只读 buffer 提供类 dired 的目录浏览与文件操作；键位与
+Emacs dired 对齐，细节见[功能指南](dish.md)。全局键 `C-x d` 绑定命令 `dish`；
+`find-file` 遇到目录也转入 Dish。Dish buffer 名为规范化绝对路径，为 `read-only`
+（modified 保持 `#f`），使用 `dish-mode`（mode line `Dish`）和 `dish-mode-map`。
+
+Buffer-local 读取器：`(dish-directory)`（规范化绝对路径）、`(dish-entries)`（条目
+向量列表）、`(dish-marks)`（`(name . marker)` alist，marker 为 `"*"` 或 `"D"`）、
+`(dish-sort)`（`name`/`time`/`size`）。条目向量是
+`#(name is-directory is-symlink size mtime mode)`，同名访问器见下表。
+
+| 函数 | 契约 |
+|---|---|
+| `(dish-open path)` | 规范化路径，打开/复用该目录的共享 Dish buffer，切到它并刷新列表，回显 `Dish: <dir>`，返回 buffer id；不是目录时抛 `Not a directory: ...`。打开来源记录在 buffer-local 返回目标中以供 `dish-quit`。 |
+| `(dish-buffer?)` | 当前 buffer 是否 `dish-mode`。 |
+| `(dish-current-entry)` / `(dish-entry-path name-or-entry)` | 当前行条目向量或 `#f`；条目在当前目录中的路径。 |
+| `(dish-entry-name e)` / `(dish-entry-directory? e)` / `(dish-entry-symlink? e)` / `(dish-entry-size e)` / `(dish-entry-mtime e)` / `(dish-entry-mode e)` | 条目向量字段访问器。 |
+| `(dish-open-entry)` | 打开当前行：文件走 `visit-file` + `set-auto-mode` 并回显 `Opened <buffer>`；目录走 `dish-open`；无条目回显 `No file on this line` 并返回 `#f`。 |
+| `(dish-up-directory)` | 打开父目录；不在 Dish 或已在根目录时回显并返回 `#f`。 |
+| `(dish-refresh)` | 重新读取目录并刷新列表，保留当前条目/夹到有效行，回显 `Refreshed <dir>`；非 Dish buffer 报错。 |
+| `(dish-quit)` | 切回记录的 buffer 与 point（目标已消失则回退 `*scratch*`），杀掉当前 Dish buffer 并回显 `Quit`。 |
+| `(dish-mark)` / `(dish-unmark)` / `(dish-flag-delete)` | 对当前行设置 `*`、清除、设置 `D` 标记后再下移一行；无条目回显 `No file on this line`。 |
+| `(dish-unmark-backward)` | 清除上一行条目的标记并上移；没有上一条目时回显 `No previous file`。 |
+| `(dish-unmark-all)` / `(dish-toggle-marks)` | 清除全部标记 / 反转全部条目的标记（未标记标 `*`，已标记清空）。 |
+| `(dish-delete-flagged recursive)` | 删除所有 `D` 标记条目，返回数量；无标记回显 `No files marked` 并返回 `0`；部分失败时刷新后抛 `Dish: ...`。 |
+| `(dish-delete-marked recursive)` / `(dish-delete-entry name recursive)` | 删除所有已标记条目（`*` 与 `D`）/ 删除指定名字条目。 |
+| `(dish-copy-entry name target)` | 复制单个条目到 `target`；`target` 是已存在目录时放入其中；源/目标相同或目标已存在时报错。 |
+| `(dish-copy-names names target-directory)` / `(dish-copy-marked target-directory)` | 把多个条目复制到已存在目录，返回数量，回显 `Copied N entries`。 |
+| `(dish-rename-entry old-name new-name)` | 在当前目录内重命名单个条目；原名回显 `No change`；目标已存在报错。 |
+| `(dish-rename-names names target-directory)` / `(dish-rename-marked target-directory)` | 把多个条目移入已存在目录，返回数量，回显 `Renamed N entries`。 |
+| `(dish-create-directory name)` | 在当前目录创建目录（支持绝对路径），返回目标路径，回显 `Created directory ...`；已存在报错。 |
+| `(dish-sort-cycle)` | 按 `name -> time -> size -> name` 切换排序、重排列表并回显 `Sort: <key>`。 |
+| `(dish-copy-filename-as-kill)` | 把当前条目名加入 kill ring，回显 `Killed <name>`。 |
+
+交互包装 `dish-interactive`、`dish-delete-flagged-interactive`、
+`dish-delete-current-interactive`、`dish-copy-current-interactive`、
+`dish-rename-current-interactive`、`dish-create-directory-interactive` 负责
+minibuffer 提示与 `(y or n)` 确认；对应命令为 `dish`、`dish-delete-flagged`、
+`dish-delete-current`、`dish-copy-current`、`dish-rename-current`、
+`dish-create-directory`。有标记时 `D`/`C`/`R` 作用于全部已标记条目，否则作用于当前
+条目（复制/重命名多条目时提示目标目录）。
 
 ## 欢迎页
 
