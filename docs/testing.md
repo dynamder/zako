@@ -80,6 +80,7 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `session/` | 首帧、退出/保存、eval 错误与边界 |
 | `lsp/` | LSP 会话、workspace edit、恶意/异常 server |
 | `virtual/` | 虚拟文本、折叠、span 编辑 |
+| `dish/` | Dish 目录列表、标记、排序、文件操作与导航 |
 | `issues/` | 按 issue 编号的回归脚本；由 `crates/zako/tests/issues_*.rs` 或专用测试目标加载 |
 
 命名规则：

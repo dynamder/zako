@@ -17,6 +17,7 @@
 (require "fold.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
+(require "dish.scm")
 (require "commands.scm")
 (require "virtual-commands.scm")
 (require "isearch.scm")
@@ -96,6 +97,7 @@
   (define-key global-map (kbd "C-x C-c") 'save-buffers-and-quit)
   (define-key global-map (kbd "C-x b") 'switch-to-buffer)
   (define-key global-map (kbd "C-x k") 'kill-buffer)
+  (define-key global-map (kbd "C-x d") 'dish)
   (define-key global-map (kbd "C-x C-e") 'eval-last-sexp)
   (define-key global-map (kbd "C-x u") 'undo)
 

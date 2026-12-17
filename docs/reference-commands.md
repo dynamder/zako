@@ -47,7 +47,7 @@
 
 | 命令（注册函数） | 业务函数与精确契约 |
 |---|---|
-| `find-file` → `find-file-interactive` | `(find-file path)`：展开路径并访问文件，执行 `set-auto-mode`，回显 `"Opened <buffer-name>"`。交互版读 `"Find file: "`，空串回显 `"Cancelled"`。打开失败的错误向调用方传播。 |
+| `find-file` → `find-file-interactive` | `(find-file path)`：展开路径；目标是目录时交给 `dish-open` 打开 Dish 列表，否则访问文件、执行 `set-auto-mode` 并回显 `"Opened <buffer-name>"`。交互版读 `"Find file: "`，空串回显 `"Cancelled"`。打开失败的错误向调用方传播。 |
 | `save-buffer` → `save-buffer-interactive` | 业务入口有 `(save-current-buffer . options)`（当前 buffer 有文件名时保存，可选第一个参数为 force，回显 `"Wrote <file>"`，返回写入字节数；无文件名返回 `#f`；错误传播）和 `(save-buffer-object buffer path . options)`（有文件名走 `%buffer-save!`/`%buffer-save-force!`；成功回显并返回 `#t`；磁盘文件已变化返回 `(stale buffer)`；无文件名且 `path` 为空返回 `#f`；否则另存为并回显 `"Wrote <path>"` 返回 `#t`）。交互版遇到 stale 会读 `"File changed on disk; save anyway? (y/n) "`，以 `y` 开头才强制保存；其他保存错误经 `error-message` 回显并返回 `#f`；无文件名时转去读 `"Write file: "`。 |
 | `write-file` → `write-file-interactive` | `(write-file path)`：调用 `save-buffer-to-file` 写入并回显 `"Wrote <path>"`（`save-buffer-to-file` 返回写入字节数）；若当前是 `fundamental-mode` 则重新 `set-auto-mode`，`write-file` 自身返回该判断的结果。交互提示 `"Write file: "`，空串取消。 |
 | `insert-file` → `insert-file-interactive` | `(insert-file path)` → `insert-file-contents`：在 point 插入文件内容，回显 `"Inserted <path>"`，返回原生插入结果（插入文本末尾的字符位置）。提示 `"Insert file: "`。 |
@@ -142,7 +142,7 @@
 
 ## 默认键位
 
-所有默认绑定由 `init.scm` 的 `install-default-keymap` 装入 `global-map`；core 加载末尾调用 `zako-init` 完成初始化。用户 init 加载后，无文件参数的交互启动默认打开欢迎页 `*Welcome*`；在 init 中设置 `(set-welcome-page-enabled! #f)` 后停在 `*scratch*`。welcome-mode、scm-mode 与手册/帮助 buffer 另有独立 local map。
+所有默认绑定由 `init.scm` 的 `install-default-keymap` 装入 `global-map`；core 加载末尾调用 `zako-init` 完成初始化。用户 init 加载后，无文件参数的交互启动默认打开欢迎页 `*Welcome*`；在 init 中设置 `(set-welcome-page-enabled! #f)` 后停在 `*scratch*`。welcome-mode、scm-mode、dish-mode 与手册/帮助 buffer 另有独立 local map。
 
 ### 全局键位（`global-map`，`init.scm`）
 
@@ -175,6 +175,7 @@
 | 文件与 buffer | `C-x C-f` / `C-x C-s` / `C-x C-w` | `find-file` / `save-buffer` / `write-file` |
 | 文件与 buffer | `C-x i` / `C-x C-c` | `insert-file` / `save-buffers-and-quit` |
 | 文件与 buffer | `C-x b` / `C-x k` | `switch-to-buffer` / `kill-buffer` |
+| 文件与 buffer | `C-x d` | `dish` |
 | 文件与 buffer | `C-x C-e` / `C-x u` | `eval-last-sexp` / `undo` |
 | 窗口 | `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
 | 窗口 | `C-x o` / `C-x 0` / `C-x 1` | `other-window` / `delete-window` / `delete-other-windows` |
@@ -206,6 +207,20 @@
 | `C-c C-t` / `C-c C-s` | `mark-textobject` / `mark-symbol` |
 | `C-c C-f` | `fold-toggle` |
 | `C-c C-h` / `C-c C-d` | `lsp-hover` / `lsp-show-diagnostics` |
+
+### `dish-mode-map`（`dish.scm`，仅在 dish-mode 生效）
+
+| 键位 | 命令 |
+|---|---|
+| `Enter` / `f` | `dish-open-entry` |
+| `^` / `g` / `q` | `dish-up-directory` / `dish-refresh` / `dish-quit` |
+| `m` / `u` / `d` | `dish-mark` / `dish-unmark` / `dish-flag-delete` |
+| `Delete`、`Backspace` / `U` / `t` | `dish-unmark-backward` / `dish-unmark-all` / `dish-toggle-marks` |
+| `x` / `D` | `dish-delete-flagged` / `dish-delete-current` |
+| `C` / `R` / `+` | `dish-copy-current` / `dish-rename-current` / `dish-create-directory` |
+| `s` / `w` | `dish-sort-cycle` / `dish-copy-filename-as-kill` |
+| `SPC`、`n` / `p`、`S-SPC` | `next-line` / `previous-line` |
+| `<` / `>` | `move-beginning-of-buffer` / `move-end-of-buffer` |
 
 ### `doc-mode-map`、`help-mode-map` 与 `tutorial-mode-map`（`doc.scm`）
 
@@ -260,7 +275,7 @@
 | `open-line` | 未绑定 | 否 | 在 point 插入单个换行（不自动缩进）。 |
 | `undo` | `C-x u` | 否 | 撤销当前 buffer 上一步；回显 `Undo` 或 `No further undo`。 |
 | `redo` | 未绑定 | 否 | 重做当前 buffer 上次撤销；回显 `Redo` 或 `No further redo`。 |
-| `find-file` | `C-x C-f` | 是：minibuffer `"Find file: "` | 访问文件并切换 auto-mode，回显 `Opened <buffer>`；空输入取消。 |
+| `find-file` | `C-x C-f` | 是：minibuffer `"Find file: "` | 访问文件并切换 auto-mode，回显 `Opened <buffer>`；目标是目录时改由 Dish 打开目录列表；空输入取消。 |
 | `save-buffer` | `C-x C-s` | 是：无文件名时 `"Write file: "`，stale 时 y/n 确认 | 保存当前 buffer；成功回显 `Wrote <file>`，stale 确认后强制保存，其他错误用 error-message 显示。 |
 | `write-file` | `C-x C-w` | 是：minibuffer `"Write file: "` | 另存为指定路径并回显 `Wrote <path>`；若原为 fundamental-mode 则按新文件名设置 mode。 |
 | `insert-file` | `C-x i` | 是：minibuffer `"Insert file: "` | 在 point 插入文件内容并回显 `Inserted <path>`。 |
@@ -388,6 +403,29 @@
 | `apropos` | `C-c h a` | 是：minibuffer `"Apropos: "` | 在命令名与文档中查找子串，在 `*Help*` 列出匹配命令名；空输入 Quit。 |
 | `help-for-help` | `C-c h h`、`F1`；help `?` | 否 | 在 `*Help*` 显示常用帮助键说明（含手册、两种教程入口与教程翻页键）。 |
 
+### Dish 目录编辑器（`dish.scm`，18 个）
+
+| 命令 | 默认键位 | 交互/提示 | 行为 |
+|---|---|---|---|
+| `dish` | 全局 `C-x d` | 是：minibuffer `"Dish directory: "` | 规范化目录路径并打开/复用 Dish buffer，刷新列表、切到该 buffer 并回显 `Dish: <dir>`；空输入取消。`find-file` 遇到目录也转到这里。 |
+| `dish-open-entry` | dish `Enter`、`f` | 否 | 打开当前行文件（`visit-file` + `set-auto-mode`，回显 `Opened <buffer>`）或进入目录（`dish-open`）；头部行回显 `No file on this line`。 |
+| `dish-up-directory` | dish `^` | 否 | 打开父目录；到根目录回显 `At root directory`。 |
+| `dish-refresh` | dish `g` | 否 | 重新读取当前目录并刷新列表，保留当前条目，回显 `Refreshed <dir>`。 |
+| `dish-quit` | dish `q` | 否 | 回到打开该 Dish buffer 时的 buffer/point（已消失则回退 `*scratch*`），杀掉当前 Dish buffer，回显 `Quit`。 |
+| `dish-mark` | dish `m` | 否 | 用 `*` 标记当前条目并下移一行。 |
+| `dish-unmark` | dish `u` | 否 | 清除当前条目标记并下移一行。 |
+| `dish-flag-delete` | dish `d` | 否 | 用 `D` 标记当前条目并下移一行。 |
+| `dish-unmark-backward` | dish `Delete`、`Backspace` | 否 | 上移一行并清除该行条目的标记；没有上一条目回显 `No previous file`。 |
+| `dish-unmark-all` | dish `U` | 否 | 清除全部标记与删除旗标，回显 `Unmarked all`。 |
+| `dish-toggle-marks` | dish `t` | 否 | 对所有条目反转标记（未标记的标 `*`，已标记的清空）。 |
+| `dish-delete-flagged` | dish `x` | 是：`(y or n)` 确认 | 删除所有 `D` 标记条目；提示带数量及目录递归说明，以 `y` 开头才执行；无标记回显 `No files flagged for deletion`。 |
+| `dish-delete-current` | dish `D` | 是：`(y or n)` 确认 | 有标记时删除全部已标记条目，否则删除当前条目（目录递归）；取消回显 `Delete cancelled`。 |
+| `dish-copy-current` | dish `C` | 是：目标名或目标目录提示 | 有标记时提示把标记条目复制到目标目录；否则提示当前条目的新目标名。目标已存在或源/目标相同时报错。 |
+| `dish-rename-current` | dish `R` | 是：新名字或目标目录提示 | 有标记时提示把标记条目移入目标目录；否则提示当前条目的新名字。目标已存在报错。 |
+| `dish-create-directory` | dish `+` | 是：minibuffer `"Create directory: "` | 在当前目录（或绝对路径）创建目录，成功回显 `Created directory <path>`；已存在报错；空输入取消。 |
+| `dish-sort-cycle` | dish `s` | 否 | 在按 `name`、`time`、`size` 排序之间循环，重排列表并回显 `Sort: <key>`。 |
+| `dish-copy-filename-as-kill` | dish `w` | 否 | 把当前条目名加入 kill ring，回显 `Killed <name>`。 |
+
 ### 欢迎页（`welcome.scm`，2 个）
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
@@ -447,6 +485,12 @@
 (welcome-open)                   ; 打开/刷新 *Welcome*；回显 "Welcome to zako"
 (welcome-page-enabled?)          ; 启动时是否打开欢迎页
 (set-welcome-page-enabled! value) ; 设置开关；返回规范化后的布尔值
+(dish-open path)                 ; 打开/复用目录 Dish buffer；回显 "Dish: <dir>"
+(dish-refresh)                   ; 重新读取当前 Dish 列表
+(dish-delete-flagged recursive)  ; 删除 D 旗标条目，返回数量
+(dish-copy-entry name target)    ; 复制单个条目
+(dish-rename-entry old new)      ; 重命名单个条目
+(dish-create-directory name)     ; 在当前目录创建子目录
 ```
 
 `query-replace-all`、`search-*` 都在当前 buffer 的 point 与 `point-region` 内工作；搜索不会跨出当前 region，正则语法错误会抛错。

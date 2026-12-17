@@ -12,6 +12,12 @@
 (define (make-directory path) (%make-directory path))
 (define (basename path) (%basename path))
 (define (dirname path) (%dirname path))
+(define (normalize-path path) (%normalize-path path))
+(define (path-join base child) (%path-join base child))
+(define (file-stat path) (%file-stat path))
+(define (delete-path path recursive) (%delete-path path recursive))
+(define (rename-path source target) (%rename-path source target))
+(define (copy-path source target) (%copy-path source target))
 
 (define (visit-file path)
   (let* ((full (expand-file-name path))
@@ -54,7 +60,7 @@
     (message (string-append "Loaded " path))))
 
 (provide
-  basename default-directory dirname directory-files expand-file-name
-  file-directory? file-exists? insert-file-contents load-scheme-file
-  make-directory save-buffer-to-file save-current-buffer stale-file-error?
-  visit-file)
+  basename copy-path default-directory delete-path dirname directory-files
+  expand-file-name file-directory? file-exists? file-stat insert-file-contents
+  load-scheme-file make-directory normalize-path path-join rename-path save-buffer-to-file
+  save-current-buffer stale-file-error? visit-file)

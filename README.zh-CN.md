@@ -29,9 +29,9 @@ zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支
 
 - 基于 rope 的编辑：按 grapheme cluster 移动和删除、undo/redo、marker 与 overlay、
   region 高亮，以及保留 BOM 和换行符的 UTF-8/UTF-16/GBK 文件读写。
-- 字面量与 regexp isearch、query-replace、多条目 kill ring、`scm-mode`、
-  tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，以及 LSP 诊断、跳转定义、hover 和
-  workspace edit。
+- 字面量与 regexp isearch、query-replace、多条目 kill ring、类 dired 的目录编辑器
+  `dish`（`C-x d`）、`scm-mode`、tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，以及
+  LSP 诊断、跳转定义、hover 和 workspace edit。
 - 无终端的 CLI、batch、eval 和 query 模式，以及实验性的单会话 daemon（由一个 TUI
   和若干只做 eval 的 CLI 客户端共享）。
 
@@ -145,6 +145,9 @@ cargo xtask ci
   其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
 - **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
   键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
+- **Dish**——类 dired 的目录编辑器（`C-x d`；`find-file` 打开目录时也会进入）：
+  文件属性显示、标记与删除旗标、批量复制/重命名/删除、创建目录、排序、刷新，以及
+  目录导航与返回记录。
 - **窗口与模式**——分屏、带前缀补全的 minibuffer、mode line、major/minor mode、
   hook 和 buffer-local 变量，全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
@@ -211,8 +214,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 ## 默认键位
 
 常用键位节选。全局键位在 `lisp/core/init.scm`；isearch、query-replace、minibuffer、
-doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
-`minibuffer.scm`、`doc.scm`、`scm.scm`），改哪个功能的键就去对应文件。
+doc、dish 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
+`minibuffer.scm`、`doc.scm`、`dish.scm`、`scm.scm`），改哪个功能的键就去对应文件。
 
 | 键 | 命令 |
 |---|---|
@@ -222,6 +225,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `C-x C-f` / `C-x C-s` / `C-x C-w` / `C-x i` | 打开 / 保存 / 另存为 / 插入文件 |
 | `C-x C-c` | 保存并退出；丢弃未保存的 buffer 需要确认（`F10`、`Ctrl-Q` 连按两次强退） |
 | `C-x b` / `C-x k` | 切换 / 杀掉 buffer |
+| `C-x d` | 打开 Dish 目录列表（`m` 标记、`d` 标记删除、`x` 删除、`C` 复制、`R` 重命名、`+` 建目录） |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | 分屏 / 切窗口 / 关窗口 |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动；方向键对应移动 |
 | `C-v` / `M-v` / `M-<` / `M->` / `C-l` | 翻页 / 文件首尾 / 当前行居中 |
@@ -326,7 +330,7 @@ lisp/tests            按功能分组的 Scheme 行为脚本、fixture、fake LS
   [Scheme API](docs/reference-scheme-api.md)
 - 功能指南：[搜索](docs/isearch.md)、[替换](docs/query-replace.md)、
   [kill ring](docs/kill-ring.md)、[虚拟内容](docs/virtual-content.md)、
-  [scm-mode](docs/scheme-mode.md)
+  [Dish](docs/dish.md)、[scm-mode](docs/scheme-mode.md)
 - 架构与实现：[设计](docs/design.md)、[架构](docs/architecture.md)、
   [语言架构](docs/language-architecture.md)、[测试](docs/testing.md)、
   [协作模型与 daemon](docs/collaboration.md)

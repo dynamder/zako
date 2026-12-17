@@ -41,6 +41,11 @@
 (%define-face "isearch-lazy" "black" "gray" #f #f #f #f)
 (%define-face "isearch-fail" "black" "light-red" #f #f #f #f)
 
+;; Dish listing faces.
+(%define-face "dish-header" "gray" "" #t #f #f #f)
+(%define-face "dish-marked" "light-yellow" "" #t #f #f #f)
+(%define-face "dish-directory" "light-blue" "" #t #f #f #f)
+
 ;; Severity → face policy. Rust renders diagnostics through this table instead
 ;; of hard-coding names, so a theme only has to change this file.
 (%set-diagnostic-face! 1 (%face-id "error"))
