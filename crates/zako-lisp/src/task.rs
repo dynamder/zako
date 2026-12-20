@@ -31,6 +31,11 @@ pub enum TaskResult {
     Text(String),
     Definition(Option<DefinitionTarget>),
     Rows(Vec<Vec<TaskValue>>),
+    Process {
+        exit_code: i64,
+        stdout: String,
+        stderr: String,
+    },
     Error(String),
     Cancelled,
 }

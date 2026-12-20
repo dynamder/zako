@@ -82,6 +82,27 @@ fn missing_core_is_a_clear_error() {
 }
 
 #[test]
+fn workspace_root_walks_up_to_the_git_ancestor() {
+    let nested = root().join("lisp").join("core");
+    let output = zako()
+        .current_dir(&nested)
+        .args(["--eval", "(%workspace-root)"])
+        .output()
+        .expect("run workspace root eval");
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let actual = std::path::PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    assert_eq!(
+        actual.canonicalize().expect("canonical workspace root"),
+        root().canonicalize().expect("canonical expected root")
+    );
+}
+
+#[test]
 fn init_file_is_loaded_in_headless_mode() {
     let id = std::process::id();
     let init = root().join(format!("target/init-loaded-{id}.scm"));

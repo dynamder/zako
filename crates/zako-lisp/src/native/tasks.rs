@@ -118,6 +118,17 @@ pub(crate) fn task_value(
                     .collect(),
             ),
         ])),
+        TaskResult::Process {
+            exit_code,
+            stdout,
+            stderr,
+        } => Ok(vector(vec![
+            s(kind),
+            s("ok"),
+            i(exit_code as isize),
+            s(stdout),
+            s(stderr),
+        ])),
         TaskResult::Error(message) => Ok(vector(vec![s(kind), s("error"), s(message)])),
     }
 }

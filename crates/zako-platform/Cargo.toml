@@ -9,3 +9,6 @@ publish.workspace = true
 description = "Platform paths, environment and process helpers"
 
 [dependencies]
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }

@@ -15,7 +15,7 @@ use zako_lang::profile::ServerSpec;
 use zako_lisp::{Extension, Runtime};
 use zako_lsp::Event;
 
-use crate::native::{self, fallback_server, workspace_root};
+use crate::native::{self, fallback_server};
 use crate::session::{Session, apply_diagnostics, path_to_uri, same_file, uri_to_path};
 use crate::workspace_edit;
 
@@ -432,7 +432,7 @@ impl LspExtension {
         let Some(runtime) = runtime else {
             return;
         };
-        let root = workspace_root(&runtime.cwd);
+        let root = zako_platform::workspace_root(&runtime.cwd);
         let globals = runtime.globals();
         let mut candidates: Vec<(BufferId, String, String, ServerSpec, SessionKey)> = Vec::new();
         for (id, buffer) in editor.buffers() {

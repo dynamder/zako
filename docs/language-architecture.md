@@ -327,7 +327,7 @@ pub struct Capture {
 
 `SessionKey = (server_name, workspace_root)`。多个 buffer、多个 mode 可以共享同一个 session；同一语言可以绑定多个 ServerSpec。
 
-`workspace_root` 是全局概念，不由 server 配置：取 zako 启动时的当前目录；如果该目录位于 git 仓库内，取最近的包含 `.git` 的祖先（`.git` 可以是文件，用于 worktree/submodule）；否则就是当前目录。
+`workspace_root` 是全局概念，不由 server 配置：取 zako 启动时的当前目录；如果该目录位于 git 仓库内，取最近的包含 `.git` 的祖先（`.git` 可以是文件，用于 worktree/submodule）；否则就是当前目录。该实现位于 `zako-platform::workspace_root`，LSP host 与 Scheme 原语 `%workspace-root` 共用它。
 
 ---
 
@@ -700,7 +700,7 @@ Workspace edit 规则：
 | LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
 | 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group；`%buffer-apply-edits!` 暴露 display 坐标批量事务，要求所有区间落在 real 文本（不触碰 virtual span），整批校验通过后一次提交 |
 | workspace edit | `workspace/applyEdit` 作为 typed request 交给 host；支持 `changes`/`documentChanges` 文本编辑，后台加载目标文件，版本不符或文件操作则回失败 |
-| workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
+| workspace root | 由 `zako-platform::workspace_root` 提供，LSP 与 `%workspace-root` 共用；取 `rt.cwd`，位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |
 | 验收覆盖 | `core-test.scm` 第二个 profile canary + 坏 query health；LSP 单元/集成测试覆盖 UTF-16、string id、configuration、workspace/applyEdit、didSave/didClose、多来源诊断、无手动启动的自动启动、空闲 tick 发布诊断与 250 ms 空闲去抖合并 |
 

@@ -187,7 +187,7 @@
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
-| `(%next-event) => vector` | 阻塞边界操作。返回事件向量：`#("key" key-name "press"/"repeat"/"release")`、`#("resize" width height)`、`#("paste" text)`、`#("focus" "in"/"out")`、`#("mouse" x y kind)`（`kind` 为 down/up/drag/scroll-up/scroll-down/scroll-left/scroll-right/move，坐标是后端 0 起始终端格）、`#("quit")`、`#("async" topic payload)`。退出请求会把下一次返回归一成 `#("quit")`；任务完成事件返回时临时把任务可见 viewer 设为发起者，由随后的 `%end-async-event!` 清除。 |
+| `(%next-event) => vector` | 阻塞边界操作。返回事件向量：`#("key" key-name "press"/"repeat"/"release")`、`#("resize" width height)`、`#("paste" text)`、`#("focus" "in"/"out")`、`#("mouse" x y kind)`（`kind` 为 down/up/drag/scroll-up/scroll-down/scroll-left/scroll-right/move，坐标是后端 0 起始终端格）、`#("quit")`、`#("async" topic payload)`。退出请求会把下一次返回归一成 `#("quit")`；任务完成与进程输出/退出事件返回时临时把任务可见 viewer 设为发起者，由随后的 `%end-async-event!` 清除。 |
 | `(%post-async topic payload) => void` | 向事件流投递一个不带任务 owner 的异步事件；下次 `%next-event` 优先返回它。可从任意线程调用，返回 void。 |
 | `(%end-async-event! ) => void` | 清除异步任务完成事件设置的临时 task viewer。加载后全局绑定被置为 `#<void>`，仅由 `lisp/core` 闭包使用。 |
 | `(%async-scope-enter! ) => void` | 非 TUI 作用域计数加一（>0 时 TUI-only 模式下的 `%quit!` 会被拒绝，用于异步处理和加载期间）。加载后全局绑定被置为 `#<void>`。 |
@@ -199,7 +199,7 @@
 
 ## 文件与路径
 
-相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开或 `..` 规范化；`%find-file` 与 `%expand-file-name` 用简单的 cwd join。
+相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开或 `..` 规范化；`%find-file` 与 `%expand-file-name` 用简单的 cwd join。`%workspace-root` 与 LSP 会话根共用 `zako_platform::workspace_root`，供项目工具和扩展查询。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
@@ -208,6 +208,7 @@
 | `(%load-path-leave! ) => void` | 弹出 load path 栈顶（空栈无操作）。加载后全局绑定被置为 `#<void>`。 |
 | `(%expand-file-name path) => string` | 绝对路径返回原字符串；相对路径拼接会话 cwd。不做规范化或 `~` 展开。 |
 | `(%getcwd) => string` | 会话 cwd 字符串。 |
+| `(%workspace-root) => string` | 工作区根：会话 cwd 或其最近的包含 `.git`（文件或目录均可）的祖先；没有这样的祖先时返回会话 cwd。与 LSP 的 workspace root 是同一实现。 |
 | `(%file-exists? path) => bool` | 路径存在（跟随符号链接）返回 `#t`；不抛错。 |
 | `(%read-file path) => string` | 以 UTF-8 读取整个文件为字符串；IO 或无效 UTF-8 报 `io: ...`。不进行编码探测，也不做路径展开。 |
 | `(%file-directory? path) => bool` | 路径是目录返回 `#t`；不抛错。 |
@@ -293,10 +294,24 @@
 | 签名 | 语义、返回值与约束 |
 |---|---|
 | `(%task-spawn-sleep ms) => task-id` | 启动后台线程睡眠 `ms` 毫秒（非负整数，否则报错），任务 kind 为 `"sleep"`，完成后结果为 Done；返回任务 ID。 |
-| `(%task-await id) => vector` | 等待目标任务完成，不读取输入队列；用户中断（C-g）会取消任务并报 `Interrupted by user`。完成后移除任务并返回结果向量 `#(kind status ...)`：`Done` → `#(kind "ok")`；`Text` → `#(kind "ok" text)`；`Rows` → `#(kind "ok" rows)`（`rows` 是每行字符串/整数/布尔单元格组成的向量）；`Definition(None)` → `#(kind "none")`；`Definition(Some target)` 会打开/复用 `target.path` 的共享 buffer 并返回 `#(kind "ok" buffer-id start end)`；`Error` → `#(kind "error" message)`；`Cancelled` → `#(kind "cancelled")`。不存在、非本 viewer 或已消费的任务报 `no such task`。 |
+| `(%task-await id) => vector` | 等待目标任务完成，不读取输入队列；用户中断（C-g）会取消任务并报 `Interrupted by user`。完成后移除任务并返回结果向量 `#(kind status ...)`：`Done` → `#(kind "ok")`；`Text` → `#(kind "ok" text)`；`Rows` → `#(kind "ok" rows)`（`rows` 是每行字符串/整数/布尔单元格组成的向量）；`Definition(None)` → `#(kind "none")`；`Definition(Some target)` 会打开/复用 `target.path` 的共享 buffer 并返回 `#(kind "ok" buffer-id start end)`；`Process` → `#(kind "ok" exit-code stdout stderr)`；`Error` → `#(kind "error" message)`；`Cancelled` → `#(kind "cancelled")`。不存在、非本 viewer 或已消费的任务报 `no such task`。 |
 | `(%task-take-result id) => vector 或 #()` | 非阻塞取结果：任务已结束则取走并移除，返回与 `%task-await` 相同的结果向量；仍在运行返回 `#()`；不存在/非本 viewer/已被取走报 `no such task`。 |
 | `(%task-cancel id) => void` | 取消任务：运行中则结果为 `cancelled`（不再投递完成事件）；对已结束或已取消任务再次取消是幂等的，保留已有结果。任务不存在/非本 viewer 报 `no such task`。 |
 | `(%task-list) => vector` | 返回当前 viewer 的任务列表，按 ID 排序；每项 `#(id kind status)`，status 为 `"running"`、`"done"` 或 `"cancelled"`。 |
+
+## 进程
+
+进程句柄和任务一样是整数 ID，记录发起时的 viewer（当前 eval client，否则异步事件上下文）；不同 viewer 看不到、不能写入、终止或列出彼此的进程，未知/非本 viewer 的 ID 报 `no such process: <id>`。启动不经过 shell；`command` 不能为空，`args` 是字符串（或 symbol）列表/向量，`cwd` 为空时用会话 cwd、相对路径按会话 cwd 解析且必须是目录，`env` 是 `(name . value)` 对组成的列表/向量（空名字报错），在继承的进程环境上覆盖这些变量。启动失败报 `cannot start process <command>: ...`。
+
+`%process-start` 的子进程带 piped stdin/stdout/stderr，stdout/stderr 以 UTF-8（非法字节替换为 U+FFFD）分块投递异步事件 `zako-process/stdout` 与 `zako-process/stderr`，payload 为 `"<id>\t<text>"`（只按第一个 tab 分隔）；读到 EOF 并回收子进程后投递 `zako-process/exit`，payload 为 `"<id>\t<exit-code>"`（没有数值退出码时为 `-1`）。这些事件带发起 viewer 的可见范围。每个流最多投递 1 MiB 输出（1,048,576 字节），超出部分继续读取排空但丢弃。子进程在 Unix 放在自己的进程组，在 Windows 用 `taskkill /T` 终止进程树；会话退出时所有仍存活的进程会被终止。
+
+| 签名 | 语义、返回值与约束 |
+|---|---|
+| `(%process-start command args cwd env) => process-id` | 异步启动子进程并返回 process ID；stdin/stdout/stderr 均为管道。成功后输出与退出通过上面三个异步事件投递。 |
+| `(%process-write id text) => void` | 把 `text` 写入进程 stdin 并 flush；进程已退出或 stdin 已关闭时报 `process stdin is closed`，写入失败报 `process write failed: ...`（并关闭 stdin）。 |
+| `(%process-kill id) => void` | 终止进程树；对已退出的进程是幂等的空操作，对已存活的子进程调用进程树终止；失败报 `cannot kill process: ...`。等待线程稍后回收并投递 `zako-process/exit`。 |
+| `(%process-list) => vector` | 返回当前 viewer 的进程列表，按 ID 排序；每项 `#(id command status exit-code)`，status 为 `"running"` 或 `"exited"`，exit-code 在运行中或没有数值退出码时为 `-1`。进程表在达到 64 项时会在启动新进程前清理最早的已退出项。 |
+| `(%task-spawn-process command args cwd env) => task-id` | 以 stdin 为 null 异步启动有限输出命令，任务 kind 为 `"process"`；后台线程读取并保留 stdout/stderr 各最多 1 MiB（超出部分排空丢弃，非法 UTF-8 替换），进程结束后任务结果为 `#("process" "ok" exit-code stdout stderr)`。启动失败立即报错；取消任务（或 `%task-await` 被 C-g 中断）会终止进程树。 |
 
 ## 系统与工具
 
@@ -333,7 +348,7 @@ LSP 原语由 `LspExtension::register`（`crates/zako-lsp-host/src/extension.rs`
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
-| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根是会话 cwd 向上最近的含 `.git`（文件或目录均可）的祖先，否则为 cwd。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；若同一 key 的后台自动启动仍在进行会先等待其结束，并记录该 key 为已尝试（之后 `%lsp-stop` 不会触发自动重启）。每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
+| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根由共享的 `%workspace-root` 逻辑给出（会话 cwd 向上最近的含 `.git` 祖先，否则 cwd）。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；若同一 key 的后台自动启动仍在进行会先等待其结束，并记录该 key 为已尝试（之后 `%lsp-stop` 不会触发自动重启）。每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
 | `(%lsp-stop) => string` | 停止所有 LSP 会话：对每个会话发送已打开文档的 `didClose`，清空会话与 buffer 绑定、清除上次退出信息并把状态置为 `"off"`；同时清空所有共享 buffer 上的 diagnostics（私有 context 不动），并使进行中的后台自动启动在完成后丢弃。已尝试的自动启动 key 保持记录，不会在后续 poll 中自动重启。返回 `"off"`。 |
 | `(%lsp-status) => string` | 返回扩展状态文本。没有活动会话时返回上次退出消息（若有）或当前状态（初始为 `"off"`）；有活动会话时返回状态字符串，并在末尾以 `\n  ` 前缀附加每个会话最近的 server stderr 日志。不需要 buffer 参数。 |
 | `(%lsp-set-auto-start! flag) => bool` | 设置是否启用自动启动 LSP 会话并返回设置后的值；`#f` 只阻止后续 poll 自动启动，不停止已运行的会话。不需要 buffer 参数。通常由 `lsp.scm` 根据 `*lsp-auto-start*` 同步调用。 |
@@ -356,7 +371,7 @@ LSP 原语由 `LspExtension::register`（`crates/zako-lsp-host/src/extension.rs`
 
 ## 注册原生原语
 
-原语在 `crates/zako-lisp/src/native/` 中按模块实现，每个模块暴露 `pub fn register(engine: &mut Engine, rt: Arc<Runtime>)`。`crates/zako-lisp/src/native.rs` 的 `native::register` 依次调用这些模块：`buffer`、`virtuals`、`syntax`、`window`、`display`、`events`、`files`、`tree`、`language`、`system`、`search`、`tasks`；`engine::create_engine` 先调用 `native::register`，再调用每个 `Extension` 的 `register`。
+原语在 `crates/zako-lisp/src/native/` 中按模块实现，每个模块暴露 `pub fn register(engine: &mut Engine, rt: Arc<Runtime>)`。`crates/zako-lisp/src/native.rs` 的 `native::register` 依次调用这些模块：`buffer`、`virtuals`、`syntax`、`window`、`display`、`events`、`files`、`tree`、`language`、`system`、`search`、`process`、`tasks`；`engine::create_engine` 先调用 `native::register`，再调用每个 `Extension` 的 `register`。
 
 需要 `Runtime` 的原语用 `native::register::prim` 注册：
 

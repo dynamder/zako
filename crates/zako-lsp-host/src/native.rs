@@ -364,22 +364,6 @@ fn symbol_row(symbol: &Symbol) -> SteelVal {
     ])
 }
 
-/// The editor's workspace is the directory zako was started in. Inside a git
-/// checkout it is the nearest ancestor containing `.git`, which may be a file
-/// for worktrees and submodules.
-pub(crate) fn workspace_root(cwd: &Path) -> PathBuf {
-    let mut dir = cwd;
-    loop {
-        if dir.join(".git").exists() {
-            return dir.to_path_buf();
-        }
-        match dir.parent() {
-            Some(parent) => dir = parent,
-            None => return cwd.to_path_buf(),
-        }
-    }
-}
-
 pub(crate) fn fallback_server(lsp_language_id: &str) -> ServerSpec {
     let command =
         std::env::var("ZAKO_LSP_COMMAND").unwrap_or_else(|_| "steel-language-server".to_string());
@@ -409,7 +393,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                     .ok_or_else(|| err("no language profile for this buffer"))?;
                 (profile, rt.globals())
             };
-            let root = workspace_root(&rt.cwd);
+            let root = zako_platform::workspace_root(&rt.cwd);
 
             let mut specs = profile.servers.clone();
             if specs.is_empty() {
@@ -1037,18 +1021,6 @@ fn first_location(result: &Value) -> Option<Location> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn workspace_root_uses_the_git_ancestor() {
-        let base = std::env::temp_dir().join(format!("zako-workspace-{}", std::process::id()));
-        let repo = base.join("repo");
-        let sub = repo.join("src/nested");
-        std::fs::create_dir_all(&sub).expect("create tree");
-        std::fs::write(repo.join(".git"), "gitdir: elsewhere").expect("write .git file");
-
-        assert_eq!(workspace_root(&sub), repo);
-        let _ = std::fs::remove_dir_all(base);
-    }
 
     #[test]
     fn folding_ranges_stay_inside_the_buffer_lines() {

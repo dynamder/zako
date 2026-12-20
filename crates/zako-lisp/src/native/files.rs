@@ -53,6 +53,13 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
     prim(engine, &rt, "%getcwd", |rt| {
         move || -> String { rt.cwd.to_string_lossy().into_owned() }
     });
+    prim(engine, &rt, "%workspace-root", |rt| {
+        move || -> String {
+            zako_platform::workspace_root(&rt.cwd)
+                .to_string_lossy()
+                .into_owned()
+        }
+    });
     engine.register_fn("%file-exists?", |path: String| -> bool {
         Path::new(&path).exists()
     });

@@ -187,6 +187,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 
 - `(expand-file-name path)`：相对路径按会话 cwd（`%getcwd`）展开为绝对路径；注意不是按 buffer 所在目录展开。
 - `(default-directory)`：会话 cwd 字符串。
+- 低层原语 `%workspace-root` 返回与 LSP 共用的工作区根（会话 cwd 或最近的含 `.git` 祖先）；详见[原语参考](reference-primitives.md)。
 - `(file-exists? path)` / `(file-directory? path)`：路径是否存在/是否为目录。
 - `(directory-files path)`：列出目录项并排序；目录名带尾部 `/`；空 `path` 表示会话 cwd；IO 错误抛出。
 - `(make-directory path)`：递归创建目录（`create_dir_all`），返回 `#t`；失败抛 IO 错误。
@@ -411,7 +412,8 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 ## 任务与异步事件
 
 - `(task-list)`：返回当前可见任务的列表，每项向量 `#(id kind status)`；`status` 字符串为 `"running"`、`"done"` 或 `"cancelled"`。`tasks.scm` 为 `zako-task/done` 注册了处理函数：若任务仍在表中则回显 `"Task <kind>: <status>"`；已被 await 取走结果的任务不在表中，回调为空操作。
-- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"` 任务返回 `Rows` 结果，payload 是行向量。
+- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-spawn-process`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"` 任务返回 `Rows` 结果，payload 是行向量；`%task-spawn-process` 返回 `#("process" "ok" exit-code stdout stderr)`（stdout/stderr 各最多 1 MiB）。
+- 低层进程原语（见原语参考）：`%process-start`、`%process-write`、`%process-kill`、`%process-list`。句柄按发起 viewer 隔离；stdout/stderr/exit 通过 `zako-process/stdout`、`zako-process/stderr`、`zako-process/exit` 异步事件投递，payload 为 `"<id>\t<text>"` 或 `"<id>\t<exit-code>"`。
 - `(on-async topic handler)`：注册主题处理函数 `(lambda (payload) ...)`；`topic` 可为字符串或 symbol，内部统一为 symbol；同一 topic 只保留一个 handler（覆盖旧的）；返回 symbol。
 - `(off-async topic)`：移除处理函数，返回 symbol。
 - `(dispatch-async! topic payload)`：调用该 topic 的 handler（在动态作用域内进入/离开 async scope 并结束 async 事件）；无 handler 时回显 `"Unhandled async event: <topic>"`。

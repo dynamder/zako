@@ -46,6 +46,7 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 | buffer / window / frame | 存储、原子修改、几何 | 命令、默认值、错误文案 |
 | 显示 | 几何、裁剪、face 解析 | mode-line 文本、severity→face 表 |
 | 任务 | 线程、Condvar、结果枚举、中断标志 | 何时 spawn、await、完成后的动作 |
+| 进程 | 子进程、管道读取、输出上限、进程树终止、事件投递 | 何时启动、如何解释输出、kill/清理策略 |
 | LSP（扩展） | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
 | 状态观测 | 无（协议不传状态文档） | `(zako-state)` 的文档形状，CLI 用 eval 读取 |
 | 消息 | transport、队列、client 注册 | 消息语义的使用者 |
@@ -138,7 +139,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 
 ### 3.3 任务
 
-耗时工作（LSP 请求、未来的 IO）跑在 Rust 线程上，Scheme 只拿 id：
+耗时工作（LSP 请求、进程）跑在 Rust 线程上，Scheme 只拿 id：
 
 - `%task-await` 是 Emacs `accept-process-output` 语义：只等目标任务，不读键盘，
   输入留在队列里；C-g 可中止。
@@ -149,6 +150,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
   不带 owner 范围。
 - 任务记录发起时的 viewer；其他 client 看不到、不能 await/cancel/take 其结果。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
+- 通用进程机制也在 `zako-lisp`：`%process-start` 返回发起 viewer 拥有的句柄，stdout/stderr/exit 通过带 owner 的异步事件（`zako-process/stdout`、`zako-process/stderr`、`zako-process/exit`）投递，每个流有 1 MiB 上限；`%process-write`/`%process-kill`/`%process-list` 按同一 viewer 过滤，`kill` 终止进程树，会话退出清理剩余进程。`%task-spawn-process` 把有限输出命令封装成 kind 为 `"process"` 的任务，结果枚举为 `Process { exit_code, stdout, stderr }`；取消任务会终止子进程。
 - 未知或已取走的任务 id 在 `%task-await` / `%task-take-result` / `%task-cancel` 都报
   `no such task`；仍在运行的任务 `%task-take-result` 返回 `#()`。对已完成或已取消的任务
   再次 `%task-cancel` 是幂等的，保留已有结果；运行中的任务取消后结果为 `cancelled`。

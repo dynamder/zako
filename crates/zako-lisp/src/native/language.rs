@@ -18,45 +18,13 @@ use zako_lang::query::QueryMatch;
 use super::buffer::visible_buffer_id;
 use super::register::prim;
 use super::tree::{display_end, display_start, source_position};
-use super::{b, err, i, n, s, vector};
+use super::{b, err, i, items, n, pair, s, strings, text, vector};
 use crate::runtime::Runtime;
-
-fn items(value: &SteelVal) -> Result<Vec<SteelVal>, SteelErr> {
-    match value {
-        SteelVal::ListV(list) => Ok(list.iter().cloned().collect()),
-        SteelVal::VectorV(values) => Ok(values.iter().cloned().collect()),
-        SteelVal::MutableVector(values) => Ok(values.get()),
-        SteelVal::Void | SteelVal::BoolV(false) => Ok(Vec::new()),
-        _ => Err(err("expected a list or vector")),
-    }
-}
-
-fn text(value: &SteelVal) -> Option<&str> {
-    match value {
-        SteelVal::StringV(text) | SteelVal::SymbolV(text) => Some(text),
-        _ => None,
-    }
-}
 
 fn string(value: &SteelVal) -> Result<String, SteelErr> {
     text(value)
         .map(str::to_string)
         .ok_or_else(|| err("expected a string or symbol"))
-}
-
-fn pair(value: &SteelVal) -> Option<(SteelVal, SteelVal)> {
-    match value {
-        SteelVal::Pair(pair) => Some((pair.car(), pair.cdr())),
-        SteelVal::ListV(list) => {
-            let mut items = list.iter();
-            Some((items.next()?.clone(), items.next()?.clone()))
-        }
-        _ => None,
-    }
-}
-
-fn strings(value: &SteelVal) -> Result<Vec<String>, SteelErr> {
-    items(value)?.iter().map(string).collect()
 }
 
 /// `((name . source) ...)`; a source that names an existing `.scm` file is read

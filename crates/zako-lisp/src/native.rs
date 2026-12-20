@@ -8,6 +8,7 @@ pub mod display;
 pub mod events;
 pub mod files;
 pub mod language;
+pub mod process;
 pub mod search;
 pub mod syntax;
 pub mod system;
@@ -46,6 +47,45 @@ pub fn b(value: bool) -> SteelVal {
 pub fn vector(items: Vec<SteelVal>) -> SteelVal {
     let values: SteelVector = items.into_iter().collect();
     SteelVal::VectorV(values)
+}
+
+pub(crate) fn items(value: &SteelVal) -> Result<Vec<SteelVal>, SteelErr> {
+    match value {
+        SteelVal::ListV(list) => Ok(list.iter().cloned().collect()),
+        SteelVal::VectorV(values) => Ok(values.iter().cloned().collect()),
+        SteelVal::MutableVector(values) => Ok(values.get()),
+        SteelVal::Void | SteelVal::BoolV(false) => Ok(Vec::new()),
+        _ => Err(err("expected a list or vector")),
+    }
+}
+
+pub(crate) fn text(value: &SteelVal) -> Option<&str> {
+    match value {
+        SteelVal::StringV(text) | SteelVal::SymbolV(text) => Some(text),
+        _ => None,
+    }
+}
+
+pub(crate) fn pair(value: &SteelVal) -> Option<(SteelVal, SteelVal)> {
+    match value {
+        SteelVal::Pair(pair) => Some((pair.car(), pair.cdr())),
+        SteelVal::ListV(list) => {
+            let mut items = list.iter();
+            Some((items.next()?.clone(), items.next()?.clone()))
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn strings(value: &SteelVal) -> Result<Vec<String>, SteelErr> {
+    items(value)?
+        .iter()
+        .map(|item| {
+            text(item)
+                .map(str::to_string)
+                .ok_or_else(|| err("expected a string or symbol"))
+        })
+        .collect()
 }
 
 pub fn err(message: impl Into<String>) -> SteelErr {
@@ -93,5 +133,6 @@ pub fn register(engine: &mut Engine, runtime: Arc<Runtime>) {
     language::register(engine, runtime.clone());
     system::register(engine, runtime.clone());
     search::register(engine, runtime.clone());
+    process::register(engine, runtime.clone());
     tasks::register(engine, runtime);
 }

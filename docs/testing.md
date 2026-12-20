@@ -74,7 +74,7 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `windows/` | 分屏、删除、布局、mode-line |
 | `display/` | 帧、face、高亮、滚动、光标、chrome |
 | `minibuffer/` | prompt、补全、`M-x`、messages |
-| `scheme/` | eval、keymap、命令分发、task |
+| `scheme/` | eval、keymap、命令分发、task、process |
 | `scm-mode/` | Scheme 模式的缩进、导航、求值、注释 |
 | `search/` | isearch、query-replace |
 | `session/` | 首帧、退出/保存、eval 错误与边界 |
@@ -303,6 +303,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 帧快照：`crates/zako-lisp/src/frame_text.rs`
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`
+- 进程与进程树：`crates/zako-lisp/src/process.rs`、`crates/zako-platform/src/process.rs`
 - headless 入口：`crates/zako-lisp/src/owner.rs`
 - 集成测试：`crates/zako/tests/headless/`、`crates/zako/tests/tui/`
 - TUI 快照：`crates/zako/tests/tui/snapshots/tui__*.snap`

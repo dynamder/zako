@@ -18,6 +18,7 @@ use zako_protocol::{
 
 use crate::extension::{Extension, Extensions};
 use crate::lang::LangState;
+use crate::process::{ProcessRegistry, ProcessRow, ProcessSpec};
 use crate::task::{Task, TaskResult, TaskStatus, WaitOutcome};
 use zako_render::{FrameDisplay, RenderSlot, build_frame};
 
@@ -124,6 +125,8 @@ pub struct Runtime {
     next_task: AtomicU64,
     /// Parsers, trees and highlight layers, one per buffer.
     pub(crate) lang: Mutex<LangState>,
+    /// Child processes started by `%process-start`, owned per viewer.
+    processes: ProcessRegistry,
     /// Host services (language server today, anything process-shaped later).
     extensions: Extensions,
     /// Globals defined in the running engine, exported to extensions that need
@@ -173,6 +176,7 @@ impl Runtime {
             tasks: Mutex::new(HashMap::new()),
             next_task: AtomicU64::new(0),
             lang: Mutex::new(LangState::default()),
+            processes: ProcessRegistry::default(),
             extensions,
             globals: Mutex::new(Vec::new()),
             started: Instant::now(),
@@ -182,16 +186,10 @@ impl Runtime {
     /// Inject an asynchronous event into the owner's stream. Callable from
     /// any thread; ordering is preserved by the channel.
     pub fn post(&self, topic: impl Into<String>, payload: impl Into<String>) {
-        let _ = self.async_tx.send(AsyncEvent {
-            event: InputEvent::Async {
-                topic: topic.into(),
-                payload: payload.into(),
-            },
-            task_owner: None,
-        });
+        self.post_owned(None, topic, payload);
     }
 
-    pub(crate) fn post_task_done(
+    pub(crate) fn post_owned(
         &self,
         owner: Option<ClientId>,
         topic: impl Into<String>,
@@ -204,6 +202,15 @@ impl Runtime {
             },
             task_owner: owner,
         });
+    }
+
+    pub(crate) fn post_task_done(
+        &self,
+        owner: Option<ClientId>,
+        topic: impl Into<String>,
+        payload: impl Into<String>,
+    ) {
+        self.post_owned(owner, topic, payload);
     }
 
     pub fn set_task_viewer(&self, owner: Option<ClientId>) {
@@ -341,6 +348,26 @@ impl Runtime {
             .collect();
         tasks.sort_by_key(|(id, _, _)| *id);
         tasks
+    }
+
+    pub fn process_start(self: &Arc<Self>, spec: ProcessSpec) -> Result<u64, String> {
+        let owner = self.current_task_viewer();
+        self.processes.start(Arc::downgrade(self), owner, spec)
+    }
+
+    pub fn process_write(&self, id: u64, text: &str) -> Result<(), String> {
+        let viewer = self.current_task_viewer();
+        self.processes.write(viewer, id, text)
+    }
+
+    pub fn process_kill(&self, id: u64) -> Result<(), String> {
+        let viewer = self.current_task_viewer();
+        self.processes.kill(viewer, id)
+    }
+
+    pub fn process_list(&self) -> Vec<ProcessRow> {
+        let viewer = self.current_task_viewer();
+        self.processes.list(viewer)
     }
 
     /// Handle one client envelope. The connection is already associated with a
