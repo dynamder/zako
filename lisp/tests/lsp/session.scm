@@ -15,7 +15,12 @@
       (check-echo "running" "LSP: running")
       (lsp-capabilities)
       (check-echo "capabilities"
-                  "LSP: encoding=utf-16 save=yes hover=yes definition=yes symbols=yes folding=yes")
+                  (string-append
+                    "LSP: encoding=utf-16 save=yes hover=yes definition=yes"
+                    " symbols=yes references=no folding=yes completion=no"
+                    " rename=no formatting=no range-formatting=no code-actions=no"
+                    " signature-help=no inlay-hints=no semantic-tokens=no"
+                    " workspace-symbols=no document-links=no"))
       (check "lsp configuration" "{\"diagnostics\":true}"
              (lsp-configuration "steel"))
       (check "lsp dotted configuration" "true"

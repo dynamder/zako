@@ -395,7 +395,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话（会等待同 key 的自动启动结束并标记为已尝试）；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
 - `(lsp-stop)`：停止所有会话、清空共享诊断并回显 `"LSP: <status>"`；不会触发后续自动重启。
 - `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。
-- `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... folding=..."`；出错时回显错误文本。
+- `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... references=... folding=... completion=... rename=... formatting=... range-formatting=... code-actions=... signature-help=... inlay-hints=... semantic-tokens=... workspace-symbols=... document-links=..."`（布尔值显示为 yes/no）；出错时回显错误文本。
 - `(lsp-configuration section)`：向 server 查询 `workspace/configuration` 的指定 section（支持点路径，如 `"steel.diagnostics"`）；返回 JSON 字符串；捕获错误时回显 `"LSP: ..."` 并返回 `#f`。
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。

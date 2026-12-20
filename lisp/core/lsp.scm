@@ -30,6 +30,9 @@
 (define (lsp-status)
   (message (string-append "LSP: " (%lsp-status))))
 
+(define (lsp-capability-label value)
+  (if value "yes" "no"))
+
 (define (lsp-capabilities)
   (let ((value (with-handler
                  (lambda (error) (vector "error" (value->string error)))
@@ -37,11 +40,22 @@
     (if (and (> (vector-length value) 0) (string=? (vector-ref value 0) "error"))
         (message (vector-ref value 1))
         (message (string-append "LSP: encoding=" (vector-ref value 0)
-                                " save=" (if (vector-ref value 1) "yes" "no")
-                                " hover=" (if (vector-ref value 2) "yes" "no")
-                                " definition=" (if (vector-ref value 3) "yes" "no")
-                                " symbols=" (if (vector-ref value 4) "yes" "no")
-                                " folding=" (if (vector-ref value 6) "yes" "no"))))))
+                                " save=" (lsp-capability-label (vector-ref value 1))
+                                " hover=" (lsp-capability-label (vector-ref value 2))
+                                " definition=" (lsp-capability-label (vector-ref value 3))
+                                " symbols=" (lsp-capability-label (vector-ref value 4))
+                                " references=" (lsp-capability-label (vector-ref value 5))
+                                " folding=" (lsp-capability-label (vector-ref value 6))
+                                " completion=" (lsp-capability-label (vector-ref value 7))
+                                " rename=" (lsp-capability-label (vector-ref value 8))
+                                " formatting=" (lsp-capability-label (vector-ref value 9))
+                                " range-formatting=" (lsp-capability-label (vector-ref value 10))
+                                " code-actions=" (lsp-capability-label (vector-ref value 11))
+                                " signature-help=" (lsp-capability-label (vector-ref value 12))
+                                " inlay-hints=" (lsp-capability-label (vector-ref value 13))
+                                " semantic-tokens=" (lsp-capability-label (vector-ref value 14))
+                                " workspace-symbols=" (lsp-capability-label (vector-ref value 15))
+                                " document-links=" (lsp-capability-label (vector-ref value 16)))))))
 
 (define (lsp-configuration section)
   (with-handler

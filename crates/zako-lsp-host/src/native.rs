@@ -424,6 +424,16 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 zako_lisp::native::b(capabilities.document_symbols),
                 zako_lisp::native::b(capabilities.references),
                 zako_lisp::native::b(capabilities.folding_ranges),
+                zako_lisp::native::b(capabilities.completion),
+                zako_lisp::native::b(capabilities.rename),
+                zako_lisp::native::b(capabilities.formatting),
+                zako_lisp::native::b(capabilities.range_formatting),
+                zako_lisp::native::b(capabilities.code_actions),
+                zako_lisp::native::b(capabilities.signature_help),
+                zako_lisp::native::b(capabilities.inlay_hints),
+                zako_lisp::native::b(capabilities.semantic_tokens),
+                zako_lisp::native::b(capabilities.workspace_symbols),
+                zako_lisp::native::b(capabilities.document_links),
             ]))
         }
     });

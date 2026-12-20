@@ -692,13 +692,13 @@ Workspace edit 规则：
 | LSP ServerSpec | `zako-lang::profile::ServerSpec`；按 profile.servers 启动，空列表回退 `ZAKO_LSP_COMMAND`/`ZAKO_LSP_ARGS`（默认 `steel-language-server`） |
 | LSP 自动启动与空闲诊断 | `LspExtension::poll` 扫描共享带文件 buffer，后台线程按 `auto_start` 自动启动（Scheme box 变量 `*lsp-auto-start*` 经 `%lsp-set-auto-start!` 同步控制总开关，默认开启）；同一 `(server, root)` 手动或自动只尝试一次，`lsp-stop` 取消进行中的启动且不触发重启；`%next-event` 100 ms 空闲 tick 轮询并提交变化帧；`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在 250 ms 静默窗口后合并为最新版本发送 |
 | 多会话 | `LspState` 按 `(server name, root)` 复用；同语言 buffer 自动共享会话 |
-| capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental |
+| capabilities / encoding | 读取 `InitializeResult`；协商 UTF-8/16/32，默认 UTF-16；按 `textDocumentSync` 选择 full/incremental；缓存 17 元能力向量（hover/definition/documentSymbol/references/foldingRange 及 completion/rename/formatting/rangeFormatting/codeAction/signatureHelp/inlayHint/semanticTokens/workspaceSymbol/documentLink），`initialize` 声明对应 client capabilities（含 `workspace.workspaceEdit.documentChanges`）；`%lsp-supports?` 对常见 method 按缓存判断，未知 method 仍返回 `#t` 作为通用请求逃生口 |
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close；窗口路径中的 Windows verbatim 前缀在 URI 转换时剥离 |
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 以 typed `ServerRequestId` 交给 host，应用 `changes` / `documentChanges` 文本编辑后回包；文件操作暂拒绝；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存；`%buffer-diagnostics` 暴露完整 display 行；`diagnostics.scm` 合并 LSP 诊断与 tree-sitter 语法错误，提供诊断列表 `*Diagnostics*`、`next-error`/`previous-error` 与版本校验跳转 |
 | LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
 | LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
-| 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group |
+| 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group；`%buffer-apply-edits!` 暴露 display 坐标批量事务，要求所有区间落在 real 文本（不触碰 virtual span），整批校验通过后一次提交 |
 | workspace edit | `workspace/applyEdit` 作为 typed request 交给 host；支持 `changes`/`documentChanges` 文本编辑，后台加载目标文件，版本不符或文件操作则回失败 |
 | workspace root | 取 `rt.cwd`；位于 git 仓库内时取最近含 `.git` 的祖先；不再由 ServerSpec root markers 决定 |
 | 通用 LSP 请求 | `%lsp-request` + Scheme `lsp-request`；typed hover/definition 仍保留 |

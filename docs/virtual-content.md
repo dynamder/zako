@@ -121,7 +121,9 @@ buffer 级编辑模式决定 source / virtual 两类修改是否允许：
 | `locked` | 拒绝 | 拒绝 | 严格只读；手册、help 等生成 buffer |
 
 `read-only` 只拦住会改变 source 的操作：`realize`、Real region 的 insert/delete、
-LSP 批量编辑、insert-file，以及 undo/redo 中触及 source 的组。纯 virtual 的
+LSP 批量编辑、`%buffer-apply-edits!`、insert-file，以及 undo/redo 中触及 source
+的组。`%buffer-apply-edits!` 只接受 real 文本范围内的编辑，触碰 virtual span 的
+编辑会整批拒绝。纯 virtual 的
 insert/delete、span 的增删和 virtual-only undo 仍然允许。`locked` 在此之上再拒绝
 所有 virtual 修改。
 

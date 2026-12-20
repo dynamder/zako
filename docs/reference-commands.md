@@ -366,7 +366,7 @@
 | `lsp-start` | 未绑定 | 否 | 为当前 buffer 启动/复用对应语言 server；回显 `LSP: <status>`，失败回显 `LSP: error: ...`。默认情况下匹配文件会自动启动，此命令用于手动启动、等待进行中的自动启动或重试失败项。 |
 | `lsp-stop` | 未绑定 | 否 | 停止全部语言服务并回显 `LSP: <status>`；已尝试的自动启动 key 会被记录，后续不会自动重启。 |
 | `lsp-status` | 未绑定 | 否 | 显示当前 LSP 状态文本。 |
-| `lsp-capabilities` | 未绑定 | 否 | 回显协商能力：`encoding=... save=... hover=... definition=... symbols=... folding=...`；出错时回显错误。 |
+| `lsp-capabilities` | 未绑定 | 否 | 回显协商能力：`encoding=... save=... hover=... definition=... symbols=... references=... folding=... completion=... rename=... formatting=... range-formatting=... code-actions=... signature-help=... inlay-hints=... semantic-tokens=... workspace-symbols=... document-links=...`；出错时回显错误。 |
 | `lsp-request` | 未绑定 | 否（函数带两个参数） | `(lsp-request method params)` 发送通用请求并等待任务结果，回显结果或错误，返回结果向量。 |
 | `lsp-goto-definition` | 全局 `M-.` | 否 | 在后台任务中请求定义并等待；成功切换 buffer、设置 auto-mode、跳到位置并回显 `Definition`；`No definition`、`Definition cancelled` 或 `LSP error: ...`。 |
 | `lsp-hover` | scm `C-c C-h` | 否 | 等待 hover 结果并回显文本；空文本回显 `No hover information`，取消/错误有对应消息。 |

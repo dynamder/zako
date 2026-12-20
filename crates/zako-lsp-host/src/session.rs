@@ -64,9 +64,21 @@ pub struct Capabilities {
     pub document_symbols: bool,
     pub references: bool,
     pub folding_ranges: bool,
+    pub completion: bool,
+    pub rename: bool,
+    pub formatting: bool,
+    pub range_formatting: bool,
+    pub code_actions: bool,
+    pub signature_help: bool,
+    pub inlay_hints: bool,
+    pub semantic_tokens: bool,
+    pub workspace_symbols: bool,
+    pub document_links: bool,
 }
 
 impl Capabilities {
+    /// Common methods are checked against the cached InitializeResult;
+    /// unknown methods return true so `%lsp-request` stays an escape hatch.
     pub fn supports(&self, method: &str) -> bool {
         match method {
             "textDocument/hover" => self.hover,
@@ -77,6 +89,18 @@ impl Capabilities {
             "textDocument/documentSymbol" => self.document_symbols,
             "textDocument/references" => self.references,
             "textDocument/foldingRange" => self.folding_ranges,
+            "textDocument/completion" => self.completion,
+            "textDocument/rename" => self.rename,
+            "textDocument/formatting" => self.formatting,
+            "textDocument/rangeFormatting" => self.range_formatting,
+            "textDocument/codeAction" => self.code_actions,
+            "textDocument/signatureHelp" => self.signature_help,
+            "textDocument/inlayHint" => self.inlay_hints,
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
+                self.semantic_tokens
+            }
+            "workspace/symbol" => self.workspace_symbols,
+            "textDocument/documentLink" => self.document_links,
             _ => true,
         }
     }
@@ -363,12 +387,69 @@ fn initialize_params(spec: &ServerSpec, root: &Path) -> Value {
                 "synchronization": { "dynamicRegistration": false },
                 "publishDiagnostics": { "relatedInformation": false, "versionSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "declaration": { "linkSupport": true },
                 "definition": { "linkSupport": true },
+                "typeDefinition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": false,
+                        "documentationFormat": ["plaintext", "markdown"]
+                    }
+                },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "documentationFormat": ["plaintext", "markdown"]
+                    }
+                },
+                "rename": { "prepareSupport": false },
+                "documentFormatting": { "dynamicRegistration": false },
+                "documentRangeFormatting": { "dynamicRegistration": false },
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {
+                            "valueSet": [
+                                "quickfix",
+                                "refactor",
+                                "refactor.extract",
+                                "refactor.inline",
+                                "refactor.rewrite",
+                                "source",
+                                "source.organizeImports"
+                            ]
+                        }
+                    }
+                },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": {},
-                "foldingRange": { "lineFoldingOnly": false }
+                "documentLink": {},
+                "foldingRange": { "lineFoldingOnly": false },
+                "semanticTokens": {
+                    "requests": { "range": true, "full": { "delta": false } },
+                    "tokenTypes": [
+                        "namespace", "type", "class", "enum", "interface", "struct",
+                        "typeParameter", "parameter", "variable", "property", "enumMember",
+                        "event", "function", "method", "macro", "keyword", "modifier",
+                        "comment", "string", "number", "regexp", "operator", "decorator"
+                    ],
+                    "tokenModifiers": [
+                        "declaration", "definition", "readonly", "static", "deprecated",
+                        "abstract", "async", "modification", "documentation",
+                        "defaultLibrary"
+                    ],
+                    "formats": ["relative"],
+                    "overlappingTokenSupport": false,
+                    "multilineTokenSupport": false,
+                    "serverCancelSupport": false
+                },
+                "inlayHint": {}
             },
-            "workspace": { "workspaceFolders": true, "configuration": true }
+            "workspace": {
+                "workspaceFolders": true,
+                "configuration": true,
+                "workspaceEdit": { "documentChanges": true },
+                "symbol": {}
+            }
         },
         "workspaceFolders": [ { "uri": root_uri, "name": "workspace" } ]
     });
@@ -400,6 +481,16 @@ fn capabilities_from(response: &Value) -> Capabilities {
         document_symbols: provider("documentSymbolProvider"),
         references: provider("referencesProvider"),
         folding_ranges: provider("foldingRangeProvider"),
+        completion: provider("completionProvider"),
+        rename: provider("renameProvider"),
+        formatting: provider("documentFormattingProvider"),
+        range_formatting: provider("documentRangeFormattingProvider"),
+        code_actions: provider("codeActionProvider"),
+        signature_help: provider("signatureHelpProvider"),
+        inlay_hints: provider("inlayHintProvider"),
+        semantic_tokens: provider("semanticTokensProvider"),
+        workspace_symbols: provider("workspaceSymbolProvider"),
+        document_links: provider("documentLinkProvider"),
     }
 }
 
@@ -1261,7 +1352,17 @@ mod tests {
                 "hoverProvider": true,
                 "definitionProvider": { "workDoneProgress": true },
                 "documentSymbolProvider": true,
-                "foldingRangeProvider": { "workDoneProgress": true }
+                "foldingRangeProvider": { "workDoneProgress": true },
+                "completionProvider": { "triggerCharacters": ["("] },
+                "renameProvider": { "prepareProvider": false },
+                "documentFormattingProvider": true,
+                "documentRangeFormattingProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
+                "signatureHelpProvider": { "triggerCharacters": ["("] },
+                "inlayHintProvider": true,
+                "semanticTokensProvider": { "legend": { "tokenTypes": [], "tokenModifiers": [] }, "full": true },
+                "workspaceSymbolProvider": true,
+                "documentLinkProvider": {}
             }
         });
         let capabilities = capabilities_from(&response);
@@ -1272,7 +1373,81 @@ mod tests {
         assert!(!capabilities.references);
         assert!(capabilities.document_symbols);
         assert!(capabilities.folding_ranges);
+        assert!(capabilities.completion);
+        assert!(capabilities.rename);
+        assert!(capabilities.formatting);
+        assert!(capabilities.range_formatting);
+        assert!(capabilities.code_actions);
+        assert!(capabilities.signature_help);
+        assert!(capabilities.inlay_hints);
+        assert!(capabilities.semantic_tokens);
+        assert!(capabilities.workspace_symbols);
+        assert!(capabilities.document_links);
         assert_eq!(sync_kind_from(&response), SyncKind::Incremental);
+    }
+
+    #[test]
+    fn common_methods_report_unsupported_and_unknown_methods_escape() {
+        let capabilities = capabilities_from(&json!({ "capabilities": {} }));
+        for method in [
+            "textDocument/completion",
+            "textDocument/rename",
+            "textDocument/formatting",
+            "textDocument/rangeFormatting",
+            "textDocument/codeAction",
+            "textDocument/signatureHelp",
+            "textDocument/inlayHint",
+            "textDocument/semanticTokens/full",
+            "textDocument/semanticTokens/range",
+            "workspace/symbol",
+            "textDocument/documentLink",
+        ] {
+            assert!(!capabilities.supports(method), "{method}");
+        }
+        assert!(capabilities.supports("custom/method"));
+    }
+
+    #[test]
+    fn initialize_params_declare_client_capabilities() {
+        let spec = ServerSpec::new("test", "server");
+        let root = std::env::temp_dir();
+        let params = initialize_params(&spec, &root);
+        let caps = &params["capabilities"];
+        let text = &caps["textDocument"];
+        for name in [
+            "hover",
+            "declaration",
+            "definition",
+            "typeDefinition",
+            "implementation",
+            "completion",
+            "signatureHelp",
+            "rename",
+            "documentFormatting",
+            "documentRangeFormatting",
+            "codeAction",
+            "documentSymbol",
+            "references",
+            "documentLink",
+            "foldingRange",
+            "semanticTokens",
+            "inlayHint",
+        ] {
+            assert!(text.get(name).is_some(), "missing textDocument.{name}");
+        }
+        assert_eq!(
+            text["completion"]["completionItem"]["snippetSupport"],
+            json!(false)
+        );
+        assert_eq!(
+            text["semanticTokens"]["requests"]["full"]["delta"],
+            json!(false)
+        );
+        assert_eq!(
+            caps["workspace"]["workspaceEdit"]["documentChanges"],
+            json!(true)
+        );
+        assert!(caps["workspace"]["symbol"].is_object());
     }
 
     #[test]
