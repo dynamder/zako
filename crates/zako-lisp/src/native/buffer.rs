@@ -7,10 +7,11 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::BufferEditMode;
+use zako_core::TextEdit;
 use zako_core::encoding::Eol;
 use zako_core::ids::key_to_u64;
 use zako_core::marker::InsertionType;
-use zako_core::pos::CharPos;
+use zako_core::pos::{CharPos, CharRange};
 
 use super::register::prim;
 use super::{buffer_id, core_err, err, missing_id, n, vector};
@@ -24,6 +25,52 @@ pub fn visible_buffer_id(rt: &Runtime, id: i64) -> Result<zako_core::BufferId, S
         return Err(missing_id("buffer", id));
     }
     Ok(buffer)
+}
+
+fn sequence_items(value: &SteelVal, what: &str) -> Result<Vec<SteelVal>, SteelErr> {
+    match value {
+        SteelVal::ListV(list) => Ok(list.iter().cloned().collect()),
+        SteelVal::VectorV(values) => Ok(values.iter().cloned().collect()),
+        SteelVal::MutableVector(values) => Ok(values.get()),
+        _ => Err(err(format!("{what} must be a list or vector"))),
+    }
+}
+
+fn edit_position(value: &SteelVal, which: &str) -> Result<CharPos, SteelErr> {
+    match value {
+        SteelVal::IntV(position) if *position >= 0 => Ok(CharPos::new(*position as usize)),
+        SteelVal::IntV(position) => Err(err(format!("edit {which} out of range: {position}"))),
+        _ => Err(err(format!("edit {which} must be an integer"))),
+    }
+}
+
+fn parse_edits(value: &SteelVal) -> Result<Vec<TextEdit>, SteelErr> {
+    sequence_items(value, "edits")?
+        .iter()
+        .map(|row| {
+            let fields = sequence_items(row, "edit")?;
+            if fields.len() != 3 {
+                return Err(err("edit must be #(start end replacement)"));
+            }
+            let start = edit_position(&fields[0], "start")?;
+            let end = edit_position(&fields[1], "end")?;
+            if start > end {
+                return Err(err(format!(
+                    "edit range starts after it ends: {}..{}",
+                    start.get(),
+                    end.get()
+                )));
+            }
+            let text = match &fields[2] {
+                SteelVal::StringV(text) => text.to_string(),
+                _ => return Err(err("edit replacement must be a string")),
+            };
+            Ok(TextEdit {
+                range: CharRange::new(start, end),
+                text,
+            })
+        })
+        .collect()
 }
 
 pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
@@ -190,6 +237,19 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
             buffer
                 .delete(CharPos::new(start), CharPos::new(end))
                 .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%buffer-apply-edits!", |rt| {
+        move |id: i64, edits: SteelVal| -> Result<bool, SteelErr> {
+            let id = visible_buffer_id(&rt, id)?;
+            let edits = parse_edits(&edits)?;
+            let mut editor = rt.editor.lock();
+            let buffer = editor.buffer_mut(id).map_err(core_err)?;
+            if edits.iter().any(|edit| buffer.edit_touches_virtual(edit)) {
+                return Err(err("edits cannot touch virtual content"));
+            }
+            buffer.apply_edits(&edits).map_err(core_err)?;
+            Ok(true)
         }
     });
     prim(engine, &rt, "%buffer-text", |rt| {
