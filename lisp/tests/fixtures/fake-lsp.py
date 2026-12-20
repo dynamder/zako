@@ -1,8 +1,9 @@
 """A minimal LSP server used by the zako behavior checks.
 
-Not a real analyzer: it answers initialize/definition/hover and publishes one
-fixed diagnostic whenever a document is opened or changed, which is enough to
-exercise the client end to end.
+Not a real analyzer: it answers initialize/definition/hover/completion/
+references/rename/formatting and publishes three fixed diagnostics whenever a
+document is opened or changed, which is enough to exercise the client end to
+end.
 """
 
 import json
@@ -120,6 +121,11 @@ def main():
                             "definitionProvider": True,
                             "documentSymbolProvider": True,
                             "foldingRangeProvider": True,
+                            "referencesProvider": True,
+                            "completionProvider": {"triggerCharacters": ["("]},
+                            "renameProvider": {"prepareProvider": True},
+                            "documentFormattingProvider": True,
+                            "documentRangeFormattingProvider": True,
                         }
                     },
                 }
@@ -198,6 +204,133 @@ def main():
                     "jsonrpc": "2.0",
                     "id": message["id"],
                     "result": {"contents": {"kind": "plaintext", "value": "fake hover"}},
+                }
+            )
+        elif method == "textDocument/completion":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "isIncomplete": False,
+                        "items": [
+                            {
+                                "label": "display",
+                                "kind": 3,
+                                "detail": "procedure",
+                                "documentation": {
+                                    "kind": "plaintext",
+                                    "value": "Show a value",
+                                },
+                                "textEdit": {
+                                    "range": {
+                                        "start": {"line": 1, "character": 9},
+                                        "end": {"line": 1, "character": 10},
+                                    },
+                                    "newText": "display",
+                                },
+                            },
+                            {
+                                "label": "do",
+                                "kind": 14,
+                                "insertText": "do",
+                            },
+                        ],
+                    },
+                }
+            )
+        elif method == "textDocument/references":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": [
+                        {
+                            "uri": URI,
+                            "range": {
+                                "start": {"line": 0, "character": 8},
+                                "end": {"line": 0, "character": 9},
+                            },
+                        },
+                        {
+                            "uri": URI,
+                            "range": {
+                                "start": {"line": 1, "character": 9},
+                                "end": {"line": 1, "character": 10},
+                            },
+                        },
+                    ],
+                }
+            )
+        elif method == "textDocument/prepareRename":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "range": {
+                            "start": {"line": 1, "character": 9},
+                            "end": {"line": 1, "character": 10},
+                        },
+                        "placeholder": "x",
+                    },
+                }
+            )
+        elif method == "textDocument/rename":
+            new_name = message["params"].get("newName", "renamed")
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "changes": {
+                            URI: [
+                                {
+                                    "range": {
+                                        "start": {"line": 0, "character": 8},
+                                        "end": {"line": 0, "character": 9},
+                                    },
+                                    "newText": new_name,
+                                },
+                                {
+                                    "range": {
+                                        "start": {"line": 1, "character": 9},
+                                        "end": {"line": 1, "character": 10},
+                                    },
+                                    "newText": new_name,
+                                },
+                            ]
+                        }
+                    },
+                }
+            )
+        elif method == "textDocument/formatting":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": [
+                        {
+                            "range": {
+                                "start": {"line": 0, "character": 0},
+                                "end": {"line": 0, "character": 12},
+                            },
+                            "newText": "(define x 1)",
+                        }
+                    ],
+                }
+            )
+        elif method == "textDocument/rangeFormatting":
+            write_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": [
+                        {
+                            "range": message["params"]["range"],
+                            "newText": "formatted",
+                        }
+                    ],
                 }
             )
         elif method == "shutdown":

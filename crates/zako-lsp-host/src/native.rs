@@ -2,6 +2,7 @@
 //! session registry, document sync and the JSON conversion. Nothing here blocks
 //! for longer than one request.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,12 +17,162 @@ use zako_lang::profile::ServerSpec;
 use zako_lang::symbol::Symbol;
 use zako_lisp::Runtime;
 use zako_lisp::native::{buffer_id, core_err, err, i, n, prim, s, vector};
-use zako_lisp::task::{DefinitionTarget, TaskResult};
+use zako_lisp::task::{DefinitionTarget, TaskResult, TaskValue};
 
 use crate::extension::{LspState, SessionKey};
+use crate::facts::{self, Fact};
 use crate::session::{
     Session, canonical_path, find_buffer_for_file, path_to_uri, resolve_in_workspace, uri_to_path,
 };
+use crate::workspace_edit;
+
+fn fact_steel(fact: Fact) -> SteelVal {
+    match fact {
+        Fact::Text(text) => s(text),
+        Fact::Int(value) => i(value),
+    }
+}
+
+fn fact_row(row: Vec<Fact>) -> SteelVal {
+    vector(row.into_iter().map(fact_steel).collect())
+}
+
+fn facts_value(rows: Vec<Vec<Fact>>) -> SteelVal {
+    vector(rows.into_iter().map(fact_row).collect())
+}
+
+fn facts_task(rows: Vec<Vec<Fact>>) -> TaskResult {
+    TaskResult::Rows(
+        rows.into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|fact| match fact {
+                        Fact::Text(text) => TaskValue::Text(text),
+                        Fact::Int(value) => TaskValue::Int(value as i64),
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+fn completion_facts(
+    rt: &Runtime,
+    session: &Session,
+    buffer: BufferId,
+    position: usize,
+    result: &Value,
+) -> Result<Vec<Vec<Fact>>, String> {
+    let editor = rt.editor.lock();
+    let buffer = editor.buffer(buffer).map_err(|error| error.to_string())?;
+    facts::completion(
+        result,
+        buffer,
+        session.capabilities.encoding,
+        CharPos::new(position),
+    )
+}
+
+fn formatting_facts(
+    rt: &Runtime,
+    session: &Session,
+    buffer: BufferId,
+    method: &str,
+    result: &Value,
+) -> Result<Vec<Vec<Fact>>, String> {
+    let editor = rt.editor.lock();
+    let buffer = editor.buffer(buffer).map_err(|error| error.to_string())?;
+    facts::formatting_edits(result, method, buffer, session.capabilities.encoding)
+}
+
+fn reference_facts(
+    rt: &Runtime,
+    session: &Session,
+    result: &Value,
+) -> Result<Vec<Vec<Fact>>, String> {
+    let locations = facts::reference_locations(result, "textDocument/references")?;
+    let editor = rt.editor.lock();
+    let mut disk: HashMap<PathBuf, zako_core::Buffer> = HashMap::new();
+    let mut rows = Vec::new();
+    for location in locations {
+        let Some(path) = workspace_target(session, &location.uri) else {
+            continue;
+        };
+        let range = if let Some(id) = find_buffer_for_file(&editor, &path) {
+            let buffer = editor.buffer(id).map_err(|error| error.to_string())?;
+            facts::display_range_for_positions(
+                buffer,
+                session.capabilities.encoding,
+                location.start,
+                location.end,
+            )
+        } else {
+            if !disk.contains_key(&path) {
+                let Ok(file) = zako_core::encoding::read_file(&path) else {
+                    continue;
+                };
+                disk.insert(
+                    path.clone(),
+                    zako_core::Buffer::from_text("reference-target", &file.text),
+                );
+            }
+            facts::display_range_for_positions(
+                &disk[&path],
+                session.capabilities.encoding,
+                location.start,
+                location.end,
+            )
+        };
+        let Some(range) = range else {
+            continue;
+        };
+        rows.push(vec![
+            Fact::Text(path.to_string_lossy().into_owned()),
+            Fact::Int(range.start.get() as isize),
+            Fact::Int(range.end.get() as isize),
+        ]);
+    }
+    Ok(rows)
+}
+
+fn formatting_params(
+    rt: &Runtime,
+    session: &Session,
+    buffer: BufferId,
+    range: Option<(usize, usize)>,
+) -> Result<Value, SteelErr> {
+    let editor = rt.editor.lock();
+    let buffer = editor.buffer(buffer).map_err(core_err)?;
+    let path = buffer
+        .file
+        .as_deref()
+        .ok_or_else(|| err("buffer has no file"))?;
+    let mut params = json!({
+        "textDocument": { "uri": path_to_uri(path) },
+        "options": {
+            "tabSize": editor.options.tab_width,
+            "insertSpaces": editor.options.insert_spaces,
+        },
+    });
+    if let Some((start, end)) = range {
+        if start > end {
+            return Err(err(format!(
+                "format range starts after it ends: {start}..{end}"
+            )));
+        }
+        let start = buffer
+            .source_of_display(CharPos::new(start))
+            .ok_or_else(|| err("range is not in real text"))?;
+        let end = buffer
+            .source_of_display(CharPos::new(end))
+            .ok_or_else(|| err("range is not in real text"))?;
+        params["range"] = json!({
+            "start": session.position_of(buffer, start),
+            "end": session.position_of(buffer, end),
+        });
+    }
+    Ok(params)
+}
 
 fn visible_buffer(rt: &Runtime, value: i64) -> Result<BufferId, SteelErr> {
     let buffer = buffer_id(value).map_err(|_| err("no such buffer"))?;
@@ -407,6 +558,150 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
         }
     });
 
+    let completion_state = state.clone();
+    prim(engine, &rt, "%lsp-completion", move |rt| {
+        let state = completion_state.clone();
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.completion {
+                return Err(err("server does not support textDocument/completion"));
+            }
+            let params = document_params(&rt, &session, buffer, CharPos::new(position))?;
+            let result = session
+                .request("textDocument/completion", params)
+                .map_err(err)?;
+            let rows = completion_facts(&rt, &session, buffer, position, &result).map_err(err)?;
+            Ok(facts_value(rows))
+        }
+    });
+
+    let references_state = state.clone();
+    prim(engine, &rt, "%lsp-references", move |rt| {
+        let state = references_state.clone();
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.references {
+                return Err(err("server does not support textDocument/references"));
+            }
+            let mut params = document_params(&rt, &session, buffer, CharPos::new(position))?;
+            params["context"] = json!({ "includeDeclaration": true });
+            let result = session
+                .request("textDocument/references", params)
+                .map_err(err)?;
+            let rows = reference_facts(&rt, &session, &result).map_err(err)?;
+            Ok(facts_value(rows))
+        }
+    });
+
+    let prepare_rename_state = state.clone();
+    prim(engine, &rt, "%lsp-prepare-rename", move |rt| {
+        let state = prepare_rename_state.clone();
+        move |buffer: i64, position: usize| -> Result<SteelVal, SteelErr> {
+            let buffer_id = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer_id)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.rename {
+                return Ok(vector(vec![]));
+            }
+            let params = document_params(&rt, &session, buffer_id, CharPos::new(position))?;
+            let Ok(result) = session.request("textDocument/prepareRename", params) else {
+                return Ok(vector(vec![]));
+            };
+            let editor = rt.editor.lock();
+            let buffer = editor.buffer(buffer_id).map_err(core_err)?;
+            match facts::prepare_rename(&result, buffer, session.capabilities.encoding) {
+                Some(row) => Ok(fact_row(row)),
+                None => Ok(vector(vec![])),
+            }
+        }
+    });
+
+    let rename_state = state.clone();
+    prim(engine, &rt, "%lsp-rename", move |rt| {
+        let state = rename_state.clone();
+        move |buffer: i64, position: usize, new_name: String| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.rename {
+                return Err(err("server does not support textDocument/rename"));
+            }
+            let mut params = document_params(&rt, &session, buffer, CharPos::new(position))?;
+            params["newName"] = json!(new_name);
+            let result = session
+                .request("textDocument/rename", params)
+                .map_err(err)?;
+            if result.is_null() {
+                return Ok(vector(vec![n(0), n(0)]));
+            }
+            let mut editor = rt.editor.lock();
+            let summary = workspace_edit::apply_edit(
+                &mut editor,
+                session.capabilities.encoding,
+                &session.root,
+                &result,
+            )
+            .map_err(err)?;
+            Ok(vector(vec![n(summary.files), n(summary.edits)]))
+        }
+    });
+
+    let format_state = state.clone();
+    prim(engine, &rt, "%lsp-format", move |rt| {
+        let state = format_state.clone();
+        move |buffer: i64| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.formatting {
+                return Err(err("server does not support textDocument/formatting"));
+            }
+            let params = formatting_params(&rt, &session, buffer, None)?;
+            let result = session
+                .request("textDocument/formatting", params)
+                .map_err(err)?;
+            let rows = formatting_facts(&rt, &session, buffer, "textDocument/formatting", &result)
+                .map_err(err)?;
+            Ok(facts_value(rows))
+        }
+    });
+
+    let format_range_state = state.clone();
+    prim(engine, &rt, "%lsp-format-range", move |rt| {
+        let state = format_range_state.clone();
+        move |buffer: i64, start: usize, end: usize| -> Result<SteelVal, SteelErr> {
+            let buffer = visible_buffer(&rt, buffer)?;
+            let session = state
+                .session_for_buffer(buffer)
+                .ok_or_else(|| err("no language server"))?;
+            if !session.capabilities.range_formatting {
+                return Err(err("server does not support textDocument/rangeFormatting"));
+            }
+            let params = formatting_params(&rt, &session, buffer, Some((start, end)))?;
+            let result = session
+                .request("textDocument/rangeFormatting", params)
+                .map_err(err)?;
+            let rows = formatting_facts(
+                &rt,
+                &session,
+                buffer,
+                "textDocument/rangeFormatting",
+                &result,
+            )
+            .map_err(err)?;
+            Ok(facts_value(rows))
+        }
+    });
+
     let capabilities_state = state.clone();
     prim(engine, &rt, "%lsp-capabilities", move |rt| {
         let state = capabilities_state.clone();
@@ -592,23 +887,40 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
             let method = match kind.as_str() {
                 "hover" => "textDocument/hover",
                 "definition" => "textDocument/definition",
+                "completion" => "textDocument/completion",
+                "references" => "textDocument/references",
                 other => return Err(err(format!("unknown LSP task: {other}"))),
             };
-            let params = document_params(&rt, &session, buffer, CharPos::new(position))?;
+            let mut params = document_params(&rt, &session, buffer, CharPos::new(position))?;
+            if kind == "references" {
+                params["context"] = json!({ "includeDeclaration": true });
+            }
             let (id, _task) = rt.start_task(kind.clone());
             let runtime = rt.clone();
             let spawned = std::thread::Builder::new()
                 .name("zako-lsp-task".to_string())
                 .spawn(move || {
                     let result = match session.request(method, params) {
-                        Ok(value) if kind == "hover" => {
-                            TaskResult::Text(hover_text(&value).unwrap_or_default())
-                        }
-                        Ok(value) => TaskResult::Definition(first_location(&value).and_then(
-                            |(uri, start, end)| {
-                                resolve_target(&runtime, &session, &uri, start, end)
+                        Ok(value) => match kind.as_str() {
+                            "hover" => TaskResult::Text(hover_text(&value).unwrap_or_default()),
+                            "definition" => TaskResult::Definition(
+                                first_location(&value).and_then(|(uri, start, end)| {
+                                    resolve_target(&runtime, &session, &uri, start, end)
+                                }),
+                            ),
+                            "completion" => {
+                                match completion_facts(&runtime, &session, buffer, position, &value)
+                                {
+                                    Ok(rows) => facts_task(rows),
+                                    Err(message) => TaskResult::Error(message),
+                                }
+                            }
+                            "references" => match reference_facts(&runtime, &session, &value) {
+                                Ok(rows) => facts_task(rows),
+                                Err(message) => TaskResult::Error(message),
                             },
-                        )),
+                            _ => unreachable!(),
+                        },
                         Err(error) => TaskResult::Error(error),
                     };
                     runtime.finish_task(id, result);

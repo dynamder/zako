@@ -8,9 +8,9 @@ use steel::{SteelErr, SteelVal};
 use zako_core::ids::key_to_u64;
 
 use super::register::prim;
-use super::{core_err, err, missing_id, n, s, usize_arg, vector};
+use super::{b, core_err, err, i, missing_id, n, s, usize_arg, vector};
 use crate::runtime::Runtime;
-use crate::task::{TaskResult, WaitOutcome};
+use crate::task::{TaskResult, TaskValue, WaitOutcome};
 
 fn task_key(id: i64) -> Result<u64, SteelErr> {
     u64::try_from(id).map_err(|_| missing_id("task", id))
@@ -99,6 +99,25 @@ pub(crate) fn task_value(
                 n(target.end),
             ]))
         }
+        TaskResult::Rows(rows) => Ok(vector(vec![
+            s(kind),
+            s("ok"),
+            vector(
+                rows.into_iter()
+                    .map(|row| {
+                        vector(
+                            row.into_iter()
+                                .map(|cell| match cell {
+                                    TaskValue::Text(text) => s(text),
+                                    TaskValue::Int(value) => i(value as isize),
+                                    TaskValue::Bool(value) => b(value),
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            ),
+        ])),
         TaskResult::Error(message) => Ok(vector(vec![s(kind), s("error"), s(message)])),
     }
 }

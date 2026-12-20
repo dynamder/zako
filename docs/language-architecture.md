@@ -471,8 +471,8 @@ Workspace edit 规则：
 ### 6.4 LSP 命令
 
 - 命令层调用 Rust 原语，不在 Scheme 里拼 JSON-RPC。
-- 常用请求可以有 typed 包装：`lsp-definition`、`lsp-hover`、`lsp-references`、`lsp-document-symbols`。
-- 新功能优先走通用 `%lsp-request`，避免每加一个 method 就改 Rust。
+- 常用请求有 typed 原语与命令：`%lsp-definition`/`%lsp-hover`/`%lsp-completion`/`%lsp-references`/`%lsp-prepare-rename`/`%lsp-rename`/`%lsp-format`/`%lsp-format-range`/`%lsp-symbols`，Scheme 侧对应 `lsp-goto-definition`、`lsp-hover`、`lsp-completion`、`lsp-references`、`lsp-rename`、`lsp-format`、`lsp-format-range` 等命令；rename 与格式化结果复用 workspace edit / `%buffer-apply-edits!` 事务，不泄漏裸 JSON。
+- completion/references 同时支持 `%task-spawn-lsp` 的后台任务版本（C-g 可取消）；其他新功能仍可先用通用 `%lsp-request`，结果需要频繁使用或复杂归一化时再下沉为 typed 原语。
 - `workspace/configuration` 的应答在 session 启动时缓存；配置变更显式更新。
 
 ---

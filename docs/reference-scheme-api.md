@@ -288,7 +288,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 
 ### 显示选项
 
-- `(%set-display-option! name value)`：`name` 为 `"tab-width"` 时设置制表符宽度（非负整数，值 0 会被夹到 1，负数抛错）；为 `"truncate-lines"` 时设置截断开关（非负整数，0 为假、非 0 为真，负数抛错）；未知选项抛 `"unknown display option: ..."`。默认 `tab_width = 8`、`truncate_lines = #t`。v1 不支持 soft wrap，长行由截断/水平滚动处理。
+- `(%set-display-option! name value)`：`name` 为 `"tab-width"` 时设置制表符宽度（非负整数，值 0 会被夹到 1，负数抛错）；为 `"truncate-lines"` 时设置截断开关（非负整数，0 为假、非 0 为真，负数抛错）；为 `"insert-spaces"` 时设置 LSP formatting 的 `insertSpaces`（非负整数，0 为假、非 0 为真，负数抛错）；未知选项抛 `"unknown display option: ..."`。默认 `tab_width = 8`、`truncate_lines = #t`、`insert_spaces = #t`。v1 不支持 soft wrap，长行由截断/水平滚动处理。
 
 `%redisplay`、`%frame-text`、`%frame-snapshot`、`%frame-row`、`%frame-face`、`%frame-cursor`、`%frame-size`、`%resize-frame!` 等是显示/快照原语，详见[原语参考](reference-primitives.md)。
 
@@ -400,14 +400,18 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
 - `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
+- `(lsp-completion-candidates)`：等待 completion 任务，成功返回候选行列表，每行 `#(label kind detail documentation insert-text replace-start replace-end)`（display 坐标）；取消/错误回显后返回 `#f`。`(lsp-completion-apply row)` 用 `%buffer-apply-edits!` 应用一行的替换范围并回显 `Inserted <label>`。`(lsp-completion)` 命令：无候选回显 `No completions`；单候选直接应用；多候选用 `completing-read` 选 label 后应用。
+- `(lsp-references)`：等待 references 任务；无结果回显 `No references`；否则打开/刷新只读 `*References*`（`lsp-references-mode`），每行 `<path>:<start>-<end>`（display 坐标），回显 `References: N` 并返回行列表。`(lsp-references-goto)` 在列表中打开目标文件、设置 auto-mode 并跳到 start；`(lsp-references-next)`/`(lsp-references-previous)` 移动一行；`(lsp-references-quit)` 回到打开列表前的 buffer/point。
+- `(lsp-prepare-rename)`：调用 `%lsp-prepare-rename`，返回 `#(start end placeholder)` 或 `#()`，错误时回显 `LSP error: ...` 并返回 `#()`。`(lsp-rename new-name)`：调用 `%lsp-rename` 应用 workspace edit，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；错误回显并返回 `#f`。`(lsp-rename-interactive)` 用 placeholder 作为初始值读取 `"Rename to: "`，空输入回显 `Rename cancelled`。
+- `(lsp-format)`：请求 `%lsp-format` 并把编辑行列表经 `%buffer-apply-edits!` 原子应用，回显 `Already formatted` 或 `Formatted: N edit(s)`；错误回显 `LSP error: ...` 并返回 `#f`。`(lsp-format-range start end)` 对 display 区间 [start, end) 做同样的事；交互包装 `lsp-format-range-interactive` 使用当前 `region`，无选区回显 `No region`。
 - `(lsp-show-diagnostics)`：兼容入口，调用 `(diagnostics-list)` 打开当前 buffer 的诊断列表。
 - 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
-- LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
+- LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-completion`、`%lsp-references`、`%lsp-prepare-rename`、`%lsp-rename`、`%lsp-format`、`%lsp-format-range`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
 
 ## 任务与异步事件
 
 - `(task-list)`：返回当前可见任务的列表，每项向量 `#(id kind status)`；`status` 字符串为 `"running"`、`"done"` 或 `"cancelled"`。`tasks.scm` 为 `zako-task/done` 注册了处理函数：若任务仍在表中则回显 `"Task <kind>: <status>"`；已被 await 取走结果的任务不在表中，回调为空操作。
-- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`。
+- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"` 任务返回 `Rows` 结果，payload 是行向量。
 - `(on-async topic handler)`：注册主题处理函数 `(lambda (payload) ...)`；`topic` 可为字符串或 symbol，内部统一为 symbol；同一 topic 只保留一个 handler（覆盖旧的）；返回 symbol。
 - `(off-async topic)`：移除处理函数，返回 symbol。
 - `(dispatch-async! topic payload)`：调用该 topic 的 handler（在动态作用域内进入/离开 async scope 并结束 async 事件）；无 handler 时回显 `"Unhandled async event: <topic>"`。

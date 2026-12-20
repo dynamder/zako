@@ -17,8 +17,8 @@
       (check-echo "capabilities"
                   (string-append
                     "LSP: encoding=utf-16 save=yes hover=yes definition=yes"
-                    " symbols=yes references=no folding=yes completion=no"
-                    " rename=no formatting=no range-formatting=no code-actions=no"
+                    " symbols=yes references=yes folding=yes completion=yes"
+                    " rename=yes formatting=yes range-formatting=yes code-actions=no"
                     " signature-help=no inlay-hints=no semantic-tokens=no"
                     " workspace-symbols=no document-links=no"))
       (check "lsp configuration" "{\"diagnostics\":true}"
@@ -98,6 +98,87 @@
       (check "no pending task after hover"
              "0"
              (number->string (vector-length (%task-list))))
+
+      (set-buffer-text! (current-buffer) "(define y 2)\n(display x)\n")
+      (goto-char 23)
+      (let* ((rows (%lsp-completion (current-buffer) (point)))
+             (first (vector-ref rows 0))
+             (second (vector-ref rows 1)))
+        (check "completion count" 2 (vector-length rows))
+        (check "completion label" "display" (vector-ref first 0))
+        (check "completion kind" "function" (vector-ref first 1))
+        (check "completion detail" "procedure" (vector-ref first 2))
+        (check "completion documentation" "Show a value" (vector-ref first 3))
+        (check "completion insert" "display" (vector-ref first 4))
+        (check "completion range" (list 22 23)
+               (list (vector-ref first 5) (vector-ref first 6)))
+        (check "completion fallback prefix range" (list 22 23)
+               (list (vector-ref second 5) (vector-ref second 6))))
+      (let ((result (%task-await (%task-spawn-lsp "completion" (current-buffer) 23))))
+        (check "completion task status" "ok" (vector-ref result 1))
+        (check "completion task rows" 2 (vector-length (vector-ref result 2))))
+      (check "no pending task after completion"
+             "0"
+             (number->string (vector-length (%task-list))))
+      (let ((rows (lsp-completion-candidates)))
+        (check "completion candidates" 2 (length rows))
+        (lsp-completion-apply (car rows)))
+      (check-buffer "lsp completion applied" "(define y 2)\n(display display)\n")
+      (%buffer-undo! (current-buffer))
+      (check-buffer "lsp completion undone" "(define y 2)\n(display x)\n")
+
+      (goto-char 23)
+      (let* ((rows (%lsp-references (current-buffer) (point)))
+             (first (vector-ref rows 0)))
+        (check "references count" 2 (vector-length rows))
+        (check "reference path" #t (string-suffix? "sample.scm" (vector-ref first 0)))
+        (check "reference range" (list 8 9)
+               (list (vector-ref first 1) (vector-ref first 2))))
+      (let ((result (%task-await (%task-spawn-lsp "references" (current-buffer) 23))))
+        (check "references task status" "ok" (vector-ref result 1))
+        (check "references task rows" 2 (vector-length (vector-ref result 2))))
+      (let ((source (current-buffer)))
+        (lsp-references)
+        (check-echo "references echo" "References: 2")
+        (check "references buffer" "*References*" (buffer-name (current-buffer)))
+        (check "reference line" #t
+               (string-suffix? ":8-9" (%buffer-line-text (current-buffer) 0)))
+        (lsp-references-goto)
+        (check "references goto buffer" #t (eq? source (current-buffer)))
+        (check-point "references goto point" 1 9))
+
+      (goto-char 23)
+      (let ((prepared (%lsp-prepare-rename (current-buffer) (point))))
+        (check "prepare rename range" (list 22 23)
+               (list (vector-ref prepared 0) (vector-ref prepared 1)))
+        (check "prepare rename placeholder" "x" (vector-ref prepared 2)))
+      (goto-char 23)
+      (lsp-rename "value")
+      (check-buffer "lsp rename" "(define value 2)\n(display value)\n")
+      (check-echo "lsp rename echo" "Renamed: 2 edit(s) in 1 file(s)")
+      (%buffer-undo! (current-buffer))
+      (check-buffer "lsp rename undone" "(define y 2)\n(display x)\n")
+
+      (let ((rows (%lsp-format (current-buffer))))
+        (check "format rows" 1 (vector-length rows))
+        (check "format row" (list 0 12 "(define x 1)")
+               (list (vector-ref (vector-ref rows 0) 0)
+                     (vector-ref (vector-ref rows 0) 1)
+                     (vector-ref (vector-ref rows 0) 2))))
+      (lsp-format)
+      (check-echo "lsp format echo" "Formatted: 1 edit(s)")
+      (check-buffer "lsp format" "(define x 1)\n(display x)\n")
+      (set-buffer-text! (current-buffer) "(define x 1)\n(display x)\n")
+      (goto-char 0)
+      (let ((rows (%lsp-format-range (current-buffer) 0 12)))
+        (check "format range rows" 1 (vector-length rows))
+        (check "format range row" (list 0 12 "formatted")
+               (list (vector-ref (vector-ref rows 0) 0)
+                     (vector-ref (vector-ref rows 0) 1)
+                     (vector-ref (vector-ref rows 0) 2))))
+      (lsp-format-range 0 12)
+      (check-echo "lsp range format echo" "Formatted: 1 edit(s)")
+      (check-buffer "lsp range format" "formatted\n(display x)\n")
 
       (lsp-stop)
       (check-echo "stopped" "LSP: off")

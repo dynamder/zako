@@ -173,6 +173,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                         .map_err(|_| err(format!("tab width out of range: {value}")))?;
                     editor.options.tab_width = width.max(1);
                 }
+                "insert-spaces" => {
+                    let flag = usize::try_from(value)
+                        .map_err(|_| err(format!("display option value out of range: {value}")))?;
+                    editor.options.insert_spaces = flag != 0;
+                }
                 "truncate-lines" => {
                     let flag = usize::try_from(value)
                         .map_err(|_| err(format!("display option value out of range: {value}")))?;

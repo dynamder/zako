@@ -66,6 +66,7 @@ pub struct Capabilities {
     pub folding_ranges: bool,
     pub completion: bool,
     pub rename: bool,
+    pub rename_prepare: bool,
     pub formatting: bool,
     pub range_formatting: bool,
     pub code_actions: bool,
@@ -91,6 +92,7 @@ impl Capabilities {
             "textDocument/foldingRange" => self.folding_ranges,
             "textDocument/completion" => self.completion,
             "textDocument/rename" => self.rename,
+            "textDocument/prepareRename" => self.rename_prepare,
             "textDocument/formatting" => self.formatting,
             "textDocument/rangeFormatting" => self.range_formatting,
             "textDocument/codeAction" => self.code_actions,
@@ -402,7 +404,7 @@ fn initialize_params(spec: &ServerSpec, root: &Path) -> Value {
                         "documentationFormat": ["plaintext", "markdown"]
                     }
                 },
-                "rename": { "prepareSupport": false },
+                "rename": { "prepareSupport": true },
                 "documentFormatting": { "dynamicRegistration": false },
                 "documentRangeFormatting": { "dynamicRegistration": false },
                 "codeAction": {
@@ -473,6 +475,12 @@ fn capabilities_from(response: &Value) -> Capabilities {
             .get(name)
             .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
     };
+    let rename_provider = capabilities.get("renameProvider");
+    let rename_prepare = rename_provider
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("prepareProvider"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Capabilities {
         encoding,
         save,
@@ -483,6 +491,7 @@ fn capabilities_from(response: &Value) -> Capabilities {
         folding_ranges: provider("foldingRangeProvider"),
         completion: provider("completionProvider"),
         rename: provider("renameProvider"),
+        rename_prepare,
         formatting: provider("documentFormattingProvider"),
         range_formatting: provider("documentRangeFormattingProvider"),
         code_actions: provider("codeActionProvider"),
@@ -1375,6 +1384,7 @@ mod tests {
         assert!(capabilities.folding_ranges);
         assert!(capabilities.completion);
         assert!(capabilities.rename);
+        assert!(!capabilities.rename_prepare);
         assert!(capabilities.formatting);
         assert!(capabilities.range_formatting);
         assert!(capabilities.code_actions);
@@ -1392,6 +1402,7 @@ mod tests {
         for method in [
             "textDocument/completion",
             "textDocument/rename",
+            "textDocument/prepareRename",
             "textDocument/formatting",
             "textDocument/rangeFormatting",
             "textDocument/codeAction",

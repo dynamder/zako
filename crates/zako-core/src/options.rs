@@ -5,6 +5,7 @@ use crate::face::FaceId;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayOptions {
     pub tab_width: usize,
+    pub insert_spaces: bool,
     /// Severity → face table filled by Scheme. Index 0 is unused.
     pub diagnostic_faces: [Option<FaceId>; 4],
     /// v1 has no soft wrap: long lines are truncated and scrolled
@@ -16,6 +17,7 @@ impl DisplayOptions {
     pub fn new() -> Self {
         Self {
             tab_width: 8,
+            insert_spaces: true,
             truncate_lines: true,
             diagnostic_faces: [None; 4],
         }

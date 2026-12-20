@@ -19,10 +19,18 @@ pub struct DefinitionTarget {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskValue {
+    Text(String),
+    Int(i64),
+    Bool(bool),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskResult {
     Done,
     Text(String),
     Definition(Option<DefinitionTarget>),
+    Rows(Vec<Vec<TaskValue>>),
     Error(String),
     Cancelled,
 }

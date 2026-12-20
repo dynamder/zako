@@ -357,7 +357,7 @@
 | `diagnostics-goto` | diagnostics-list `Enter` | 否 | 跳到列表当前行对应的诊断；没有对应条目回显 `No diagnostic here`；非诊断列表 buffer 回显 `Not in diagnostics list`。 |
 | `diagnostics-quit` | diagnostics-list `q` | 否 | 回到打开诊断列表前的 buffer 与 point（已消失则回退 `*scratch*`），回显 `Quit`。 |
 
-### LSP（`lsp.scm`，8 个）
+### LSP（`lsp.scm`，13 个）
 
 `lsp.scm` 由 LSP host 扩展在 core 之后加载（`Extension::load` 读取 `lisp/core/lsp.scm`），不在 `init.scm` 的 require 列表中。默认行为是打开匹配文件后后台自动启动 `auto_start` 的 server（可在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 关闭）；编辑停止 250 ms 后才发送 `didChange`，空闲事件循环也会轮询并提交新诊断。
 
@@ -370,6 +370,11 @@
 | `lsp-request` | 未绑定 | 否（函数带两个参数） | `(lsp-request method params)` 发送通用请求并等待任务结果，回显结果或错误，返回结果向量。 |
 | `lsp-goto-definition` | 全局 `M-.` | 否 | 在后台任务中请求定义并等待；成功切换 buffer、设置 auto-mode、跳到位置并回显 `Definition`；`No definition`、`Definition cancelled` 或 `LSP error: ...`。 |
 | `lsp-hover` | scm `C-c C-h` | 否 | 等待 hover 结果并回显文本；空文本回显 `No hover information`，取消/错误有对应消息。 |
+| `lsp-completion` | 未绑定 | 候选多于一个时用 completing-read `"Completion: "` | 在后台任务中请求 point 处的 completion（C-g 可取消）；无候选项回显 `No completions` 并返回 `#f`；单个候选直接应用，多个候选按 label 选择后应用；通过 `%buffer-apply-edits!` 替换服务端给出的范围（或缓存回退的词前缀）并回显 `Inserted <label>`，返回是否插入。辅助入口 `lsp-completion-candidates` 返回候选行列表，`lsp-completion-apply` 直接应用一行。 |
+| `lsp-references` | 未绑定 | 否 | 在后台任务中请求 point 处的 references（C-g 取消）；无结果回显 `No references`；否则把 `#(path start end)` 行写入只读 `*References*`（`lsp-references-mode`），每行显示 `<path>:<start>-<end>`，记录返回 buffer/point，回显 `References: N` 并返回行列表；不会自动打开所有目标文件。`*References*` 键位：`Enter` `lsp-references-goto`、`n` `lsp-references-next`、`p` `lsp-references-previous`、`g` `lsp-references`、`q` `lsp-references-quit`。 |
+| `lsp-rename` | 未绑定 | 是：先调用 `%lsp-prepare-rename` 取 placeholder 作为初始值，再 minibuffer 读 `"Rename to: "` | 直接调用 `(lsp-rename new-name)` 时同步请求 `textDocument/rename` 并通过 workspace edit 事务应用，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；出错回显 `LSP error: ...` 并返回 `#f`。交互包装 `lsp-rename-interactive` 空输入回显 `Rename cancelled`。准备原语封装 `(lsp-prepare-rename)` 返回 `#(start end placeholder)` 或 `#()`。 |
+| `lsp-format` | 未绑定 | 否 | 同步请求 `textDocument/formatting` 并把返回的 display 编辑行经 `%buffer-apply-edits!` 原子应用（单 undo group）；无编辑回显 `Already formatted`，否则回显 `Formatted: N edit(s)` 并返回 `#t`；错误回显 `LSP error: ...` 并返回 `#f`。 |
+| `lsp-format-range` | 未绑定 | 是：当前 region（mark 与 point） | 交互包装读取 `region`（无选区回显 `No region`）并调用业务函数 `(lsp-format-range start end)`；同步请求 `textDocument/rangeFormatting` 并按 `lsp-format` 相同方式应用编辑与回显。 |
 | `lsp-show-diagnostics` | 未绑定 | 否 | 兼容入口：调用 `diagnostics-list` 列出当前 buffer 诊断并回显 `Diagnostics: N`。 |
 
 ### 手册与帮助（`doc.scm`，23 个）
