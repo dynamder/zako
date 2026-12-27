@@ -47,15 +47,15 @@
 
 | 命令（注册函数） | 业务函数与精确契约 |
 |---|---|
-| `find-file` → `find-file-interactive` | `(find-file path)`：展开路径并访问文件，执行 `set-auto-mode`，回显 `"Opened <buffer-name>"`。交互版读 `"Find file: "`，空串回显 `"Cancelled"`。打开失败的错误向调用方传播。 |
+| `find-file` → `find-file-interactive` | `(find-file path)`：展开路径并访问文件，执行 `set-auto-mode`，回显 `"Opened <buffer-name>"`。交互版用 `completing-read-provider` 与文件路径候选读 `"Find file: "`（目录候选带结尾 `/`），空串回显 `"Cancelled"`。打开失败的错误向调用方传播。 |
 | `save-buffer` → `save-buffer-interactive` | 业务入口有 `(save-current-buffer . options)`（当前 buffer 有文件名时保存，可选第一个参数为 force，回显 `"Wrote <file>"`，返回写入字节数；无文件名返回 `#f`；错误传播）和 `(save-buffer-object buffer path . options)`（有文件名走 `%buffer-save!`/`%buffer-save-force!`；成功回显并返回 `#t`；磁盘文件已变化返回 `(stale buffer)`；无文件名且 `path` 为空返回 `#f`；否则另存为并回显 `"Wrote <path>"` 返回 `#t`）。交互版遇到 stale 会读 `"File changed on disk; save anyway? (y/n) "`，以 `y` 开头才强制保存；其他保存错误经 `error-message` 回显并返回 `#f`；无文件名时转去读 `"Write file: "`。 |
-| `write-file` → `write-file-interactive` | `(write-file path)`：调用 `save-buffer-to-file` 写入并回显 `"Wrote <path>"`（`save-buffer-to-file` 返回写入字节数）；若当前是 `fundamental-mode` 则重新 `set-auto-mode`，`write-file` 自身返回该判断的结果。交互提示 `"Write file: "`，空串取消。 |
-| `insert-file` → `insert-file-interactive` | `(insert-file path)` → `insert-file-contents`：在 point 插入文件内容，回显 `"Inserted <path>"`，返回原生插入结果（插入文本末尾的字符位置）。提示 `"Insert file: "`。 |
+| `write-file` → `write-file-interactive` | `(write-file path)`：调用 `save-buffer-to-file` 写入并回显 `"Wrote <path>"`（`save-buffer-to-file` 返回写入字节数）；若当前是 `fundamental-mode` 则重新 `set-auto-mode`，`write-file` 自身返回该判断的结果。交互用文件路径补全提示 `"Write file: "`，空串取消。 |
+| `insert-file` → `insert-file-interactive` | `(insert-file path)` → `insert-file-contents`：在 point 插入文件内容，回显 `"Inserted <path>"`，返回原生插入结果（插入文本末尾的字符位置）。交互用文件路径补全提示 `"Insert file: "`。 |
 | `switch-to-buffer` → `switch-to-buffer-interactive` | `(switch-to-buffer name)`：查找已有 buffer，否则新建并猜测 auto-mode，切换后回显 `"Switched to <name>"`。交互用 `completing-read` 读 `"Switch to buffer: "`，补全表为 `(buffer-names)`。 |
 | `kill-buffer` → `kill-buffer-interactive` | `(kill-buffer name)`：不存在回显并返回 `#f`；已修改时只回显 `"Buffer <name> modified; kill anyway?"` 并返回 `#f`；否则调用 `(kill-buffer-force name)`（清 buffer-local 后杀掉，回显 `"Killed <name>"`，返回 `#t`）。交互版对已修改 buffer 读 `"Buffer <name> modified; kill anyway? (y/n) "`，以 `y` 开头才强制杀，否则回显 `not killed`。 |
 | `save-buffers-and-quit` → `save-buffers-and-quit-interactive` | `(save-buffers-and-quit answer paths)`：无修改 buffer 时立刻退出并返回 `'quit`；`answer` 以 `y`（不区分大小写）开头时保存所有已修改 buffer，成功退出返回 `'quit`，失败/取消返回 `'canceled`，需要补路径返回 `(needs-path BUFFER)`，磁盘变化返回 `(stale BUFFER)`（由调用方确认，绝不静默覆盖）；非肯定回答直接退出返回 `'quit`。交互版用 `quit-answer-action` 把回答归类为 `'save`/`'discard`/`'cancel`，负责询问 `"Save modified buffers? (y/n) "`、补路径 `"Save buffer <name> to file: "`、stale 确认和丢弃确认（`discard-buffers-prompt`），拒绝时回显 `"Quit canceled"`。 |
 | `execute-extended-command` → `execute-extended-command-interactive` | `(execute-extended-command name)`：把字符串转 symbol，存在则 `run-command`，否则回显 `"No command: <name>"`。交互用 `completing-read "M-x "` 补全 `(command-names)`，空输入回显 `"Quit"`。 |
-| `load-file` → `load-file-interactive` | `(load-file path)` → `load-scheme-file`：展开路径并检查加载深度后执行 `(load full)`；成功回显 `"Loaded <path>"`，失败经 `with-handler` 用 `error-message` 回显 `"Load error: ..."`。交互提示 `"Load file: "`，初值为当前 buffer 的文件名（若有）。 |
+| `load-file` → `load-file-interactive` | `(load-file path)` → `load-scheme-file`：展开路径并检查加载深度后执行 `(load full)`；成功回显 `"Loaded <path>"`，失败经 `with-handler` 用 `error-message` 回显 `"Load error: ..."`。交互用文件路径补全提示 `"Load file: "`，初值为当前 buffer 的文件名（若有）。 |
 | `describe-command` → `describe-command-interactive` | `(describe-command symbol)`：查 `command-doc` 与当前 local/global 键位，写入只读 `*Help*` buffer；无文档时回显 `"No command: ..."`。交互用 `completing-read "Describe command: "`。 |
 | `apropos` → `apropos-interactive` | `(apropos query)`：在命令名和文档中做子串查找，把结果写入 `*Help*`（标题 `Apropos: <query>`，无结果写 `No matches`）。交互提示 `"Apropos: "`。 |
 | `self-insert`（直接注册函数） | `(self-insert character)` 接受一个字符参数；按 `electric-pair-mode` 自动配对或跳过闭合符，否则 `insert`。它没有默认键位，正常键入由 `handle-key` 经 `self-insert-key` 调用，不经过 `run-command`。 |
@@ -116,11 +116,12 @@
 
 ## 小缓冲与回显 API
 
-- `(read-from-minibuffer prompt initial)`：激活 minibuffer（`%set-minibuffer!`），进入嵌入式事件循环读取一行，按 `Enter` 结束并返回文本；按 `C-g` 或收到 `quit` 事件会关闭 minibuffer 并抛出 `"Quit"`。
-- `(completing-read prompt initial table)`：同样的循环，但按 `Tab` 时用 `minibuffer-complete` 对 `table` 做前缀补全。`table` 是字符串列表。
+- `(read-from-minibuffer prompt initial)`：激活 minibuffer（`%set-minibuffer!`），进入嵌入式事件循环读取一行，按 `Enter` 结束并返回文本；按 `C-g`、`Esc` 或收到 `quit` 事件会关闭 minibuffer 并抛出 `"Quit"`。无候选来源。
+- `(completing-read prompt initial table)`：同样的循环，使用通用补全框架；`table` 是字符串列表，先做前缀匹配，无前缀匹配时回退到子串匹配。
+- `(completing-read-provider prompt initial provider)`：同上，但候选来源是 `provider`：`(provider input)` 返回候选 item（或字符串）列表；可用于动态来源（如文件路径、LSP）。`completing-read` 等价于传入静态 provider。
 - `(minibuffer-complete text table)`：过滤以 `text` 为前缀的候选；无候选回显 `"No match"` 并返回原文本；唯一候选返回该候选；多个候选取公共前缀，公共前缀等于 `text` 时回显 `"Incomplete"` 返回 `text`，否则返回公共前缀。`table` 为空时直接返回 `text`。
 - `(minibuffer-finish)`：关闭 minibuffer（清空 active、prompt、input）。
-- 循环中的按键：`Enter` 接受，`C-g` 取消（抛 `"Quit"`），`Tab` 补全，`Backspace` 删除最后一个字素；其他有字符的键追加到输入（`%key-char` 为空的控制键忽略）；`paste` 事件追加文本；`resize` 事件转发给 `%resize-frame!`。Esc 在 minibuffer 循环中没有特殊绑定。
+- 循环中的按键（minibuffer 循环绕过 keymap，全部在循环内处理）：`Enter` 接受当前选中项或输入文本；`C-g`/`Esc` 取消（关闭候选列表并按 `"Quit"` 处理）；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，无候选时浏览历史；`M-p`/`M-n` 始终浏览历史；`Tab` 补全公共前缀或在多候选时循环选择，`S-Tab` 反向循环；`C-g` 与 `Esc` 不修改历史。`Backspace` 删除最后一个字素；其他有字符的键追加到输入并重新过滤（`%key-char` 为空的控制键忽略）；`paste` 事件追加文本；`resize` 事件转发给 `%resize-frame!` 并更新候选列表。历史按 prompt 记录非空接受文本，接受时去重相邻重复项。
 - 示例：
 
 ```scheme
@@ -185,6 +186,7 @@
 | 杂项 | `C-c C-f` | `fold-toggle` |
 | 杂项 | `M-x` | `execute-extended-command` |
 | 杂项 | `M-.` | `lsp-goto-definition` |
+| 杂项 | `C-c C-j` | `lsp-completion` |
 | 帮助 | `C-c h i` / `C-c h t` / `C-c h s` | `doc-open-manual` / `tutorial-open` / `scheme-tutorial-open` |
 | 帮助 | `C-c h f` / `C-c h k` / `C-c h a` / `C-c h b` | `describe-command` / `describe-key` / `apropos` / `describe-bindings` |
 | 帮助 | `C-c h h`、`F1` | `help-for-help` |
@@ -370,7 +372,7 @@
 | `lsp-request` | 未绑定 | 否（函数带两个参数） | `(lsp-request method params)` 发送通用请求并等待任务结果，回显结果或错误，返回结果向量。 |
 | `lsp-goto-definition` | 全局 `M-.` | 否 | 在后台任务中请求定义并等待；成功切换 buffer、设置 auto-mode、跳到位置并回显 `Definition`；`No definition`、`Definition cancelled` 或 `LSP error: ...`。 |
 | `lsp-hover` | scm `C-c C-h` | 否 | 等待 hover 结果并回显文本；空文本回显 `No hover information`，取消/错误有对应消息。 |
-| `lsp-completion` | 未绑定 | 候选多于一个时用 completing-read `"Completion: "` | 在后台任务中请求 point 处的 completion（C-g 可取消）；无候选项回显 `No completions` 并返回 `#f`；单个候选直接应用，多个候选按 label 选择后应用；通过 `%buffer-apply-edits!` 替换服务端给出的范围（或缓存回退的词前缀）并回显 `Inserted <label>`，返回是否插入。辅助入口 `lsp-completion-candidates` 返回候选行列表，`lsp-completion-apply` 直接应用一行。 |
+| `lsp-completion` | 全局 `C-c C-j` | 多个去重候选时用 `completing-read-provider` 读 `"Completion: "` | 在后台任务中请求 point 处的 completion（C-g 可取消）；无候选项回显 `No completions` 并返回 `#f`；按 label 去重后单个候选直接应用，多个候选显示 kind 与 detail 并循环选择，按候选保存的原始行索引应用（重复 label 不会塌缩到第一行）；通过 `%buffer-apply-edits!` 替换服务端给出的范围（或缓存回退的词前缀）并回显 `Inserted <label>`，返回是否插入。辅助入口 `lsp-completion-candidates` 返回候选行列表，`lsp-completion-items` 构造去重候选，`lsp-completion-select` 按行索引或 label 选择，`lsp-completion-apply` 直接应用一行。 |
 | `lsp-references` | 未绑定 | 否 | 在后台任务中请求 point 处的 references（C-g 取消）；无结果回显 `No references`；否则把 `#(path start end)` 行写入只读 `*References*`（`lsp-references-mode`），每行显示 `<path>:<start>-<end>`，记录返回 buffer/point，回显 `References: N` 并返回行列表；不会自动打开所有目标文件。`*References*` 键位：`Enter` `lsp-references-goto`、`n` `lsp-references-next`、`p` `lsp-references-previous`、`g` `lsp-references`、`q` `lsp-references-quit`。 |
 | `lsp-rename` | 未绑定 | 是：先调用 `%lsp-prepare-rename` 取 placeholder 作为初始值，再 minibuffer 读 `"Rename to: "` | 直接调用 `(lsp-rename new-name)` 时同步请求 `textDocument/rename` 并通过 workspace edit 事务应用，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；出错回显 `LSP error: ...` 并返回 `#f`。交互包装 `lsp-rename-interactive` 空输入回显 `Rename cancelled`。准备原语封装 `(lsp-prepare-rename)` 返回 `#(start end placeholder)` 或 `#()`。 |
 | `lsp-format` | 未绑定 | 否 | 同步请求 `textDocument/formatting` 并把返回的 display 编辑行经 `%buffer-apply-edits!` 原子应用（单 undo group）；无编辑回显 `Already formatted`，否则回显 `Formatted: N edit(s)` 并返回 `#t`；错误回显 `LSP error: ...` 并返回 `#f`。 |

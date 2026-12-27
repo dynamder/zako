@@ -38,8 +38,7 @@ The following functionality is usable today:
 - Headless CLI, batch, eval, and query modes, plus an experimental single-session daemon
   shared by a TUI and eval-only CLI clients.
 
-Not yet implemented: imenu, a general completion framework (LSP completion is
-available via `lsp-completion`), registers, rectangle operations, multiple frames,
+Not yet implemented: imenu, registers, rectangle operations, multiple frames,
 soft wrap, and mouse-driven editing. LSP servers (by default `steel-language-server`)
 start automatically for matching files when `auto_start` is enabled; document
 diagnostics are sent after 250 ms of edit inactivity.
@@ -157,8 +156,11 @@ Add `--offline` to any xtask command when building without network access.
 - **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
   Emacs-style per-match keys, literal case preservation, `\&`/`\N` expansion, and
   per-replacement undo groups.
-- **Windows and modes** — splits, minibuffer with prefix completion, mode line,
-  major/minor modes, hooks, and buffer-local variables implemented in Scheme.
+- **Windows and modes** — splits, a general completion framework (providers,
+  prefix/substring filtering, common prefix, selection cycling, accept/cancel,
+  history, and a swappable candidate-list carrier) used by commands, buffers, file
+  paths, text objects, manual entries and LSP, mode line, major/minor modes, hooks,
+  and buffer-local variables implemented in Scheme.
 - **Scheme runtime** — a command loop driven by an editable Scheme core; commands,
   keymaps, and modes live in `lisp/core`, not in Rust. The extension host supports
   native extensions registered at startup, such as the bundled LSP extension.
@@ -249,10 +251,11 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | `M-d` / `M-Backspace` | kill to end of next word / kill back to start of previous word |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
-| `M-x` | run command (prefix completion) |
+| `M-x` | run command (completion) |
 | `C-g` (`Esc`) | cancel prefix / interrupt |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | go to definition (LSP starts automatically for matching files) |
+| `C-c C-j` | complete at point (LSP) |
 | `C-c C-f` | fold or unfold at point |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | insert / virtualize / realize / toggle / delete virtual content |
 | `C-c v n` / `C-c v p` | next / previous virtual region |

@@ -35,8 +35,7 @@ zako 当前版本为 0.1.1，仍在积极开发中。Windows 和 Linux 是受支
 - 无终端的 CLI、batch、eval 和 query 模式，以及实验性的单会话 daemon（由一个 TUI
   和若干只做 eval 的 CLI 客户端共享）。
 
-尚未实现：imenu、通用补全框架（LSP 补全已可用，如 `lsp-completion`）、register、矩形操作、
-多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
+尚未实现：imenu、register、矩形操作、多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
 `auto_start` 启用时随匹配文件自动启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装
@@ -145,8 +144,10 @@ cargo xtask ci
   其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
 - **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
   键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
-- **窗口与模式**——分屏、带前缀补全的 minibuffer、mode line、major/minor mode、
-  hook 和 buffer-local 变量，全部在 Scheme 侧实现。
+- **窗口与模式**——分屏、通用补全框架（providers、前缀/子串过滤、公共前缀、选择循环、
+  接受/取消、历史、命令/buffer/文件路径/文本对象/手册节点/LSP 来源，以及可替换的
+  候选列表载体）驱动的 minibuffer、mode line、major/minor mode、hook 和 buffer-local
+  变量，全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
   `lisp/core`，不在 Rust 里。扩展宿主支持在启动时注册原生扩展，例如内置的 LSP 扩展。
 - **scm-mode**——缩进、electric pair 与 electric indent、注释切换、
@@ -231,10 +232,11 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `M-d` / `M-Backspace` | 杀到下一个词尾 / 向前杀到上一个词首 |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
 | `C-x u` | undo |
-| `M-x` | 执行命令（支持前缀补全） |
+| `M-x` | 执行命令（支持补全） |
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | 跳到定义（匹配文件会自动启动 LSP） |
+| `C-c C-j` | 在 point 处补全（LSP） |
 | `C-c C-f` | 折叠或展开位置处的代码 |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | 插入 / 虚拟化 / 写回 / 切换 / 删除虚拟内容 |
 | `C-c v n` / `C-c v p` | 下一个 / 上一个虚拟 region |

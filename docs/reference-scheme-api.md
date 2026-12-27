@@ -24,7 +24,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 3. 调用每个扩展的 `Extension::load(engine, core_dir)`（失败只在 echo/stderr 报错，不阻止会话）；
 4. 发布引擎全局变量给扩展。
 
-`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
+`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`；`files.scm` 与 `minibuffer.scm` 会 require `completion.scm`，因此补全框架随 core 一并加载。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
 
 `init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。Rust 在用户 init 加载完成后对 TUI、`--cli` 与 daemon 调用顶层 `(zako-startup)`：当前 buffer 没有访问文件且 `(welcome-page-enabled?)` 为真时打开 `*Welcome*` 并重新回显 banner，否则保持当前 buffer（无文件时即 `*scratch*`）；`--eval`、`--load`、`--query` 与 `--batch` 不调用它。
 
@@ -192,6 +192,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 - `(directory-files path)`：列出目录项并排序；目录名带尾部 `/`；空 `path` 表示会话 cwd；IO 错误抛出。
 - `(make-directory path)`：递归创建目录（`create_dir_all`），返回 `#t`；失败抛 IO 错误。
 - `(basename path)` / `(dirname path)`：返回文件名/父目录字符串；无法取得时返回 `""`。
+- `(file-path-completion-provider)` / `(file-path-candidates input)`：文件路径补全 provider；拆分输入的目录与基名后用 `expand-file-name`/`directory-files` 列出目录项，返回 item 列表，目录候选带尾部 `/`，目录不存在时返回空列表。
 
 ### 访问、保存与插入
 
@@ -256,8 +257,9 @@ Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认�
 
 ## Minibuffer 与 echo
 
-- `(read-from-minibuffer prompt initial)`：用 `%set-minibuffer!` 激活小缓冲并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 调用无候选补全（`table` 为 `'()`，直接返回文本），`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。Esc 在该循环中不取消，只被当作无字符键忽略。
-- `(completing-read prompt initial table)`：同上，但 `Tab` 用 `table` 补全。`table` 是字符串列表；不会限制用户最终提交不在表中的文本。
+- `(read-from-minibuffer prompt initial)`：用 `%set-minibuffer!` 激活小缓冲并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`Esc`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 在无候选来源时保持输入不变，`Up`/`Down`/`C-p`/`C-n`/`M-p`/`M-n` 浏览 prompt 历史，`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。
+- `(completing-read prompt initial table)`：同上，但使用通用补全框架；`table` 是字符串列表。不会限制用户最终提交不在表中的文本；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，`Tab`/`S-Tab` 补全公共前缀或循环选择，`M-p`/`M-n` 浏览历史。
+- `(completing-read-provider prompt initial provider)`：同上，但候选来源是 provider 函数 `(lambda (input) candidates)`；适合动态候选（文件路径、LSP）。
 - `(minibuffer-complete text table)`：见上节命令参考的前缀补全规则；返回补全后的文本，不直接写回小缓冲。
 - `(minibuffer-finish)`：清空小缓冲状态（`%set-minibuffer! #f "" ""`）。
 - `(message text)`：把 `text` 前插到 `*messages*`，超过 `*message-limit*`（默认 200）时截断，设置普通 echo，返回 `text`。
@@ -266,6 +268,17 @@ Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认�
 - `(clear-echo)`：清空 echo 区域（`%set-echo! "" #f`）。
 - `(current-message)`：返回 `*messages*` 最新一条，日志为空返回 `""`。
 - `(messages-list)`：返回最新在前的消息日志列表（`*messages*` 是顶层变量）。
+
+## 补全框架（`completion.scm`）
+
+补全框架把候选来源、过滤、公共前缀、交互状态与候选列表载体分开；`completing-read` / `completing-read-provider`、M-x、buffer、文本对象、手册节点、文件路径与 LSP 共用同一套逻辑。
+
+- 候选 item 是向量 `#(value label kind detail)`：`(completion-item value label kind detail)` 构造，`completion-item-value`/`-label`/`-kind`/`-detail` 读取，`completion-item-display` 拼接 label、kind、detail；`completion-items-from-strings` 把字符串表转为 item。
+- provider 是 `(lambda (input) candidates)`，返回 item 或字符串列表；`completion-static-provider` 包装固定列表，`completion-provider-items` 归一化调用。
+- 过滤与合并：`completion-prefix-filter`、`completion-substring-filter`、`completion-filter`（空输入返回全部；有前缀匹配时返回前缀匹配，否则回退子串匹配）；`completion-common-prefix` 返回 item label 的公共前缀；`completion-dedupe-by-label` 按 label 保留首个 item。
+- 交互状态：`make-completion-state prompt provider input completing?` 创建；`completion-state-input`/`-items`/`-selected`/`-provider`/`-prompt`/`-history-index`/`-draft`/`-completing?` 读取；`completion-state-replace-input`、`completion-state-select`、`completion-state-cycle` 更新；`completion-accept-value`/`completion-accept-text` 返回接受结果，`completion-state-selected-item` 返回选中 item。`completion-handle-key state key` 返回 `#(status state message)`，status 为 `'continue`、`'show`、`'accept`、`'cancel` 或 `'message`，处理 Up/Down、C-n/C-p、Tab/S-Tab、Enter、C-g/Esc、M-p/M-n、Backspace 与可打印字符。
+- 历史：`minibuffer-history prompt` 返回该 prompt 的接受历史（最新在前）；`minibuffer-record-history! prompt text` 记录非空文本并去重相邻重复；`minibuffer-clear-history! prompt` 清空。`completion-state-history-older`/`newer` 导航并保留草稿。
+- 载体接口：`(make-completion-carrier open render update close)` 构造四元向量，`completion-carrier`/`set-completion-carrier!` 读取/替换当前载体；交互层只调用 `completion-carrier-open state`（返回 session）、`completion-carrier-render state session`、`completion-carrier-update state session`、`completion-carrier-close session`。默认载体 `completion-list-carrier` 把候选写入只读（`locked`）共享 buffer `*Completions*`（`completion-list-buffer-name`），在当前窗口下方分屏显示但不抢占焦点，用 `completion-selection` overlay 高亮选中行，滚动由 `completion-list-scroll-offset offset selected total height` 计算；关闭时删除临时窗口、恢复选中窗口/buffer/point 并删除列表 buffer。后续浮层弹窗只需替换载体，不改交互层。
 
 ## Faces 与显示选项
 
@@ -276,7 +289,8 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - 语法高亮：`keyword`、`string`、`comment`、`number`、`constant`、`function`、`operator`、`delimiter`、`type`、`fold`、`virtual`；
 - 手册/帮助：`doc-header`、`doc-heading-1`、`doc-heading-2`、`doc-heading-3`、`doc-code`、`doc-link`、`doc-strong`、`doc-em`、`doc-quote`、`doc-table-header`、`doc-rule`；
 - 诊断：`error`、`warning`、`info`；
-- 搜索：`isearch`、`isearch-lazy`、`isearch-fail`。
+- 搜索：`isearch`、`isearch-lazy`、`isearch-fail`；
+- 补全：`completion.scm` 定义 `completion-selection`（候选列表选中行）。
 
 并通过 `%set-diagnostic-face!` 把严重级别 1/2/3 映射到 `error`/`warning`/`info`（Rust 渲染诊断时按此表取 face，而不是硬编码名字）。
 
@@ -401,7 +415,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
 - `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
-- `(lsp-completion-candidates)`：等待 completion 任务，成功返回候选行列表，每行 `#(label kind detail documentation insert-text replace-start replace-end)`（display 坐标）；取消/错误回显后返回 `#f`。`(lsp-completion-apply row)` 用 `%buffer-apply-edits!` 应用一行的替换范围并回显 `Inserted <label>`。`(lsp-completion)` 命令：无候选回显 `No completions`；单候选直接应用；多候选用 `completing-read` 选 label 后应用。
+- `(lsp-completion-candidates)`：等待 completion 任务，成功返回候选行列表，每行 `#(label kind detail documentation insert-text replace-start replace-end)`（display 坐标）；取消/错误回显后返回 `#f`。`(lsp-completion-items rows)` 把行转为按 label 去重的候选 item（value 为原始行索引，显示 kind/detail）；`(lsp-completion-select rows choice)` 在 choice 为数字时按行索引选择（重复 label 不塌缩），为字符串时按 label 回退；`(lsp-completion-apply row)` 用 `%buffer-apply-edits!` 应用一行的替换范围并回显 `Inserted <label>`。`(lsp-completion)` 命令（默认绑定 `C-c C-j`）：无候选回显 `No completions`；去重后单候选直接应用；多候选经 `completing-read-provider` 选择后按保存的行索引应用。
 - `(lsp-references)`：等待 references 任务；无结果回显 `No references`；否则打开/刷新只读 `*References*`（`lsp-references-mode`），每行 `<path>:<start>-<end>`（display 坐标），回显 `References: N` 并返回行列表。`(lsp-references-goto)` 在列表中打开目标文件、设置 auto-mode 并跳到 start；`(lsp-references-next)`/`(lsp-references-previous)` 移动一行；`(lsp-references-quit)` 回到打开列表前的 buffer/point。
 - `(lsp-prepare-rename)`：调用 `%lsp-prepare-rename`，返回 `#(start end placeholder)` 或 `#()`，错误时回显 `LSP error: ...` 并返回 `#()`。`(lsp-rename new-name)`：调用 `%lsp-rename` 应用 workspace edit，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；错误回显并返回 `#f`。`(lsp-rename-interactive)` 用 placeholder 作为初始值读取 `"Rename to: "`，空输入回显 `Rename cancelled`。
 - `(lsp-format)`：请求 `%lsp-format` 并把编辑行列表经 `%buffer-apply-edits!` 原子应用，回显 `Already formatted` 或 `Formatted: N edit(s)`；错误回显 `LSP error: ...` 并返回 `#f`。`(lsp-format-range start end)` 对 display 区间 [start, end) 做同样的事；交互包装 `lsp-format-range-interactive` 使用当前 `region`，无选区回显 `No region`。
