@@ -73,6 +73,8 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `buffers/` | 创建、切换、kill、buffer 命名 |
 | `windows/` | 分屏、删除、布局、mode-line |
 | `display/` | 帧、face、高亮、滚动、光标、chrome |
+| `diagnostics/` | 诊断列表、导航、过期与空状态 |
+| `doc/` | 手册节点、导航、链接、分页教程与只读渲染 |
 | `minibuffer/` | prompt、补全、`M-x`、messages |
 | `scheme/` | eval、keymap、命令分发、task、process |
 | `scm-mode/` | Scheme 模式的缩进、导航、求值、注释 |

@@ -35,9 +35,9 @@ zako 当前版本为 0.1.1，仍在积极开发中。Windows 和 Linux 是受支
 - 无终端的 CLI、batch、eval 和 query 模式，以及实验性的单会话 daemon（由一个 TUI
   和若干只做 eval 的 CLI 客户端共享）。
 
-尚未实现：imenu、通用补全、register、矩形操作、多 frame、soft wrap 和鼠标编辑。
-LSP 服务器（默认是 `steel-language-server`）会在 `auto_start` 启用时随匹配文件自动
-启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
+尚未实现：imenu、通用补全框架（LSP 补全已可用，如 `lsp-completion`）、register、矩形操作、
+多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
+`auto_start` 启用时随匹配文件自动启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装
 

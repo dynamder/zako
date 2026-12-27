@@ -467,27 +467,37 @@ crossterm 在 raw 模式下对字节的改写：
 
 ```
 crates/
-  zako-core/     buffer.rs editor.rs window.rs frame.rs undo.rs marker.rs overlay.rs
-                 grapheme.rs encoding.rs face.rs highlight.rs diagnostics.rs key.rs
-  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs sexp.rs
-  zako-lisp/     runtime.rs engine.rs owner.rs lang.rs lsp.rs task.rs native.rs native/*.rs
-  zako-lsp/      client.rs jsonrpc.rs
-  zako-render/   display.rs layout.rs
+  zako-core/     buffer.rs editor.rs edit.rs window.rs frame.rs chrome.rs undo.rs marker.rs
+                 overlay.rs rect.rs pos.rs ids.rs options.rs grapheme.rs encoding.rs face.rs
+                 highlight.rs diagnostics.rs event.rs key.rs error.rs virtuals.rs
+                 test_support.rs lib.rs
+  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs sexp.rs symbol.rs
+                 textobject.rs tree.rs query.rs profile.rs injection.rs grammar.rs fold.rs lib.rs
+  zako-lisp/     runtime.rs engine.rs owner.rs extension.rs lang.rs lang/window.rs task.rs
+                 process.rs search.rs frame_text.rs native.rs native/buffer.rs native/display.rs
+                 native/events.rs native/files.rs native/language.rs native/process.rs
+                 native/register.rs native/search.rs native/syntax.rs native/system.rs
+                 native/tasks.rs native/tree.rs native/virtuals.rs native/window.rs lib.rs
+  zako-lsp/      client.rs jsonrpc.rs id.rs lib.rs
+  zako-lsp-host/ facts.rs extension.rs native.rs session.rs workspace_edit.rs lib.rs
+  zako-render/   display.rs layout.rs lib.rs
   zako-protocol/ lib.rs local.rs remote.rs transport.rs
   zako-tui/      lib.rs terminal.rs input.rs paint.rs
-  zako-platform/ paths.rs
+  zako-platform/ paths.rs process.rs lib.rs
   zako/          main.rs cli.rs daemon.rs
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
-xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs dist.rs install.rs
+xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs docs.rs process.rs doctor.rs
+                 dist.rs install.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm kill-ring.scm
                  buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
                  scm.scm events.scm util.scm vars.scm isearch.scm query-replace.scm
-                 doc.scm welcome.scm
+                 doc.scm welcome.scm virtuals.scm virtual-commands.scm fold.scm
+                 languages.scm diagnostics.scm eval.scm eval-raw.scm handler.scm
 ```
 
-不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
+库和二进制代码不用 `mod.rs`，用 `xxx.rs` + `xxx/`；`crates/zako/tests/` 下的共享测试支持目录（`issues_support/mod.rs`、`issues_daemon_support/mod.rs`）是例外。
 
 ## 8. 非目标（v1）
 

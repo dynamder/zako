@@ -38,10 +38,11 @@ The following functionality is usable today:
 - Headless CLI, batch, eval, and query modes, plus an experimental single-session daemon
   shared by a TUI and eval-only CLI clients.
 
-Not yet implemented: imenu, general completion, registers, rectangle operations,
-multiple frames, soft wrap, and mouse-driven editing. LSP servers (by default
-`steel-language-server`) start automatically for matching files when `auto_start` is
-enabled; document diagnostics are sent after 250 ms of edit inactivity.
+Not yet implemented: imenu, a general completion framework (LSP completion is
+available via `lsp-completion`), registers, rectangle operations, multiple frames,
+soft wrap, and mouse-driven editing. LSP servers (by default `steel-language-server`)
+start automatically for matching files when `auto_start` is enabled; document
+diagnostics are sent after 250 ms of edit inactivity.
 
 ## Installation
 

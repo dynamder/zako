@@ -801,7 +801,7 @@ Workspace edit 规则：
 1. **动态 grammar 的信任边界**：是否允许从 workspace 加载 `.so`？Helix 对 workspace 配置有 trust 门禁；zako 需要定义自己的策略。
 2. **ABI 固定策略**：runtime 的 tree-sitter 版本升级时，旧 grammar 如何处理？是否需要内置 ABI 区间和重编译提示。
 3. **多 server 的 UI 仲裁**：多个 server 都返回 hover/definition/诊断时，谁优先、如何展示来源。
-4. **LSP 功能范围**：首期是否只做 diagnostics/definition/hover，还是同时做 completion/documentSymbol；通用 `%lsp-request` 的 JSON 表示如何与 Scheme 值互转。
+4. **通用 `%lsp-request` 的 JSON 表示**：completion 与 documentSymbol 已实现（`%lsp-completion` + `lsp-completion`、`%lsp-symbols` + `lsp-symbols-source`）；通用 `%lsp-request` 的 JSON 表示如何与 Scheme 值互转仍待定。
 5. **query directive 支持**：是否支持 `#set!` 元数据（injection.language/priority/conceal）；不支持则 Helix/Neovim 风格 query 不能直接复用。
 6. **parse 线程**：何时把 parse 移出 owner 线程；移动后 tree/版本一致性如何保证。
 7. **workspace root**：已定案为 zako 启动 cwd；在 git 仓库内取 git root。暂不支持多 root。

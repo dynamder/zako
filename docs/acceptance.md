@@ -140,14 +140,16 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 操作：输入 `e` + `U+0301`（即 `e◌́`，可用输入法或粘贴）。
   - 期望：显示为单字符 `é`；cursor 移动/删除都当一个 grapheme。
   - 实测：
-  - 结论：分别复制了上述的组合字符和单字符，组合字符会当成两个grapheme。但组合字符末尾键入backspace就能变成期望的单字符。但在这种情况下，后续backspace会有残留字符
+    历史人工记录：分别复制了上述的组合字符和单字符，组合字符会当成两个grapheme。但组合字符末尾键入backspace就能变成期望的单字符。但在这种情况下，后续backspace会有残留字符
+    2026-12-28 headless 复核：`e` + U+0301 作为单个 grapheme 移动（`C-f` 0→2→3，`C-b` 3→2→0），一次 Backspace 删除整个 cluster 且无残留；ZWJ family 行为相同。自动化只覆盖插入与 Backspace 删除，不含光标移动断言：`lisp/tests/unicode/combining-cluster.scm`、`lisp/tests/unicode/delete-zwj.scm`。
+  - 结论：上述历史结论已不复现；2026-12-28 复核通过（自动化/headless，未在真终端人工复测）。实现见 `crates/zako-core/src/grapheme.rs:54-86`（`next_boundary`，移动）与 `crates/zako-core/src/grapheme.rs:26-51`（`prev_boundary`，Backspace 删除），修复于 `31135af`（2026-12-11）。
 
 - [x] **B4 删除不拆 cluster**
   
   - 操作：光标放在 `👨‍👩‍👧‍👦` 或 `é` 后面，连按 Backspace。
   - 期望：一次删一整个 grapheme；不会删出「半个」emoji 或孤立组合符。
   - 实测：
-  - 结论：通过，特殊情况见上
+  - 结论：通过，特殊情况见上（历史人工记录）。原「特殊情况」指 B3；B3 已于 2026-12-28 复核修复，由 `lisp/tests/unicode/combining-cluster.scm` 与 `lisp/tests/unicode/delete-zwj.scm` 覆盖。
 
 - [x] **B5 移动单位**
   
@@ -162,7 +164,9 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 期望：不做 soft wrap，视图横向滚动（hscroll），
     行首缩进/对齐不错位。
   - 实测：
-  - 结论：从超长行M-f到下一行时，左侧显示不全
+    历史人工记录：从超长行M-f到下一行时，左侧显示不全
+    2026-12-28 自动化复核：`lisp/tests/display/hscroll-scroll-back.scm` 通过，两行都从第 0 列开始显示。
+  - 结论：上述历史结论已不复现；2026-12-28 复核通过（自动化，未在真终端人工复测）。修复于 `914c81d`（2026-12-08）。
 
 - [x] **B7 ambiguous width**
   
@@ -241,8 +245,9 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 操作：输入字母、数字、标点；Enter；Tab。
   - 期望：正确插入；Enter 在 scm-mode 代码上下文按 electric-indent 缩进，
     字符串/注释里不缩进；Tab 触发 `indent-for-tab-command`。Enter 细节见 I3。
-  - 实测：scm下tab不会键入任何内容，除非自动换行缩进后按了backspace，之后可以tab，但是并不能调整的对齐的位置。fundamental tab会缩进
-  - 结论：
+  - 实测：历史人工记录：scm下tab不会键入任何内容，除非自动换行缩进后按了backspace，之后可以tab，但是并不能调整的对齐的位置。fundamental tab会缩进
+    2026-12-28 自动化复核（headless）：在 scm-mode 的 `)` 行按 Tab，缩进到 5 个空格。
+  - 结论：上述历史问题已不复现；2026-12-28 复核通过（headless，未在真终端人工复测）。`lisp/core/scm.scm:572` 设置 `indent-line-function` 为 `scm-indent-line`，`lisp/core/init.scm:82` 将 Tab 绑定到 `indent-for-tab-command`。
 
 - [x] **D2 undo / redo**
   
@@ -267,7 +272,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
     mode-line 显示选中字符数 `R:n`；`C-g` 取消 mark。跨 Real/虚拟层的 region
     不高亮。
   - 实测：
-  - 结论：region 高亮在 #16 中实现，需重测
+  - 结论：历史记录：region 高亮在 #16 中实现，需重测；2026-12-28 自动化复核：`lisp/tests/editing/region-highlight.scm` 通过，但该脚本只断言 mode-line 的 `R:3` 与 `C-g` 清 mark，不覆盖背景高亮与 kill ring 合并；真终端人工仍待复测。
 
 - [ ] **D4 mark 语义**
   
@@ -275,14 +280,15 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 期望：region = mark..point，方向无关；kill 后 mark 失效（不会误伤下一次操作）；
     `C-g` 清掉 mark，高亮和 mode-line 的 `R:n` 一起消失。
   - 实测：
-  - 结论：C-g 取消 mark 在 #16 中实现，需重测
+  - 结论：历史记录：C-g 取消 mark 在 #16 中实现，需重测；2026-12-28 自动化复核：`lisp/tests/editing/mark-cleared.scm` 通过（kill region 后 mark 失效，再次 kill 报 `No mark set`），`C-g` 清 mark 由 `lisp/tests/editing/region-highlight.scm` 覆盖；真终端人工仍待复测。
 
 - [ ] **D5 翻页与首尾**
   
   - 操作：打开长文件，`C-v`/`M-v`/`M-<`/`M->`。
   - 期望：翻一屏、到文件首/尾，point 跟随可视区，mode-line 行列同步。
-  - 实测：C-v, M-v的行为比较怪，首先他会往上，下移动一行，然后翻页，但翻页的时候两个页面没有任何重复的内容（emacs里是会留末尾的几行），如果连续C-v或M-v，第一次移动一行，后续正常，但只要没有连续，例如中间按了一次M-v在按C-v，又是先移动一行。光标总是在可视区域最后一行，保留相对的列位置
-  - 结论：不通过
+  - 实测：历史人工记录：C-v, M-v的行为比较怪，首先他会往上，下移动一行，然后翻页，但翻页的时候两个页面没有任何重复的内容（emacs里是会留末尾的几行），如果连续C-v或M-v，第一次移动一行，后续正常，但只要没有连续，例如中间按了一次M-v在按C-v，又是先移动一行。光标总是在可视区域最后一行，保留相对的列位置
+    2026-12-28 headless 复核：`C-v` 前进 20 行且没有预先移动一行；连续翻页恰好重叠 2 行（`1-22 → 21-42 → 41-62 → 61-82`）；向前翻页后 point 停在首个可见行；打断后的序列（`C-v C-n C-v`、`C-v M-v C-v`）与连续操作一致。旧记录中「保留相对的列位置」不成立：point 在第 4 列时按 `C-v` 会回到第 1 列。
+  - 结论：原「不通过」已不复现；2026-12-28 headless 复核符合期望；`lisp/tests/display/scroll-page.scm` 只断言一次 `scroll-up` 后第 21/22 行仍可见且 point 为 21:1（重叠与 point 位置），无预移一行、打断序列与列位置重置来自 headless 测量；真终端人工待复测。实现见 `crates/zako-core/src/editor.rs:633-660`，重叠常量 `SCROLL_CONTEXT_LINES=2` 见 `crates/zako-lisp/src/native/window.rs:18,201-206`；修复于 `b35cfac`（2026-12-08）与 `31135af`（2026-12-11）。
 
 - [x] **D6 recenter**
   
