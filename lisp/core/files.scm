@@ -3,6 +3,7 @@
 (require "util.scm")
 (require "messages.scm")
 (require "buffer.scm")
+(require "completion.scm")
 
 (define (expand-file-name path) (%expand-file-name path))
 (define (file-exists? path) (%file-exists? path))
@@ -12,6 +13,41 @@
 (define (make-directory path) (%make-directory path))
 (define (basename path) (%basename path))
 (define (dirname path) (%dirname path))
+
+(define (path-completion-separator directory)
+  (if (string-contains? directory "\\") "\\" "/"))
+
+(define (path-completion-label directory entry)
+  (cond
+    ((string=? directory "") entry)
+    ((or (string-suffix? "/" directory)
+         (string-suffix? "\\" directory))
+     (string-append directory entry))
+    (else
+     (string-append directory (path-completion-separator directory) entry))))
+
+(define (path-directory-part input)
+  (if (or (string-suffix? "/" input)
+          (string-suffix? "\\" input))
+      (let ((parent (dirname input))
+            (leaf (basename input)))
+        (if (string=? parent "")
+            leaf
+            (path-completion-label parent leaf)))
+      (dirname input)))
+
+(define (file-path-candidates input)
+  (let* ((directory (path-directory-part input))
+         (full-directory (expand-file-name directory)))
+    (if (file-directory? full-directory)
+        (map (lambda (entry)
+               (let ((label (path-completion-label directory entry)))
+                 (completion-item label label "" "")))
+             (directory-files full-directory))
+        '())))
+
+(define (file-path-completion-provider)
+  file-path-candidates)
 
 (define (visit-file path)
   (let* ((full (expand-file-name path))
@@ -55,6 +91,6 @@
 
 (provide
   basename default-directory dirname directory-files expand-file-name
-  file-directory? file-exists? insert-file-contents load-scheme-file
-  make-directory save-buffer-to-file save-current-buffer stale-file-error?
-  visit-file)
+  file-directory? file-exists? file-path-candidates file-path-completion-provider
+  insert-file-contents load-scheme-file make-directory save-buffer-to-file
+  save-current-buffer stale-file-error? visit-file)

@@ -11,6 +11,7 @@
 (require "modes.scm")
 (require "events.scm")
 (require "minibuffer.scm")
+(require "completion.scm")
 (require "kill-ring.scm")
 (require "virtuals.scm")
 
@@ -513,7 +514,8 @@
   (message (string-append "Opened " (buffer-name (current-buffer)))))
 
 (define (find-file-interactive)
-  (let ((path (read-from-minibuffer "Find file: " "")))
+  (let ((path (completing-read-provider "Find file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (find-file path))))
@@ -527,7 +529,8 @@
       #f))
 
 (define (write-file-interactive)
-  (let ((path (read-from-minibuffer "Write file: " "")))
+  (let ((path (completing-read-provider "Write file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (write-file path))))
@@ -556,7 +559,8 @@
   (insert-file-contents path))
 
 (define (insert-file-interactive)
-  (let ((path (read-from-minibuffer "Insert file: " "")))
+  (let ((path (completing-read-provider "Insert file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (insert-file path))))
@@ -828,7 +832,9 @@
 
 (define (load-file-interactive)
   (let* ((current (buffer-file-name (current-buffer)))
-         (path (read-from-minibuffer "Load file: " (if current current ""))))
+         (path (completing-read-provider "Load file: "
+                                         (if current current "")
+                                         (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (load-file path))))

@@ -123,6 +123,7 @@
   (define-key global-map (kbd "C-c C-f") 'fold-toggle)
   (define-key global-map (kbd "M-x") 'execute-extended-command)
   (define-key global-map (kbd "M-.") 'lsp-goto-definition)
+  (define-key global-map (kbd "C-c C-j") 'lsp-completion)
   (define-key global-map (kbd "C-c h i") 'doc-open-manual)
   (define-key global-map (kbd "C-c h t") 'tutorial-open)
   (define-key global-map (kbd "C-c h s") 'scheme-tutorial-open)

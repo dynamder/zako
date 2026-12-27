@@ -13,6 +13,7 @@
 (require "languages.scm")
 (require "diagnostics.scm")
 (require "minibuffer.scm")
+(require "completion.scm")
 
 (define *lsp-auto-start* (box #t))
 (add-hook 'after-init-hook
@@ -141,26 +142,57 @@
     (%buffer-apply-edits! (current-buffer) (list (vector start end text)))
     (message (string-append "Inserted " (vector-ref row 0)))))
 
+(define (lsp-completion-items rows)
+  (completion-dedupe-by-label
+   (let loop ((index 0) (rest rows) (acc '()))
+     (if (null? rest)
+         (reverse acc)
+         (let ((row (car rest)))
+           (loop (+ index 1)
+                 (cdr rest)
+                 (cons (completion-item index
+                                        (vector-ref row 0)
+                                        (vector-ref row 1)
+                                        (vector-ref row 2))
+                       acc)))))))
+
+(define (lsp-completion-select rows choice)
+  (cond
+    ((number? choice)
+     (if (and (>= choice 0) (< choice (length rows)))
+         (list-ref rows choice)
+         #f))
+    ((string=? choice "") #f)
+    (else
+     (find-first
+       (lambda (row) (string=? (vector-ref row 0) choice))
+       rows))))
+
 (define (lsp-completion)
-  (let ((rows (lsp-completion-candidates)))
+  (let* ((rows (lsp-completion-candidates)))
     (cond
       ((not rows) #f)
       ((null? rows)
        (message "No completions")
        #f)
-      ((null? (cdr rows))
-       (lsp-completion-apply (car rows))
-       #t)
       (else
-       (let* ((labels (map (lambda (row) (vector-ref row 0)) rows))
-              (label (completing-read "Completion: " "" labels))
-              (row (find-first
-                     (lambda (candidate)
-                       (string=? (vector-ref candidate 0) label))
-                     rows)))
-         (if row
-             (begin (lsp-completion-apply row) #t)
-             (begin (message "No completion selected") #f)))))))
+       (let ((items (lsp-completion-items rows)))
+         (cond
+           ((null? items)
+            (message "No completions")
+            #f)
+           ((null? (cdr items))
+            (lsp-completion-apply
+             (list-ref rows (completion-item-value (car items))))
+            #t)
+           (else
+            (let* ((choice (completing-read-provider
+                            "Completion: " ""
+                            (completion-static-provider items)))
+                   (row (lsp-completion-select rows choice)))
+              (if row
+                  (begin (lsp-completion-apply row) #t)
+                  (begin (message "No completion selected") #f))))))))))
 
 (define lsp-references-buffer-name "*References*")
 (define *lsp-references-entries* '())
@@ -382,7 +414,8 @@
 
 (provide
   *lsp-auto-start* lsp-capabilities lsp-completion lsp-completion-apply
-  lsp-completion-candidates lsp-configuration lsp-format lsp-format-range
+  lsp-completion-candidates lsp-completion-items lsp-completion-select
+  lsp-configuration lsp-format lsp-format-range
   lsp-goto-definition lsp-hover lsp-prepare-rename lsp-references
   lsp-references-goto lsp-references-list-buffer? lsp-references-quit lsp-rename
   lsp-rename-interactive lsp-request lsp-show-diagnostics lsp-start lsp-status lsp-stop)
