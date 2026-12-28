@@ -14,6 +14,8 @@
 (define *imenu-source* #f)
 (define *imenu-return* #f)
 (define *imenu-symbols-source* #f)
+(define document-symbol-unsupported
+  "server does not support textDocument/documentSymbol")
 
 (define (set-imenu-symbols-source! source)
   (set! *imenu-symbols-source* source))
@@ -50,8 +52,8 @@
   (cond
     ((string=? error "no language server")
      "Imenu: no language server")
-    ((string=? error "server does not support textDocument/documentSymbol")
-     "Imenu: server does not support textDocument/documentSymbol")
+    ((string=? error document-symbol-unsupported)
+     (string-append "Imenu: " document-symbol-unsupported))
     ((string=? error "Interrupted by user")
      "Imenu: cancelled")
     (else
@@ -95,7 +97,7 @@
                        (*imenu-symbols-source* buffer))))
        (cond
          ((not (vector? started))
-          (message "Imenu: no language server")
+          (message "Imenu: invalid symbol list")
           #f)
          ((string=? (vector-ref started 0) "error")
           (message (imenu-error-message (vector-ref started 1)))
@@ -104,7 +106,7 @@
           (let ((result (imenu-await-task (vector-ref started 1))))
             (imenu-accept-result buffer version result)))
          (else
-          (message "Imenu: no language server")
+          (message "Imenu: invalid symbol list")
           #f))))))
 
 (define (imenu-mode)
@@ -246,7 +248,7 @@
 (register-command! 'imenu-quit "Return from *Imenu* to the previous buffer." imenu-quit)
 
 (provide
-  imenu imenu-accept-result imenu-buffer? imenu-buffer-name imenu-error-message
+  document-symbol-unsupported imenu imenu-accept-result imenu-buffer? imenu-buffer-name imenu-error-message
   imenu-goto imenu-line-text imenu-mode imenu-mode-map imenu-next imenu-previous
   imenu-quit imenu-refresh imenu-row-target imenu-symbols-source
   set-imenu-symbols-source!)

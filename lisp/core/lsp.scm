@@ -400,8 +400,7 @@
     (let ((capabilities (%lsp-capabilities buffer)))
       (if (vector-ref capabilities 4)
           (vector "task" (%task-spawn-lsp "symbols" buffer 0))
-          (vector "error"
-                  "server does not support textDocument/documentSymbol")))))
+          (vector "error" document-symbol-unsupported)))))
 
 (set-lsp-folds-source! lsp-folds-source)
 (set-lsp-symbols-source! lsp-symbols-source)

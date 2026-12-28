@@ -25,6 +25,8 @@ use crate::session::{
 };
 use crate::workspace_edit;
 
+const DOCUMENT_SYMBOL_UNSUPPORTED: &str = "server does not support textDocument/documentSymbol";
+
 fn fact_steel(fact: Fact) -> SteelVal {
     match fact {
         Fact::Text(text) => s(text),
@@ -675,7 +677,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             if !session.capabilities.document_symbols {
-                return Err(err("server does not support textDocument/documentSymbol"));
+                return Err(err(DOCUMENT_SYMBOL_UNSUPPORTED));
             }
             let params = document_uri_params(&rt, buffer)?;
             let result = session
@@ -695,7 +697,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 .session_for_buffer(buffer)
                 .ok_or_else(|| err("no language server"))?;
             if !session.capabilities.document_symbols {
-                return Err(err("server does not support textDocument/documentSymbol"));
+                return Err(err(DOCUMENT_SYMBOL_UNSUPPORTED));
             }
             let params = document_uri_params(&rt, buffer)?;
             let result = session
@@ -766,7 +768,7 @@ pub(crate) fn register(engine: &mut Engine, rt: Arc<Runtime>, state: Arc<LspStat
                 other => return Err(err(format!("unknown LSP task: {other}"))),
             };
             if kind == "symbols" && !session.capabilities.document_symbols {
-                return Err(err("server does not support textDocument/documentSymbol"));
+                return Err(err(DOCUMENT_SYMBOL_UNSUPPORTED));
             }
             let mut params = if kind == "symbols" {
                 document_uri_params(&rt, buffer)?
