@@ -54,7 +54,7 @@
 | `switch-to-buffer` → `switch-to-buffer-interactive` | `(switch-to-buffer name)`：查找已有 buffer，否则新建并猜测 auto-mode，切换后回显 `"Switched to <name>"`。交互用 `completing-read` 读 `"Switch to buffer: "`，补全表为 `(buffer-names)`。 |
 | `kill-buffer` → `kill-buffer-interactive` | `(kill-buffer name)`：不存在回显并返回 `#f`；已修改时只回显 `"Buffer <name> modified; kill anyway?"` 并返回 `#f`；否则调用 `(kill-buffer-force name)`（清 buffer-local 后杀掉，回显 `"Killed <name>"`，返回 `#t`）。交互版对已修改 buffer 读 `"Buffer <name> modified; kill anyway? (y/n) "`，以 `y` 开头才强制杀，否则回显 `not killed`。 |
 | `save-buffers-and-quit` → `save-buffers-and-quit-interactive` | `(save-buffers-and-quit answer paths)`：无修改 buffer 时立刻退出并返回 `'quit`；`answer` 以 `y`（不区分大小写）开头时保存所有已修改 buffer，成功退出返回 `'quit`，失败/取消返回 `'canceled`，需要补路径返回 `(needs-path BUFFER)`，磁盘变化返回 `(stale BUFFER)`（由调用方确认，绝不静默覆盖）；非肯定回答直接退出返回 `'quit`。交互版用 `quit-answer-action` 把回答归类为 `'save`/`'discard`/`'cancel`，负责询问 `"Save modified buffers? (y/n) "`、补路径 `"Save buffer <name> to file: "`、stale 确认和丢弃确认（`discard-buffers-prompt`），拒绝时回显 `"Quit canceled"`。 |
-| `execute-extended-command` → `execute-extended-command-interactive` | `(execute-extended-command name)`：把字符串转 symbol，存在则 `run-command`，否则回显 `"No command: <name>"`。交互用 `completing-read "M-x "` 补全 `(command-names)`，空输入回显 `"Quit"`。 |
+| `execute-extended-command` → `execute-extended-command-interactive` | `(execute-extended-command name)`：把字符串转 symbol，存在则 `run-command`，否则回显 `"No command: <name>"`。交互用 `completing-read-provider "M-x "` 构造命令候选 item：value/label 为命令名，kind 为 `global-map` 中首个键位（无绑定为空），detail 为 `command-doc` 首行；空输入回显 `"Quit"`。 |
 | `load-file` → `load-file-interactive` | `(load-file path)` → `load-scheme-file`：展开路径并检查加载深度后执行 `(load full)`；成功回显 `"Loaded <path>"`，失败经 `with-handler` 用 `error-message` 回显 `"Load error: ..."`。交互用文件路径补全提示 `"Load file: "`，初值为当前 buffer 的文件名（若有）。 |
 | `describe-command` → `describe-command-interactive` | `(describe-command symbol)`：查 `command-doc` 与当前 local/global 键位，写入只读 `*Help*` buffer；无文档时回显 `"No command: ..."`。交互用 `completing-read "Describe command: "`。 |
 | `apropos` → `apropos-interactive` | `(apropos query)`：在命令名和文档中做子串查找，把结果写入 `*Help*`（标题 `Apropos: <query>`，无结果写 `No matches`）。交互提示 `"Apropos: "`。 |
@@ -121,6 +121,7 @@
 - `(completing-read-provider prompt initial provider)`：同上，但候选来源是 `provider`：`(provider input)` 返回候选 item（或字符串）列表；可用于动态来源（如文件路径、LSP）。`completing-read` 等价于传入静态 provider。
 - `(minibuffer-complete text table)`：过滤以 `text` 为前缀的候选；无候选回显 `"No match"` 并返回原文本；唯一候选返回该候选；多个候选取公共前缀，公共前缀等于 `text` 时回显 `"Incomplete"` 返回 `text`，否则返回公共前缀。`table` 为空时直接返回 `text`。
 - `(minibuffer-finish)`：关闭 minibuffer（清空 minibuffer buffer 与 active 状态）。
+- 候选列表：默认位置 `below-prompt`，在 minibuffer window 内提示行下方每行一个候选；提示行在 prompt 前显示 `%-6s ` 的 `cur/total` 计数（选中 prompt 时为 `*/total`，不可补全为 `!/total`）；提示行（计数前缀 + prompt + input）的 point 达到 minibuffer 窗宽 80%（按显示列，`1 + prompt 宽 + input 宽`，宽字符 2 列）且整行超宽时按显示列宽显式换行，否则单行截断；左列为候选名 + ` (kind)`（命令为首个键位），右列为 detail/docstring 首行并截断到 `min(80, 窗宽/2, 窗宽 - 左列宽 - 2)`（保证 `…` 在屏内）；`*completion-candidate-limit*` 默认 17（`set-completion-candidate-limit!` 设置），高度为提示行数 + 候选上限（受 frame 高度限制、有候选时只增不减），退出补全恢复高度 1；`*completion-popup-position*`（`set-completion-popup-position!`）可设为 `below-prompt`、`above-minibuffer`、`at-point` 或返回 rect 的函数；`above-minibuffer` / `at-point` 复用 floating 窗口（单列最多 8 行，不受换行规则影响），空间不足或会与 minibuffer 重叠时不弹窗。0 候选只保留提示行（可能多行，计数 `*/0` 或 `!/0`）；`completion-popup-rect` 对 `below-prompt` 返回候选区真实几何，0 候选返回 `#f`。
 - 循环中的按键（minibuffer 循环绕过 keymap，全部在循环内处理）：`Enter` 接受当前选中项或输入文本；`C-g`/`Esc` 取消（关闭候选列表并按 `"Quit"` 处理）；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，无候选时浏览历史；`M-p`/`M-n` 始终浏览历史；`Tab` 补全公共前缀或在多候选时循环选择，`S-Tab` 反向循环；`C-g` 与 `Esc` 不修改历史。`Backspace` 删除最后一个字素；其他有字符的键追加到输入并重新过滤（`%key-char` 为空的控制键忽略）；`paste` 事件追加文本；`resize` 事件转发给 `%resize-frame!` 并更新候选列表。历史按 prompt 记录非空接受文本，接受时去重相邻重复项。
 - 示例：
 
@@ -277,7 +278,7 @@
 | `delete-window` | `C-x 0` | 否 | 删除当前窗口；只剩一个窗口时由原语报错。 |
 | `delete-other-windows` | `C-x 1` | 否 | 删除除当前窗口外的全部窗口，返回 `#t`。 |
 | `eval-last-sexp` | `C-x C-e` | 否 | 求值 point 前一个 sexp；成功回显 `=> <value>` 并返回 `(list value)`；无 sexp 或未闭合 form 有相应回显/错误。 |
-| `execute-extended-command` | `M-x` | 是：completing-read `"M-x "` | 读命令名补全并交给 `run-command`；空输入回显 `Quit`。 |
+| `execute-extended-command` | `M-x` | 是：command provider 补全 `"M-x "`（首键位 + doc 首行两列） | 读命令名补全并交给 `run-command`；空输入回显 `Quit`。 |
 | `load-file` | 未绑定 | 是：minibuffer `"Load file: "`（初值当前文件名） | 加载 Scheme 文件并回显 `Loaded <path>` 或 `Load error: ...`。 |
 | `keyboard-quit` | `C-g`、`Esc` | 否 | 清空 key prefix、清除 mark（若有）、回显 `Quit`。 |
 | `view-messages` | 未绑定 | 否 | 打开/刷新只读的 `*messages*` buffer，写入日志并回显 `Viewing *messages*`。 |

@@ -149,6 +149,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .map_err(core_err)
         }
     });
+    prim(engine, &rt, "%set-minibuffer-active!", |rt| {
+        move |active: bool| {
+            rt.editor.lock().set_minibuffer_active(active);
+        }
+    });
     prim(engine, &rt, "%set-echo!", |rt| {
         move |message: String, error: bool| {
             rt.set_echo(Some(message), error);

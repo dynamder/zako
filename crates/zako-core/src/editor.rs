@@ -120,21 +120,40 @@ impl Editor {
             return Ok(None);
         }
         let buffer = self.buffer(self.minibuffer_buffer_id())?;
-        let len = buffer.len();
-        let prompt = buffer
-            .overlays
-            .items()
+        let end = buffer.end();
+        let (line_start, line_end) = buffer.line_bounds(0);
+        let overlays = buffer.overlays.items();
+        let prompt = overlays
             .iter()
             .filter(|overlay| {
-                overlay.face == FaceId::MINIBUFFER_PROMPT.0 && overlay.start == CharPos::ZERO
+                overlay.face == FaceId::MINIBUFFER_PROMPT.0
+                    && overlay.start >= line_start
+                    && overlay.start <= line_end
             })
-            .map(|overlay| overlay.end.get().min(len))
+            .map(|overlay| (overlay.start.max(line_start).min(end), overlay.end.min(end)))
+            .max_by_key(|(_, end)| *end)
+            .unwrap_or((line_start, line_start));
+        let input_end = overlays
+            .iter()
+            .filter(|overlay| {
+                overlay.face == FaceId::MINIBUFFER.0
+                    && overlay.start <= prompt.0
+                    && overlay.end >= prompt.1
+            })
+            .map(|overlay| overlay.end.min(end))
             .max()
-            .unwrap_or(0);
+            .unwrap_or(line_end)
+            .max(prompt.1);
         let rope = buffer.rope();
+        let clean = |start: CharPos, finish: CharPos| -> String {
+            rope.slice(start.get()..finish.get())
+                .chars()
+                .filter(|character| *character != '\n' && *character != '\r')
+                .collect()
+        };
         Ok(Some((
-            rope.slice(0..prompt).to_string(),
-            rope.slice(prompt..len).to_string(),
+            clean(prompt.0, prompt.1),
+            clean(prompt.1, input_end),
         )))
     }
 
@@ -170,7 +189,7 @@ impl Editor {
         Ok(())
     }
 
-    fn set_minibuffer_active(&mut self, active: bool) {
+    pub fn set_minibuffer_active(&mut self, active: bool) {
         let window_id = self.minibuffer_window_id();
         if let Some(window) = self.windows.get_mut(window_id) {
             window.set_minibuffer_active(active);
@@ -1122,6 +1141,65 @@ mod tests {
         assert!(!editor.minibuffer_active());
         assert_eq!(editor.minibuffer_state().unwrap(), None);
         assert_eq!(editor.minibuffer_content().unwrap(), "");
+    }
+
+    #[test]
+    fn minibuffer_state_ignores_candidate_lines_and_count_prefix() {
+        let mut editor = Editor::new((80, 24));
+        editor
+            .set_minibuffer_content("1/3    Pick: al\nalpha\nbeta")
+            .unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(13),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("Pick: ".to_string(), "al".to_string()))
+        );
+
+        editor.set_minibuffer_content("*/0    ").unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(7),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some((String::new(), String::new()))
+        );
+    }
+
+    #[test]
+    fn minibuffer_state_reads_wrapped_prompt_lines() {
+        let mut editor = Editor::new((80, 24));
+        let text = "1/1    LongPrompt\nRest: input";
+        editor.set_minibuffer_content(text).unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer
+                .overlays
+                .add(CharPos::ZERO, CharPos::new(29), FaceId::MINIBUFFER.0);
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(24),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("LongPromptRest: ".to_string(), "input".to_string()))
+        );
     }
 
     #[test]

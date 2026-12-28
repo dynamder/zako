@@ -847,8 +847,22 @@
         (run-command symbol)
         (message (string-append "No command: " name)))))
 
+(define (command-first-binding symbol)
+  (let ((entry (find-first (lambda (entry) (eq? (cdr entry) symbol))
+                           (keymap-entries global-map))))
+    (if entry (car entry) "")))
+
+(define (command-completion-item name)
+  (let* ((symbol (string->symbol name))
+         (doc (command-doc symbol)))
+    (completion-item name name (command-first-binding symbol)
+                     (if doc doc ""))))
+
+(define (command-completion-provider input)
+  (map command-completion-item (command-names)))
+
 (define (execute-extended-command-interactive)
-  (let ((name (completing-read "M-x " "" (command-names))))
+  (let ((name (completing-read-provider "M-x " "" command-completion-provider)))
     (if (string=? name "")
         (message "Quit")
         (execute-extended-command name))))

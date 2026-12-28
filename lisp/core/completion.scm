@@ -232,7 +232,7 @@
     ((not (completion-state-completing? state))
      (completion-result 'continue state ""))
     ((null? (completion-state-items state))
-     (completion-result 'message state "No match"))
+     (completion-result 'show state "No match"))
     ((>= (completion-state-selected state) 0)
      (completion-result 'show (completion-state-cycle state 1) ""))
     (else
@@ -280,7 +280,7 @@
        ((not (completion-state-completing? state))
         (completion-result 'continue state ""))
        ((null? (completion-state-items state))
-        (completion-result 'message state "No match"))
+        (completion-result 'show state "No match"))
        (else
         (completion-result 'show (completion-state-cycle state -1) ""))))
     ((string=? key "Backspace")
@@ -326,6 +326,8 @@
 (define completion-list-buffer-name "*Completions*")
 (define completion-selection-face "completion-selection")
 (%define-face completion-selection-face "black" "light-blue" #f #f #f #f)
+(define completion-count-face "completion-count")
+(%define-face completion-count-face "light-yellow" "" #f #f #f #f)
 
 (define (completion-list-scroll-offset offset selected total height)
   (let* ((height (max 1 height))
@@ -455,77 +457,491 @@
 (define completion-popup-z 100)
 (define completion-popup-width 40)
 (define completion-popup-max-height 8)
+(define completion-candidate-limit-default 17)
+
+(define *completion-candidate-limit* (box completion-candidate-limit-default))
+(define (completion-candidate-limit) (unbox *completion-candidate-limit*))
+(define (set-completion-candidate-limit! limit)
+  (if (and (number? limit) (= limit (floor limit)) (> limit 0))
+      (begin
+        (set-box! *completion-candidate-limit* limit)
+        limit)
+      (error (string-append "completion candidate limit must be a positive integer: "
+                            (value->string limit)))))
+
+(define *completion-popup-position* (box 'below-prompt))
+(define (completion-popup-position) (unbox *completion-popup-position*))
+(define (completion-popup-position-valid? position)
+  (or (procedure? position)
+      (eq? position 'below-prompt)
+      (eq? position 'above-minibuffer)
+      (eq? position 'at-point)))
+(define (set-completion-popup-position! position)
+  (if (completion-popup-position-valid? position)
+      (begin (set-box! *completion-popup-position* position) position)
+      (error (string-append "unknown completion popup position: "
+                            (value->string position)))))
 
 (define (completion-popup-clamp value low high)
-  (if (> high low)
-      (min (max value low) high)
-      low))
+  (if (<= high low)
+      #f
+      (min (max value low) high)))
 
-(define (completion-popup-rect state)
+(define (completion-pad-right text width)
+  (if (>= (string-length text) width)
+      text
+      (string-append text (replicate " " (- width (string-length text))))))
+
+(define (completion-count-prefix state)
+  (let* ((items (completion-state-items state))
+         (total (length items))
+         (selected (completion-state-selected state))
+         (label
+          (if (and (>= selected 0) (< selected total))
+              (string-append (number->string (+ selected 1)) "/" (number->string total))
+              (string-append (if (completion-state-completing? state) "*" "!")
+                             "/" (number->string total)))))
+    (string-append (completion-pad-right label 6) " ")))
+
+(define *completion-prompt-geometry* (box #f))
+
+(define (completion-prompt-line state)
+  (string-append (completion-count-prefix state)
+                 (completion-state-prompt state)
+                 (completion-state-input state)))
+
+(define (completion-prompt-point state)
+  (+ 1
+     (%display-width (completion-state-prompt state))
+     (%display-width (completion-state-input state))))
+
+(define (completion-prompt-wrap-width state)
+  (let ((frame-width (vector-ref (%frame-size) 0)))
+    (if (and (> frame-width 0)
+             (>= (* 5 (completion-prompt-point state)) (* 4 frame-width)))
+        frame-width
+        0)))
+
+(define (completion-wrap-text text width)
+  (if (<= width 0)
+      (list text)
+      (let loop ((index 0) (used 0) (chunk "") (chunks '()))
+        (if (>= index (string-length text))
+            (reverse (cons chunk chunks))
+            (let* ((character (substring text index (+ index 1)))
+                   (advance (%display-width character)))
+              (if (and (> used 0) (> (+ used advance) width))
+                  (loop index 0 "" (cons chunk chunks))
+                  (loop (+ index 1) (+ used advance)
+                        (string-append chunk character) chunks)))))))
+
+(define (completion-wrapped-offset chunks index)
+  (let loop ((rest chunks) (consumed 0) (breaks 0))
+    (if (or (null? rest) (null? (cdr rest)))
+        (+ index breaks)
+        (let ((boundary (+ consumed (string-length (car rest)))))
+          (if (<= boundary index)
+              (loop (cdr rest) boundary (+ breaks 1))
+              (+ index breaks))))))
+
+(define (completion-prompt-layout state wrap?)
+  (let* ((count-prefix (completion-count-prefix state))
+         (line (completion-prompt-line state))
+         (width (if wrap? (completion-prompt-wrap-width state) 0))
+         (chunks (completion-wrap-text line width))
+         (text (string-join chunks "\n"))
+         (count-end (completion-wrapped-offset chunks (string-length count-prefix)))
+         (prompt-end (completion-wrapped-offset
+                      chunks
+                      (+ (string-length count-prefix)
+                         (string-length (completion-state-prompt state))))))
+    (vector text (length chunks) count-end prompt-end (string-length text))))
+
+(define (completion-prompt-layout-text layout) (vector-ref layout 0))
+(define (completion-prompt-layout-rows layout) (vector-ref layout 1))
+(define (completion-prompt-layout-count-end layout) (vector-ref layout 2))
+(define (completion-prompt-layout-prompt-end layout) (vector-ref layout 3))
+(define (completion-prompt-layout-length layout) (vector-ref layout 4))
+
+(define (completion-first-line text)
+  (let loop ((index 0))
+    (cond
+      ((>= index (string-length text)) text)
+      ((let ((character (string-ref text index)))
+         (or (char=? character #\newline) (char=? character #\return)))
+       (substring text 0 index))
+      (else (loop (+ index 1))))))
+
+(define (completion-truncate-text text width)
+  (cond
+    ((<= width 0) "")
+    ((<= (%display-width text) width) text)
+    (else
+     (let loop ((index 0) (used 0) (acc ""))
+       (if (>= index (string-length text))
+           (string-append acc "…")
+           (let* ((character (substring text index (+ index 1)))
+                  (advance (%display-width character)))
+             (if (> (+ used advance) (- width 1))
+                 (string-append acc "…")
+                 (loop (+ index 1) (+ used advance)
+                       (string-append acc character)))))))))
+
+(define (completion-pad-display text width)
+  (let ((current (%display-width text)))
+    (if (>= current width)
+        text
+        (string-append text (replicate " " (- width current))))))
+
+(define (completion-round10 value)
+  (* 10 (quotient (+ value 9) 10)))
+
+(define (completion-left-label item)
+  (let ((label (completion-item-label item))
+        (kind (completion-item-kind item)))
+    (if (string=? kind "")
+        label
+        (string-append label " (" kind ")"))))
+
+(define (completion-candidate-line item left-width right-width)
+  (let* ((left (completion-truncate-text (completion-left-label item) left-width))
+         (right (completion-truncate-text
+                 (completion-first-line (completion-item-detail item))
+                 right-width)))
+    (if (string=? right "")
+        left
+        (string-append (completion-pad-display left left-width) "  " right))))
+
+(define (completion-slice items offset count)
+  (let loop ((rest items) (index 0) (remaining count) (acc '()))
+    (cond
+      ((or (null? rest) (<= remaining 0)) (reverse acc))
+      ((< index offset) (loop (cdr rest) (+ index 1) remaining acc))
+      (else
+       (loop (cdr rest) (+ index 1) (- remaining 1) (cons (car rest) acc))))))
+
+(define (completion-max-left-width items)
+  (let loop ((rest items) (widest 0))
+    (if (null? rest)
+        widest
+        (loop (cdr rest)
+              (max widest (%display-width (completion-left-label (car rest))))))))
+
+(define (completion-candidate-lines items offset selected left-width right-width width)
+  (let loop ((rest items) (index offset) (acc '()))
+    (if (null? rest)
+        (reverse acc)
+        (let* ((item (car rest))
+               (line (completion-candidate-line item left-width right-width))
+               (rendered (if (= index selected)
+                             (completion-pad-display line width)
+                             line)))
+          (loop (cdr rest) (+ index 1) (cons rendered acc))))))
+
+(define (completion-margin-scroll offset selected total count)
+  (let* ((count (max 1 count))
+         (margin (max (min 2 (quotient count 2)) 0))
+         (max-offset (max 0 (- total count)))
+         (clamped (min (max offset 0) max-offset)))
+    (if (and (>= selected 0) (< selected total))
+        (let ((next
+               (cond
+                 ((< selected (+ clamped margin))
+                  (- selected margin))
+                 ((>= selected (+ clamped (- count margin)))
+                  (+ (- selected count) margin 1))
+                 (else clamped))))
+          (min (max next 0) max-offset))
+        clamped)))
+
+(define (completion-minibuffer-text layout candidate-lines)
+  (let ((prompt-text (completion-prompt-layout-text layout)))
+    (if (null? candidate-lines)
+        prompt-text
+        (string-append prompt-text "\n" (string-join candidate-lines "\n")))))
+
+(define (completion-render-minibuffer! state layout candidate-lines selected-relative)
+  (let* ((buffer (%minibuffer-buffer))
+         (count-end (completion-prompt-layout-count-end layout))
+         (prompt-end (completion-prompt-layout-prompt-end layout))
+         (prompt-rows (completion-prompt-layout-rows layout))
+         (line-length (completion-prompt-layout-length layout))
+         (text (completion-minibuffer-text layout candidate-lines)))
+    (%set-minibuffer-content! text)
+    (if (> line-length 0) (%overlay-add buffer 0 line-length "minibuffer") #f)
+    (if (> count-end 0)
+        (%overlay-add buffer 0 count-end completion-count-face)
+        #f)
+    (%overlay-add buffer count-end prompt-end "minibuffer-prompt")
+    (if (and (>= selected-relative 0) (< selected-relative (length candidate-lines)))
+        (let ((bounds (%buffer-line-bounds buffer (+ prompt-rows selected-relative))))
+          (%overlay-add buffer (vector-ref bounds 0) (vector-ref bounds 1)
+                        completion-selection-face))
+        #f)
+    (%set-buffer-point! buffer line-length)
+    (%set-minibuffer-active! #t)
+    #t))
+
+(define (completion-prompt-open state)
+  (vector 0 0 1))
+
+(define (completion-prompt-draw state session)
+  (let* ((items (completion-state-items state))
+         (total (length items))
+         (selected (completion-state-selected state))
+         (limit (completion-candidate-limit))
+         (size (%frame-size))
+         (frame-width (vector-ref size 0))
+         (frame-height (vector-ref size 1))
+         (layout (completion-prompt-layout state #t))
+         (prompt-rows (completion-prompt-layout-rows layout))
+         (wanted (if (= total 0)
+                     prompt-rows
+                     (max (vector-ref session 2) (+ prompt-rows limit))))
+         (height (max 1 (min wanted frame-height))))
+    (vector-set! session 2 wanted)
+    (%set-minibuffer-height! height)
+    (let* ((capacity (max 0 (- height prompt-rows)))
+           (visible (min total capacity))
+           (offset (if (<= visible 0)
+                       0
+                       (completion-margin-scroll (vector-ref session 0)
+                                                 selected total visible)))
+           (visible-items (completion-slice items offset visible))
+           (local-width (max 20
+                             (completion-round10
+                              (completion-max-left-width visible-items))))
+           (desired-left (max (vector-ref session 1) local-width))
+           (left-width (min desired-left (max 0 (- frame-width 3))))
+           (right-width (min 80
+                             (quotient frame-width 2)
+                             (max 0 (- frame-width left-width 2))))
+           (lines (completion-candidate-lines visible-items offset selected
+                                              left-width right-width frame-width))
+           (selected-relative (if (and (>= selected offset)
+                                       (< selected (+ offset visible)))
+                                  (- selected offset)
+                                  -1)))
+      (vector-set! session 0 offset)
+      (vector-set! session 1 desired-left)
+      (set-box! *completion-prompt-geometry* (list height prompt-rows))
+      (completion-render-minibuffer! state layout lines selected-relative)
+      (if (> prompt-rows height)
+          (let ((bounds (%buffer-line-bounds (%minibuffer-buffer)
+                                             (- prompt-rows height))))
+            (%set-window-start! (minibuffer-window) (vector-ref bounds 0)))
+          #f)
+      #t)))
+
+(define (completion-prompt-render state session)
+  (completion-prompt-draw state session))
+
+(define (completion-prompt-update state session)
+  (completion-prompt-draw state session))
+
+(define (completion-prompt-close session)
+  (%set-minibuffer-content! "")
+  (%set-minibuffer-height! 1)
+  (set-box! *completion-prompt-geometry* #f)
+  #t)
+
+(define (completion-minibuffer-rect)
+  (let ((rect (%window-rect (%minibuffer-window))))
+    (list (vector-ref rect 0)
+          (vector-ref rect 1)
+          (vector-ref rect 2)
+          (vector-ref rect 3))))
+
+(define (completion-rect-valid? rect)
+  (if (not rect)
+      #f
+      (let* ((size (%frame-size))
+             (frame-width (vector-ref size 0))
+             (frame-height (vector-ref size 1))
+             (minibuffer (completion-minibuffer-rect))
+             (content-height (list-ref minibuffer 1))
+             (x (list-ref rect 0))
+             (y (list-ref rect 1))
+             (width (list-ref rect 2))
+             (height (list-ref rect 3)))
+        (if (and (> width 0) (> height 0)
+                 (>= x 0) (>= y 0)
+                 (<= (+ x width) frame-width)
+                 (<= (+ y height) content-height)
+                 (<= content-height frame-height))
+            (list x y width height)
+            #f))))
+
+(define (completion-below-prompt-rect state)
+  (if (= (length (completion-state-items state)) 0)
+      #f
+      (let* ((size (%frame-size))
+             (frame-width (vector-ref size 0))
+             (frame-height (vector-ref size 1))
+             (limit (completion-candidate-limit))
+             (layout (completion-prompt-layout state #t))
+             (predicted-rows (completion-prompt-layout-rows layout))
+             (geometry (unbox *completion-prompt-geometry*))
+             (height (min frame-height
+                          (if geometry
+                              (car geometry)
+                              (max 1 (min (+ predicted-rows limit) frame-height)))))
+             (prompt-rows (if geometry (car (cdr geometry)) predicted-rows))
+             (rows (max 0 (- height prompt-rows))))
+        (if (and (> frame-width 0) (>= rows 1))
+            (list 0 (+ (- frame-height height) prompt-rows) frame-width rows)
+            #f))))
+
+(define (completion-at-point-rect state)
   (let* ((size (%frame-size))
          (frame-width (vector-ref size 0))
-         (frame-height (max 1 (- (vector-ref size 1) 1)))
-         (total (length (completion-state-items state)))
-         (width (max 1 (min completion-popup-width frame-width)))
-         (height (max 1 (min (max 1 total) completion-popup-max-height frame-height)))
-         (window (selected-window))
-         (rect (%window-rect window))
-         (window-x (vector-ref rect 0))
-         (window-y (vector-ref rect 1))
-         (body-height (max 1 (%window-body-height window)))
-         (buffer (%window-buffer window))
-         (position (%buffer-point buffer))
-         (start (%window-start window))
-         (row (completion-popup-clamp
-               (- (%buffer-char-line buffer position)
-                  (%buffer-char-line buffer start))
-               0 (- body-height 1)))
-         (point-row (+ window-y row))
-         (point-col (+ window-x (%buffer-display-col buffer position)))
-         (below (+ point-row 1))
-         (y (if (<= (+ below height) frame-height)
-                below
-                (- point-row height)))
-         (x (completion-popup-clamp point-col 0 (- frame-width width)))
-         (clamped-y (completion-popup-clamp y 0 (- frame-height height))))
-    (list x clamped-y width height)))
+         (minibuffer (completion-minibuffer-rect))
+         (content-height (list-ref minibuffer 1))
+         (total (length (completion-state-items state))))
+    (if (or (<= frame-width 0) (< content-height 1))
+        #f
+        (let* ((width (max 1 (min completion-popup-width frame-width)))
+               (height (max 1 (min (max 1 total) completion-popup-max-height content-height)))
+               (window (selected-window))
+               (rect (%window-rect window))
+               (window-x (vector-ref rect 0))
+               (window-y (vector-ref rect 1))
+               (body-height (max 1 (%window-body-height window)))
+               (buffer (%window-buffer window))
+               (position (%buffer-point buffer))
+               (start (%window-start window))
+               (raw-row (- (%buffer-char-line buffer position)
+                           (%buffer-char-line buffer start)))
+               (row (min (max raw-row 0) (max 0 (- body-height 1))))
+               (point-row (+ window-y row))
+               (point-col (+ window-x (%buffer-display-col buffer position)))
+               (below (+ point-row 1))
+               (y (if (<= (+ below height) content-height)
+                      below
+                      (- point-row height)))
+               (x (if (= width frame-width)
+                      0
+                      (completion-popup-clamp point-col 0 (- frame-width width))))
+               (clamped-y (if (= height content-height)
+                              0
+                              (completion-popup-clamp y 0 (- content-height height)))))
+          (if (and x clamped-y)
+              (completion-rect-valid? (list x clamped-y width height))
+              #f)))))
 
-(define (completion-popup-open state)
+(define (completion-above-minibuffer-rect state)
+  (let* ((size (%frame-size))
+         (frame-width (vector-ref size 0))
+         (minibuffer (completion-minibuffer-rect))
+         (content-height (list-ref minibuffer 1))
+         (total (length (completion-state-items state))))
+    (if (or (<= frame-width 0) (< content-height 1))
+        #f
+        (let* ((height (max 1 (min (max 1 total)
+                                   completion-popup-max-height
+                                   content-height)))
+               (y (- content-height height)))
+          (if (>= y 0)
+              (completion-rect-valid? (list 0 y frame-width height))
+              #f)))))
+
+(define (completion-custom-rect state position)
+  (let ((rect (position state)))
+    (if (not rect)
+        #f
+        (if (and (list? rect) (= (length rect) 4))
+            (let* ((width (list-ref rect 2))
+                   (height (list-ref rect 3))
+                   (size (%frame-size))
+                   (frame-width (vector-ref size 0))
+                   (minibuffer (completion-minibuffer-rect))
+                   (content-height (list-ref minibuffer 1)))
+              (if (or (<= width 0) (<= height 0)
+                      (> width frame-width) (> height content-height))
+                  #f
+                  (let ((max-x (- frame-width width))
+                        (max-y (- content-height height)))
+                    (let ((x (if (= max-x 0)
+                                 0
+                                 (completion-popup-clamp (list-ref rect 0) 0 max-x)))
+                          (y (if (= max-y 0)
+                                 0
+                                 (completion-popup-clamp (list-ref rect 1) 0 max-y))))
+                      (if (and x y)
+                          (completion-rect-valid? (list x y width height))
+                          #f)))))
+            (error "completion popup position function must return a rect or #f")))))
+
+(define (completion-popup-rect state)
+  (let ((position (completion-popup-position)))
+    (cond
+      ((eq? position 'below-prompt) (completion-below-prompt-rect state))
+      ((eq? position 'above-minibuffer) (completion-above-minibuffer-rect state))
+      ((eq? position 'at-point) (completion-at-point-rect state))
+      ((procedure? position) (completion-custom-rect state position))
+      (else
+       (error (string-append "unknown completion popup position: "
+                             (value->string position)))))))
+
+(define (completion-popup-show-prompt-count! state)
+  (if (%minibuffer-state)
+      (completion-render-minibuffer!
+       state (completion-prompt-layout state #f) '() -1)
+      #f))
+
+(define (completion-float-open state)
   (let* ((saved-window (selected-window))
          (saved-buffer (current-buffer))
          (saved-point (point))
-         (buffer (get-buffer-create completion-list-buffer-name))
-         (rect (completion-popup-rect state))
-         (window (%float-window-open! buffer
-                                      (list-ref rect 0)
-                                      (list-ref rect 1)
-                                      (list-ref rect 2)
-                                      (list-ref rect 3)
-                                      completion-popup-z)))
-    (vector buffer window saved-window saved-buffer saved-point 0 #f)))
-
-(define (completion-popup-draw state session)
-  (let* ((buffer (vector-ref session 0))
-         (window (vector-ref session 1))
          (rect (completion-popup-rect state)))
-    (%float-window-move! window
-                         (list-ref rect 0)
-                         (list-ref rect 1)
-                         (list-ref rect 2)
-                         (list-ref rect 3))
-    (let ((result (completion-list-render-buffer
-                   state buffer window (vector-ref session 5))))
-      (vector-set! session 5 (vector-ref result 0))
-      (vector-set! session 6 (vector-ref result 1))
-      #t)))
+    (if rect
+        (let* ((buffer (get-buffer-create completion-list-buffer-name))
+               (window (%float-window-open! buffer
+                                             (list-ref rect 0)
+                                             (list-ref rect 1)
+                                             (list-ref rect 2)
+                                             (list-ref rect 3)
+                                             completion-popup-z)))
+          (vector buffer window saved-window saved-buffer saved-point 0 #f))
+        (vector #f #f saved-window saved-buffer saved-point 0 #f))))
 
-(define (completion-popup-render state session)
-  (completion-popup-draw state session))
+(define (completion-float-draw state session)
+  (completion-popup-show-prompt-count! state)
+  (let ((rect (completion-popup-rect state)))
+    (cond
+      ((not rect)
+       (if (vector-ref session 1)
+           (%float-window-close! (vector-ref session 1))
+           #f)
+       (vector-set! session 1 #f)
+       #t)
+      (else
+       (if (not (vector-ref session 0))
+           (vector-set! session 0 (get-buffer-create completion-list-buffer-name))
+           #f)
+       (if (vector-ref session 1)
+           (%float-window-move! (vector-ref session 1)
+                                (list-ref rect 0)
+                                (list-ref rect 1)
+                                (list-ref rect 2)
+                                (list-ref rect 3))
+           (vector-set! session 1
+                        (%float-window-open! (vector-ref session 0)
+                                             (list-ref rect 0)
+                                             (list-ref rect 1)
+                                             (list-ref rect 2)
+                                             (list-ref rect 3)
+                                             completion-popup-z)))
+       (let ((result (completion-list-render-buffer
+                      state
+                      (vector-ref session 0)
+                      (vector-ref session 1)
+                      (vector-ref session 5))))
+         (vector-set! session 5 (vector-ref result 0))
+         (vector-set! session 6 (vector-ref result 1))
+         #t)))))
 
-(define (completion-popup-update state session)
-  (completion-popup-draw state session))
-
-(define (completion-popup-close session)
+(define (completion-float-close session)
   (let* ((buffer (vector-ref session 0))
          (window (vector-ref session 1))
          (saved-buffer (vector-ref session 3))
@@ -546,6 +962,27 @@
     (vector-set! session 1 #f)
     #t))
 
+(define (completion-popup-open state)
+  (if (eq? (completion-popup-position) 'below-prompt)
+      (vector 'below-prompt (completion-prompt-open state))
+      (vector 'floating (completion-float-open state))))
+
+(define (completion-popup-draw state session)
+  (if (eq? (vector-ref session 0) 'below-prompt)
+      (completion-prompt-draw state (vector-ref session 1))
+      (completion-float-draw state (vector-ref session 1))))
+
+(define (completion-popup-render state session)
+  (completion-popup-draw state session))
+
+(define (completion-popup-update state session)
+  (completion-popup-draw state session))
+
+(define (completion-popup-close session)
+  (if (eq? (vector-ref session 0) 'below-prompt)
+      (completion-prompt-close (vector-ref session 1))
+      (completion-float-close (vector-ref session 1))))
+
 (define completion-list-carrier
   (make-completion-carrier completion-list-open
                            completion-list-render
@@ -559,21 +996,26 @@
                            completion-popup-close))
 
 (provide
-  completion-accept-text completion-accept-value completion-carrier
-  completion-carrier-close completion-carrier-open completion-carrier-render
-  completion-carrier-update completion-common-prefix completion-dedupe-by-label
-  completion-filter completion-handle-key completion-item completion-item-detail
-  completion-item-display completion-item-kind completion-item-label
-  completion-item-value completion-items-from-strings completion-list-buffer-name
-  completion-list-carrier completion-list-scroll-offset completion-popup-carrier
-  completion-prefix-filter
-  completion-provider-items completion-result completion-result-message
-  completion-result-state completion-result-status completion-state-completing?
-  completion-state-cycle completion-state-draft completion-state-history-index
-  completion-state-history-newer completion-state-history-older
-  completion-state-input completion-state-items completion-state-prompt
-  completion-state-provider completion-state-replace-input completion-state-select
+  *completion-candidate-limit* *completion-popup-position*
+  completion-accept-text completion-accept-value completion-candidate-limit
+  completion-carrier completion-carrier-close completion-carrier-open
+  completion-carrier-render completion-carrier-update completion-common-prefix
+  completion-count-prefix completion-dedupe-by-label completion-filter
+  completion-first-line completion-handle-key completion-item
+  completion-item-detail completion-item-display completion-item-kind
+  completion-item-label completion-item-value completion-items-from-strings
+  completion-list-buffer-name completion-list-carrier
+  completion-list-scroll-offset completion-margin-scroll completion-popup-carrier
+  completion-popup-clamp completion-popup-position completion-popup-rect
+  completion-prefix-filter completion-provider-items completion-result
+  completion-result-message completion-result-state completion-result-status
+  completion-state-completing? completion-state-cycle completion-state-draft
+  completion-state-history-index completion-state-history-newer
+  completion-state-history-older completion-state-input completion-state-items
+  completion-state-prompt completion-state-provider
+  completion-state-replace-input completion-state-select
   completion-state-selected completion-state-selected-item
-  completion-static-provider completion-substring-filter make-completion-carrier
-  make-completion-state minibuffer-clear-history! minibuffer-history
-  minibuffer-record-history! set-completion-carrier!)
+  completion-static-provider completion-substring-filter
+  make-completion-carrier make-completion-state minibuffer-clear-history!
+  minibuffer-history minibuffer-record-history! set-completion-carrier!
+  set-completion-candidate-limit! set-completion-popup-position!)

@@ -194,7 +194,16 @@ tiled leaf 排进内容区，minibuffer window 固定贴底。
 frame 变大时保留已 clamp 的矩形，不恢复原值。minibuffer 高度在 relayout 时按
 frame 高度 clamp，frame 变大后恢复配置值。floating 与 minibuffer 窗口都不进入
 split tree，因此重排和关闭 floating 都不影响 tiled 布局。minibuffer window 的
-最上一行是提示/echo 行，下方各行留给候选列表；无候选时默认高度 1 仍是最底一行。
+最上一行是提示/echo 行，下方各行留给候选列表；候选列表默认（`below-prompt`）
+由 Scheme 写入同一个 `*minibuffer*` buffer 的提示行之后。提示行在输入点达到
+minibuffer 窗宽 80%（按显示列）且整行超宽时由 Scheme 显式插入换行，高度为提示
+行数加候选上限，有候选时只增不减，退出时恢复 1；0 候选只保留提示行（可能多行）。
+候选的换行、计数、两列、scroll/选中 overlay 与位置策略全部由 Scheme 决定，Rust
+只提供 window/buffer/overlay/float 原语，不引入新的 chrome 概念；`%minibuffer-state`
+按 `minibuffer-prompt` / `minibuffer` overlay 读取完整提示行（跨换行去掉插入的换行符）。
+`above-minibuffer` / `at-point` 把候选放回复用 floating 窗口（单列最多 8 行，不受
+提示行换行规则影响），并同样以 minibuffer window 之上为可用内容区；无候选时默认
+高度 1 仍是最底一行。
 `Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 

@@ -1,6 +1,7 @@
 ;;; The default completion carrier is an in-place floating popup.
 
 (test-start "float-popup")
+(set-completion-popup-position! 'at-point)
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "hello world")

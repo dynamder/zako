@@ -166,10 +166,11 @@
 | `(%float-window-z window) => integer 或 #f` | floating 窗口的 z 值；tiled 或 minibuffer 窗口返回 `#f`。 |
 | `(%minibuffer-window) => window-id` | 当前 frame 底部 minibuffer window 的 ID。 |
 | `(%minibuffer-buffer) => buffer-id` | minibuffer window 显示的内部 buffer ID（名字 `*minibuffer*`，不出现在 `buffer-list`/`find-buffer`，可用 `%overlay-add` 等按 ID 操作）。 |
-| `(%minibuffer-height) => integer` | minibuffer window 当前占用的行数（默认 1，受 frame 高度限制）。 |
+| `(%minibuffer-height) => integer` | minibuffer window 当前占用的行数（默认 1，受 frame 高度限制；配置值在 frame 变高后恢复）。 |
 | `(%set-minibuffer-height! height) => void` | 设置 minibuffer window 高度（整数，必须在 `1..=frame 高度`，否则报 `minibuffer height out of range`）；立即 relayout，使 tiled 区域收缩并把 floating 矩形 clamp 到新的内容区。不触发 redisplay。 |
 | `(%minibuffer-content) => string` | 读取 minibuffer buffer 的全文。 |
 | `(%set-minibuffer-content! text) => void` | 用 `text` 重写 minibuffer buffer，point 移到末尾并清空 overlay；非空时激活 minibuffer window，空串时清除激活状态。不触发 redisplay。 |
+| `(%set-minibuffer-active! active) => void` | 显式设置 minibuffer window 的激活标志；用于空 prompt/空输入仍要保持激活的场景。不触发 redisplay。 |
 
 ## 显示、face 与 frame
 
@@ -183,13 +184,13 @@
 | `(%set-display-option! name value) => void` | 设置显示选项：`"tab-width"`（整数，非负，0 会被钳为 1）、`"truncate-lines"`（整数，非零为 #t，负值报错）、`"insert-spaces"`（整数，非零为 #t，负值报错，默认 #t，供 LSP formatting 的 `insertSpaces` 使用）；未知名字报错。 |
 | `(%resize-frame! width height) => void` | 设置 canonical frame 尺寸（0–1024 的整数，否则报 `frame width/height out of range`），重排 tiled 窗口、同步选中窗口起始位置，并把 floating 矩形 clamp 进减去 minibuffer window 高度后的内容区（宽高先减到内容区内，再裁 x/y 使右/下边不越界；变大时保留已 clamp 的矩形）；minibuffer 高度按新 frame 高度 clamp。`assign_rects` 只写 tiled leaf，不会覆盖 floating 与 minibuffer 矩形。 |
 | `(%frame-size) => #(width height)` | 当前 editor frame 尺寸。 |
-| `(%frame-cursor) => #(col row) 或 #f` | 当前视图光标位置，1 起始 `(col, row)`；不可见时返回 `#f`。 |
+| `(%frame-cursor) => #(col row) 或 #f` | 当前视图光标位置，1 起始 `(col, row)`；minibuffer 激活时跟随 point 所在提示行（支持换行后的多行提示）；不可见时返回 `#f`。 |
 | `(%frame-text) => string` | 从当前模型构建视图并把所有屏幕行用 `\n` 连接成纯文本；不传播/提交版本。 |
 | `(%frame-snapshot) => string` | 生成供测试/观测使用的稳定文本快照（`# zako frame snapshot v1` 格式，含尺寸、光标、window 行、每个 floating 层的 `float <n> x:y WxH z <z> "buffer"` 行、`minibuffer x:y WxH "buffer"` 行、合成后的行文本与 face run）；从当前模型构建，不提交版本。 |
 | `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；按 tiled → floating（按 z 升序，不透明）→ minibuffer window → echo/notice 的顺序合成，不存在的行返回 `""`。 |
-| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（minibuffer window 与其上的 echo 最后覆盖）；没有则返回 `""`。 |
+| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（minibuffer window 与其上的 echo 最后覆盖，minibuffer 内未铺 overlay 的格返回 `default`，不存在 Rust 侧 minibuffer face 回退）；没有则返回 `""`。 |
 | `(%set-minibuffer! active prompt input) => void` | 兼容路径：`active` 为 `#t` 时把 `prompt + input` 写入 minibuffer buffer（`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀）并激活窗口；为 `#f` 时清空 buffer 并取消激活。不触发 redisplay。 |
-| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 minibuffer buffer 开头带 `minibuffer-prompt` face 的文本，其余为 `input`。 |
+| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 `minibuffer-prompt` overlay 覆盖的文本（可在提示行计数前缀之后，不要求从 0 开始）；`input` 是 prompt 之后到 `minibuffer` face overlay 末尾的文本（没有该 overlay 时到第一行行尾），后续候选行不计入。多行换行提示（Scheme 在提示行内插入的 `\n`）读取时去掉换行符，返回完整 prompt 与完整 input。 |
 | `(%set-echo! message error) => void` | 设置 echo 区文本与错误标志；`message` 为空串时清除 echo。不触发 redisplay。 |
 | `(%redisplay) => void` | 边界操作：轮询所有扩展的 `poll`，执行 finalize（保证 point 可见、刷新高亮），构建并发布当前帧，递增 `committed_version`。 |
 

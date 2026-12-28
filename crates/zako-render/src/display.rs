@@ -184,28 +184,31 @@ impl FrameDisplay {
                 found = self.faces.name(face);
             }
         }
-        if let Some(minibuffer) = &self.minibuffer_window
-            && let Some(line) = minibuffer
-                .lines
-                .iter()
-                .find(|line| line.row as usize == row)
-        {
+        if let Some(minibuffer) = &self.minibuffer_window {
             let left = minibuffer.rect.x as usize;
-            let cell = col.saturating_sub(left);
-            for run in &line.faces {
-                if run.cells.contains(CellPos::new(cell)) {
-                    return self.faces.name(run.face);
+            let right = left + minibuffer.rect.w as usize;
+            let top = minibuffer.rect.y as usize;
+            let bottom = top + minibuffer.rect.h as usize;
+            if left <= col && col < right && top <= row && row < bottom {
+                if let Some(line) = minibuffer
+                    .lines
+                    .iter()
+                    .find(|line| line.row as usize == row)
+                {
+                    let cell = col - left;
+                    for run in &line.faces {
+                        if run.cells.contains(CellPos::new(cell)) {
+                            return self.faces.name(run.face);
+                        }
+                    }
                 }
+                if row == top
+                    && let Some(echo) = &self.echo
+                {
+                    return self.faces.name(echo.face);
+                }
+                return self.faces.name(FaceId::DEFAULT);
             }
-            if minibuffer.rect.y as usize == row && !line.text.is_empty() {
-                return self.faces.name(FaceId::MINIBUFFER);
-            }
-        }
-        if let Some(minibuffer) = &self.minibuffer_window
-            && let Some(echo) = &self.echo
-            && minibuffer.rect.y as usize == row
-        {
-            return self.faces.name(echo.face);
         }
         found
     }
@@ -425,6 +428,27 @@ mod tests {
         });
         assert_eq!(frame.row_text(0), "");
         assert_eq!(frame.face_at(0, 0), None);
+    }
+
+    #[test]
+    fn minibuffer_unoverlaid_cells_report_default_face() {
+        let mut frame = FrameDisplay::empty((20, 6));
+        frame.minibuffer_window = Some(WindowDisplay {
+            rect: Rect::new(0, 5, 20, 1),
+            buffer: 2,
+            version: 0,
+            lines: vec![LineDisplay {
+                row: 5,
+                text: "M-x".to_string(),
+                faces: Vec::new(),
+                region: None,
+            }],
+            modeline: None,
+            selected: false,
+            z: None,
+        });
+        assert_eq!(frame.face_at(5, 10), Some("default"));
+        assert_eq!(frame.row_text(5), "M-x");
     }
 
     #[test]

@@ -15,7 +15,8 @@
         #f)
     (if (> prompt-length 0)
         (%overlay-add buffer 0 prompt-length "minibuffer-prompt")
-        #f)))
+        #f)
+    (%set-minibuffer-active! #t)))
 
 (define (set-minibuffer! active prompt input)
   (if active
@@ -142,8 +143,10 @@
 (define (set-minibuffer-height! height) (%set-minibuffer-height! height))
 (define (minibuffer-content) (%minibuffer-content))
 (define (set-minibuffer-content! text) (%set-minibuffer-content! text))
+(define (set-minibuffer-active! active) (%set-minibuffer-active! active))
 
 (provide
   completing-read completing-read-provider minibuffer-buffer minibuffer-complete
   minibuffer-content minibuffer-finish minibuffer-height minibuffer-window
-  read-from-minibuffer set-minibuffer-content! set-minibuffer-height!)
+  read-from-minibuffer set-minibuffer-active! set-minibuffer-content!
+  set-minibuffer-height!)

@@ -642,12 +642,18 @@ fn minibuffer_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
         return None;
     }
     let point = buffer.point();
-    if buffer.char_line(point) != 0 {
+    let start_line = buffer.char_line(window.start());
+    let point_line = buffer.char_line(point);
+    if point_line < start_line {
+        return None;
+    }
+    let row = point_line - start_line;
+    if row >= rect.h as usize {
         return None;
     }
     let column = buffer.display_col(point, editor.options.tab_width);
     let x = column.get().min(rect.w.saturating_sub(1) as usize);
-    Some((rect.x + x as u16, rect.y))
+    Some((rect.x + x as u16, rect.y + row as u16))
 }
 
 fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
@@ -854,6 +860,20 @@ mod tests {
         assert_eq!(frame.row_text(6), "");
         assert_eq!(frame.row_text(7), "");
         assert_eq!(frame.cursor, Some((6, 5)));
+    }
+
+    #[test]
+    fn minibuffer_cursor_follows_wrapped_prompt_line() {
+        let mut editor = editor_with("hello\n", (20, 8));
+        editor.set_minibuffer_height(2).unwrap();
+        editor.set_minibuffer_content("M-x aaaa\nbbbb").unwrap();
+        editor.set_minibuffer_active(true);
+        let frame = build_frame(&editor);
+        let minibuffer = frame.minibuffer_window.as_ref().unwrap();
+        assert_eq!(minibuffer.rect, zako_core::Rect::new(0, 6, 20, 2));
+        assert_eq!(minibuffer.lines[0].text, "M-x aaaa");
+        assert_eq!(minibuffer.lines[1].text, "bbbb");
+        assert_eq!(frame.cursor, Some((4, 7)));
     }
 
     #[test]
