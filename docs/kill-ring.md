@@ -68,7 +68,7 @@ Scheme API 和文件依赖见 Hacking 中的 [kill ring 实现](kill-ring-intern
 
 - 每条 kill 命令各自一个 undo 组（命令循环统一 boundary）。
 - `yank` 与随后的 `yank-pop` 共享一个 undo 组：`run-command` 对 `yank-pop` 跳过
-  `undo-boundary`，所以 `C-y M-y C-/` 一次撤掉整段 yank。
+  `undo-boundary`，所以 `C-y M-y C-x u` 一次撤掉整段 yank。
 - Emacs 的 `kill-append-merge-undo`（把 append 合并进上一条 kill 的 undo 组）没有
   实现；这里连续 kill 仍各自一组。
 - 通过 `M-x yank-pop` 调用时，`execute-extended-command` 自己的 boundary 已经切开了

@@ -251,7 +251,7 @@ workspace 定位在共享的 `support.rs`：
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
 | `tui_isearch_regexp_binding_starts_regexp_mode` | `C-M-s` 的终端解码与 keymap |
-| `tui_query_replace_asks_and_undoes_one_replacement` | `M-%`、y/y/q、大小写保持、逐替换 undo |
+| `tui_query_replace_asks_and_undoes_one_replacement` | `M-%`、y/y/q、大小写保持、一次 undo 撤销整次会话 |
 | `tui_query_replace_regexp_expands_groups` | regexp 替换、`\2\1` 展开、`!` |
 | `tui_query_replace_skips_and_exits_on_dot` | `n` 跳过、`.` 替换并退出 |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |

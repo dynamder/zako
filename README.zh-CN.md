@@ -143,7 +143,7 @@ cargo xtask ci
   smart-case、回绕、失败/非法模式提示，并高亮可见范围内全部匹配（当前匹配更亮，
   其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
 - **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
-  键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
+  键位、literal 大小写保持、`\&`/`\N` 展开，整次替换会话共享一个 undo 组。
 - **窗口与模式**——分屏、通用补全框架（providers、前缀/子串过滤、公共前缀、选择循环、
   接受/取消、历史、命令/buffer/文件路径/文本对象/手册节点/LSP 来源，以及可替换的
   候选列表载体）驱动的 minibuffer、mode line、major/minor mode、hook 和 buffer-local
@@ -226,12 +226,12 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `C-x b` / `C-x k` | 切换 / 杀掉 buffer |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | 分屏 / 切窗口 / 关窗口 |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动；方向键对应移动 |
-| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | 翻页 / 文件首尾 / 当前行居中 |
+| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | 翻页 / 文件首尾 / 当前行居中（重复按在中间/顶部/底部间循环） |
 | `Enter` / `C-j` / `Tab` | 换行 / 换行并缩进 / 缩进当前行 |
 | `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
 | `M-d` / `M-Backspace` | 杀到下一个词尾 / 向前杀到上一个词首 |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
-| `C-x u` | undo |
+| `C-x u` / `C-x U` | undo / redo |
 | `M-x` | 执行命令（支持补全） |
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |

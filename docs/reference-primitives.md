@@ -159,7 +159,7 @@
 | `(%other-window) => window-id` | 循环选择下一个 leaf 窗口并返回其 ID。 |
 | `(%select-window! window) => void` | 选中当前 frame 中的 tiled 窗口；floating 窗口报 `floating windows cannot be selected`，焦点不会被抢占。 |
 | `(%window-recenter! window) => void` | 把 buffer point 所在行放到窗口垂直中央（文本区 0 行时无操作）。 |
-| `(%scroll-window! window direction) => bool` | 按 `direction` 符号滚动约一屏（保留 2 行重叠，最小 1 行）；返回是否真的滚动了（只有一行或没有文本行时返回 `#f`）。point 只在新视图不再包含它时移到新起始行。 |
+| `(%scroll-window! window direction) => bool` | 按 `direction` 符号滚动约一屏（保留 2 行重叠，最小 1 行）；返回是否真的滚动了（只有一行或没有文本行时返回 `#f`）。point 只在新视图不再包含它时移到新起始行，并保留原 grapheme 列（clamp 到行尾）。 |
 | `(%float-window-open! buffer x y width height z) => window-id` | 新建 floating 窗口显示共享 buffer（私有 context 报错）；矩形为 0 起始屏幕格，必须非空且完全落在 frame 内容区，否则报 `floating window rectangle ...`；`z` 为 `u16`（大的层在上）。新窗口无 mode-line，不进入 split tree，不可被选中。 |
 | `(%float-window-move! window x y width height) => void` | 移动/缩放 floating 窗口；目标必须是 floating 窗口（否则报 `window is not floating`），矩形约束同 open；z 不变。 |
 | `(%float-window-close! window) => void` | 关闭 floating 窗口；目标必须是 floating 窗口。不重排 tiled 布局，不改变选中窗口。 |

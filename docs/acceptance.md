@@ -251,10 +251,10 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 - [x] **D2 undo / redo**
   
-  - 操作：输入一行字，按 `C-x u`；再 `M-x redo`。
-  - 期望：一次 undo 撤销连续自插入（合并成一组）；redo 恢复；`C-/`、`C-_` **未绑定**
-    （README 说明）。已知：连续 Backspace 每次一个 boundary——
-    确认手感。
+  - 操作：输入一行字，按 `C-x u`；再按 `C-x U`（或 `M-x redo`）。
+  - 期望：一次 undo 撤销连续自插入（合并成一组）；redo 恢复，默认键 `C-x U`
+    （与 `C-x u` 镜像）；`C-/`、`C-_` **未绑定**（README 说明）。已知：连续
+    Backspace 每次一个 boundary——确认手感。
   - 实测：符合预期
   - 结论：通过
 
@@ -267,7 +267,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
     `M-d`、`C-k` 后接 `M-d`、`M-Backspace` 反向接上）；`C-M-w` 能让下一条 kill 越过
     中间的非 kill 命令强制接上；`M-w` 在前一条是 kill 时会接上，但自身不延续链；
     `C-w` 反向选择或 `M-Backspace` 时前插；`C-y` 取最新，`M-y` 依次取更旧并回绕；
-    `C-y M-y C-/` 一次撤掉整段。
+    `C-y M-y C-x u` 一次撤掉整段。
     region 现在有背景高亮（`region` face，低于搜索/诊断/overlay 的背景），
     mode-line 显示选中字符数 `R:n`；`C-g` 取消 mark。跨 Real/虚拟层的 region
     不高亮。
@@ -287,15 +287,15 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 操作：打开长文件，`C-v`/`M-v`/`M-<`/`M->`。
   - 期望：翻一屏、到文件首/尾，point 跟随可视区，mode-line 行列同步。
   - 实测：历史人工记录：C-v, M-v的行为比较怪，首先他会往上，下移动一行，然后翻页，但翻页的时候两个页面没有任何重复的内容（emacs里是会留末尾的几行），如果连续C-v或M-v，第一次移动一行，后续正常，但只要没有连续，例如中间按了一次M-v在按C-v，又是先移动一行。光标总是在可视区域最后一行，保留相对的列位置
-    2026-12-28 headless 复核：`C-v` 前进 20 行且没有预先移动一行；连续翻页恰好重叠 2 行（`1-22 → 21-42 → 41-62 → 61-82`）；向前翻页后 point 停在首个可见行；打断后的序列（`C-v C-n C-v`、`C-v M-v C-v`）与连续操作一致。旧记录中「保留相对的列位置」不成立：point 在第 4 列时按 `C-v` 会回到第 1 列。
-  - 结论：原「不通过」已不复现；2026-12-28 headless 复核符合期望；`lisp/tests/display/scroll-page.scm` 只断言一次 `scroll-up` 后第 21/22 行仍可见且 point 为 21:1（重叠与 point 位置），无预移一行、打断序列与列位置重置来自 headless 测量；真终端人工待复测。实现见 `crates/zako-core/src/editor.rs:633-660`，重叠常量 `SCROLL_CONTEXT_LINES=2` 见 `crates/zako-lisp/src/native/window.rs:18,201-206`；修复于 `b35cfac`（2026-12-08）与 `31135af`（2026-12-11）。
+    2026-12-28 headless 复核：`C-v` 前进 20 行且没有预先移动一行；连续翻页恰好重叠 2 行（`1-22 → 21-42 → 41-62 → 61-82`）；向前翻页后 point 停在首个可见行；打断后的序列（`C-v C-n C-v`、`C-v M-v C-v`）与连续操作一致。旧记录中「保留相对的列位置」已修复：point 在第 4 列时按 `C-v` 仍在第 4 列（`scroll_window` 保留原列）。
+  - 结论：原「不通过」已不复现；2026-12-28 headless 复核符合期望；`lisp/tests/display/scroll-page.scm` 只断言一次 `scroll-up` 后第 21/22 行仍可见且 point 为 21:1（重叠与 point 位置），无预移一行、打断序列与列位置重置来自 headless 测量；真终端人工待复测。实现见 `crates/zako-core/src/editor.rs:702-731`（`Editor::scroll_window`），重叠常量 `SCROLL_CONTEXT_LINES=2` 见 `crates/zako-lisp/src/native/window.rs:19,271`；修复于 `b35cfac`（2026-12-08）与 `31135af`（2026-12-11）。
 
 - [x] **D6 recenter**
   
-  - 操作：`M-x recenter`。
-  - 期望：point 回到屏幕中部（顶部/底部边界时行为合理）。
+  - 操作：`M-x recenter` / `C-l`。
+  - 期望：首次调用把 point 回到屏幕中部；连续调用在中间/顶部/底部间循环（顶部/底部边界时行为合理）。
   - 实测：顶部recenter无变化，中间recenter会把当前光标行放在可视区域中间，末尾recenter会把最后一行放中间，下部空白。
-  - 结论：通过
+  - 结论：通过；连续 `C-l` 的中间/顶部/底部循环由 `lisp/tests/display/recenter.scm` 覆盖。
 
 - [x] **D7 大文件输入手感**
   

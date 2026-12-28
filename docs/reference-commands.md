@@ -67,7 +67,7 @@
 
 - 命令执行中的 Scheme 错误由 `run-command` 的 `with-handler` 捕获并写入 error echo（`Error: ...`），不会终止命令循环；`"Quit"` 是特例，只显示 `Quit`。
 - `(message text)` 追加到 `*messages*` 日志（保留最近 `*message-limit*` 条，默认 200），设置普通 echo，返回 `text`。
-- `(error-message text)` 追加日志并设置 error echo 标志，返回 `text`；`message` 上限截断不作用于它。
+- `(error-message text)` 与 `message` 共用同一条日志路径（同样遵守 `*message-limit*`，保留最新 200 条、丢弃最旧），设置 error echo 标志（错误仍会 echo），返回 `text`。
 - `(message* . parts)` 把各参数用 `value->string` 转字符串后直接拼接再调用 `message`。
 - `(clear-echo)` 清空 echo；`(current-message)` 返回最近一条消息（无消息为空串）；`(messages-list)` 按最新在前的顺序返回日志列表。
 - 交互提示循环被 `C-g` 或 `quit` 事件中止时抛出 `"Quit"`；命令级调用会把它显示为 `Quit`。
@@ -176,7 +176,7 @@
 | 文件与 buffer | `C-x C-f` / `C-x C-s` / `C-x C-w` | `find-file` / `save-buffer` / `write-file` |
 | 文件与 buffer | `C-x i` / `C-x C-c` | `insert-file` / `save-buffers-and-quit` |
 | 文件与 buffer | `C-x b` / `C-x k` | `switch-to-buffer` / `kill-buffer` |
-| 文件与 buffer | `C-x C-e` / `C-x u` | `eval-last-sexp` / `undo` |
+| 文件与 buffer | `C-x C-e` / `C-x u` / `C-x U` | `eval-last-sexp` / `undo` / `redo` |
 | 窗口 | `C-x 2` / `C-x 3` | `split-window-below` / `split-window-right` |
 | 窗口 | `C-x o` / `C-x 0` / `C-x 1` | `other-window` / `delete-window` / `delete-other-windows` |
 | 搜索 | `C-s` / `C-r` | `isearch-forward` / `isearch-backward` |
@@ -243,9 +243,9 @@
 | `toggle-point-region` | `C-c v C-SPC`（`C-c v C-@`） | 否 | 在虚拟内容边界两侧切换光标 region；无另一侧时回显 `No other region at point`。 |
 | `move-beginning-of-buffer` | `M-<` | 否 | 跳到 buffer 开头（`beginning-of-buffer`）。 |
 | `move-end-of-buffer` | `M->` | 否 | 跳到 buffer 末尾（`end-of-buffer`）。 |
-| `scroll-up` | `C-v` | 否 | 当前窗口向前翻一屏（保留 2 行上下文）。 |
-| `scroll-down` | `M-v` | 否 | 当前窗口向后翻一屏。 |
-| `recenter` | `C-l` | 否 | 让 point 所在行居中（实现函数 `recenter-top-bottom`）。 |
+| `scroll-up` | `C-v` | 否 | 当前窗口向前翻一屏（保留 2 行上下文）；point 滚出视区时移到新起始行并保留原 grapheme 列（clamp 到行尾）。 |
+| `scroll-down` | `M-v` | 否 | 当前窗口向后翻一屏（保留 2 行上下文）；point 滚出视区时同样保留原 grapheme 列。 |
+| `recenter` | `C-l` | 否 | 让 point 所在行居中；连续调用按中间/顶部/底部循环，其它命令会重置回中间（实现函数 `recenter-top-bottom`）。 |
 | `self-insert` | 未绑定 | 否（函数带字符参数） | 插入一个字符并按 `electric-pair-mode` 处理配对；实际键盘输入由 `handle-key`/`self-insert-key` 调用。 |
 | `delete-char` | `C-d` | 否 | 删除 point 处字符；到末尾回显 `End of buffer`。 |
 | `delete-backward-char` | `Backspace`、`C-h` | 否 | 删除 point 前字符；`electric-pair-mode` 下可整对删除；到开头回显 `Beginning of buffer`。 |
@@ -263,7 +263,7 @@
 | `backward-kill-word` | `M-Backspace` | 否 | 向后剪切到上一个词首；未移动时回显 `Beginning of buffer`。 |
 | `open-line` | 未绑定 | 否 | 在 point 插入单个换行（不自动缩进）。 |
 | `undo` | `C-x u` | 否 | 撤销当前 buffer 上一步；回显 `Undo` 或 `No further undo`。 |
-| `redo` | 未绑定 | 否 | 重做当前 buffer 上次撤销；回显 `Redo` 或 `No further redo`。 |
+| `redo` | `C-x U` | 否 | 重做当前 buffer 上次撤销；回显 `Redo` 或 `No further redo`。 |
 | `find-file` | `C-x C-f` | 是：minibuffer `"Find file: "` | 访问文件并切换 auto-mode，回显 `Opened <buffer>`；空输入取消。 |
 | `save-buffer` | `C-x C-s` | 是：无文件名时 `"Write file: "`，stale 时 y/n 确认 | 保存当前 buffer；成功回显 `Wrote <file>`，stale 确认后强制保存，其他错误用 error-message 显示。 |
 | `write-file` | `C-x C-w` | 是：minibuffer `"Write file: "` | 另存为指定路径并回显 `Wrote <path>`；若原为 fundamental-mode 则按新文件名设置 mode。 |
@@ -315,7 +315,7 @@
 | `isearch-backward` | `C-r` | 是：内嵌读键循环 | 向后增量字面搜索，其余同上。 |
 | `isearch-forward-regexp` | `C-M-s` | 是：内嵌读键循环 | 向前增量正则搜索；无效正则保留在状态中显示错误，不回退。 |
 | `isearch-backward-regexp` | `C-M-r` | 是：内嵌读键循环 | 向后增量正则搜索；行为同上。 |
-| `query-replace` | `M-%` | 是：两次 minibuffer 提示 + 逐匹配读键 | 字面替换。提示 `"Query replace: "` 与 `"Query replace <from> with: "`；逐匹配按键 `y`/`Y`/`SPC` 替换、`n`/`N`/`Backspace`/`DEL` 跳过、`!` 全部替换、`.` 替换后退出、`q`/`Enter` 退出、`C-g` 取消、`?` 帮助、`C-l` recenter；smart-case 且保留大写/首字母大写样式；每个替换有独立撤销边界；完成后回显替换次数。 |
+| `query-replace` | `M-%` | 是：两次 minibuffer 提示 + 逐匹配读键 | 字面替换。提示 `"Query replace: "` 与 `"Query replace <from> with: "`；逐匹配按键 `y`/`Y`/`SPC` 替换、`n`/`N`/`Backspace`/`DEL` 跳过、`!` 全部替换、`.` 替换后退出、`q`/`Enter` 退出、`C-g` 取消、`?` 帮助、`C-l` recenter；smart-case 且保留大写/首字母大写样式；一次替换会话共享一个撤销边界（一次 undo 撤销整次会话的替换）；完成后回显替换次数。 |
 | `query-replace-regexp` | `C-M-%` | 是：两次 minibuffer 提示 + 逐匹配读键 | 正则替换；替换文本支持 `\&`、`\1`..`\9`、`\\`、`\?`，非法转义/越界分组报错；其余按键与字面版一致。 |
 
 ### 虚拟内容（`virtual-commands.scm`，7 个）

@@ -44,9 +44,9 @@
 
 ### 1.2 undo
 
-- 每个交互匹配提示前调用 `undo-boundary`；一次 `y`/`.` 的替换自成一个 undo 组。
-- `!` 的自动批量替换不再插 boundary，整批作为一组。
-- `q`/`RET` 之前已完成的替换保留；退出后 `C-x u` 逐组撤销。
+- 一次 `query-replace` 命令只由 `run-command` 在启动时建立一个 undo boundary；循环内不再逐个匹配插 boundary。
+- `y`/`SPC`/`Y` 的全部替换与 `!` 的自动批量替换共享同一个 undo 组。
+- `q`/`RET` 之前已完成的替换保留；退出后一次 `C-x u` 撤销整次会话的替换。
 
 ## 2. point 推进
 

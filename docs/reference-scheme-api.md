@@ -176,7 +176,8 @@ Buffer-local 表按键为 buffer id、变量名为 symbol 存储；读取和写�
 - `(split-window-right)`：左右拆分当前窗口，返回新窗口 id；空间不足返回 0。
 - `(delete-window)`：删除当前窗口；只剩一个窗口时抛错（`LastWindow`）。
 - `(other-window)`：选择下一个窗口并返回窗口 id。
-- `(recenter)`：把当前窗口的 point 行滚动到中间（`%window-recenter!`）。
+- `(recenter)`：把当前窗口的 point 行滚动到中间（`%window-recenter!`）；不循环，query-replace 的 `C-l` 使用它。
+- `(recenter-top-bottom)`（`commands.scm`）：`recenter` 命令的实现；首次把 point 行放到中间，连续调用按 middle → top → bottom 循环；状态基于 `last-command` 是否为 `recenter`，任何其它经 `run-command` 的命令都会把下一次调用重置为中间。
 - `(refresh-modelines)`：为 `window-list` 中每个窗口重新计算并设置 mode line 文本。
 - 浮动窗口（`float.scm`）：`(float-window-open! buffer x y width height z)` 打开并返回 window id；`(float-window-move! window x y width height)` 移动/缩放（z 不变）；`(float-window-close! window)` 关闭；`(float-window-rect window)` 返回 `(x y width height)`；`(float-window-z window)` 返回 z 或 `#f`；`(float-window? window)` 判断是否 floating。floating 窗口不出现在 `window-list`，不能被选中/删除，关闭不影响 tiled 布局；矩形必须落在 frame 内容区内，`%resize-frame!` 会将其 clamp 到新内容区。位置与锚定策略由 Scheme 决定。
 
@@ -230,7 +231,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 
 - `(undo-boundary)`：为当前 buffer 插入撤销组边界。
 - `(undo)` / `(redo)`：调用 `%buffer-undo!` / `%buffer-redo!`，成功回显 `Undo`/`Redo`，否则 `No further undo`/`No further redo`，返回回显字符串。
-- 撤销日志由原生 buffer 按 buffer 保存；`set-buffer-text!` 清空 undo。`run-command` 会在每条命令前插入边界（`yank-pop` 除外）；`self-insert` 连续输入共享一组；`query-replace` 每次替换前显式插入边界。
+- 撤销日志由原生 buffer 按 buffer 保存；`set-buffer-text!` 清空 undo。`run-command` 会在每条命令前插入边界（`yank-pop` 除外）；`self-insert` 连续输入共享一组；`query-replace` 一次替换会话只由 `run-command` 在启动时建立一个边界（循环内不插边界），因此一次 `undo` 回退整次会话。
 
 ### Scheme 模式编辑辅助
 
@@ -264,7 +265,7 @@ Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认�
 - `(minibuffer-complete text table)`：见上节命令参考的前缀补全规则；返回补全后的文本，不直接写回小缓冲。
 - `(minibuffer-finish)`：清空小缓冲状态（`%set-minibuffer! #f "" ""`）。
 - `(message text)`：把 `text` 前插到 `*messages*`，超过 `*message-limit*`（默认 200）时截断，设置普通 echo，返回 `text`。
-- `(error-message text)`：把 `text` 前插到 `*messages*` 并设置 error echo 标志，返回 `text`（不做 200 条截断）。
+- `(error-message text)`：与 `message` 共用同一条日志路径，把 `text` 前插到 `*messages*` 并遵循 `*message-limit*`（保留最新 200 条、丢弃最旧），设置 error echo 标志（错误仍会 echo），返回 `text`。
 - `(message* . parts)`：用 `value->string` 转换每个参数后直接 `string-append` 再 `message`。
 - `(clear-echo)`：清空 echo 区域（`%set-echo! "" #f`）。
 - `(current-message)`：返回 `*messages*` 最新一条，日志为空返回 `""`。

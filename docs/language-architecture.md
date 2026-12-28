@@ -467,7 +467,7 @@ Workspace edit 规则：
 
 - **folds**：`@fold` 或 `@fold.<kind>`，按行输出。
 - **textobjects**：`@<object>.inner` / `@<object>.outer`；只有 outer 时 inner 命令回退到 outer。
-- **symbols**：`@symbol` 或 `@symbol.<kind>` 表示定义范围，`@name` 可选表示名字；没有 `@name` 时取定义首行。
+- **symbols**：`@symbol` 或 `@symbol.<kind>` 表示定义范围，`@name` 可选表示名字；没有 `@name` 时取定义首行。内置 `queries/scheme/symbols.scm` 用 `@name` 取定义处的名字（如 `define` 的符号名或函数简写 `(define (f ...))` 的 `f`）。
 
 ### 6.4 LSP 命令
 

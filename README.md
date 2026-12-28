@@ -155,7 +155,7 @@ Add `--offline` to any xtask command when building without network access.
   and colors; Rust only finds matches and reports the current viewport.
 - **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
   Emacs-style per-match keys, literal case preservation, `\&`/`\N` expansion, and
-  per-replacement undo groups.
+  one undo group per replacement session.
 - **Windows and modes** — splits, a general completion framework (providers,
   prefix/substring filtering, common prefix, selection cycling, accept/cancel,
   history, and a swappable candidate-list carrier) used by commands, buffers, file
@@ -245,12 +245,12 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | `C-x b` / `C-x k` | switch / kill buffer |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | split / select / delete window |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme; arrow keys map to motion |
-| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | page / buffer start or end / recenter current line |
+| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | page / buffer start or end / recenter current line (cycles middle, top, bottom) |
 | `Enter` / `C-j` / `Tab` | newline / newline and indent / indent current line |
 | `C-d` / `Backspace` (`C-h`) / `C-k` | delete / kill to end of line |
 | `M-d` / `M-Backspace` | kill to end of next word / kill back to start of previous word |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
-| `C-x u` | undo |
+| `C-x u` / `C-x U` | undo / redo |
 | `M-x` | run command (completion) |
 | `C-g` (`Esc`) | cancel prefix / interrupt |
 | `C-x C-e` | eval-last-sexp |
