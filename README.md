@@ -34,11 +34,11 @@ The following functionality is usable today:
   preserves BOMs and line endings.
 - Literal and regexp isearch, query-replace, a multi-entry kill ring, `scm-mode`,
   tree-sitter highlighting and indentation, folding, editable virtual content, and LSP
-  diagnostics, go-to-definition, hover, and workspace edits.
+  diagnostics, go-to-definition, hover, workspace edits, and the `M-g i` imenu outline.
 - Headless CLI, batch, eval, and query modes, plus an experimental single-session daemon
   shared by a TUI and eval-only CLI clients.
 
-Not yet implemented: imenu, registers, rectangle operations, multiple frames,
+Not yet implemented: registers, rectangle operations, multiple frames,
 soft wrap, and mouse-driven editing. LSP servers (by default `steel-language-server`)
 start automatically for matching files when `auto_start` is enabled; document
 diagnostics are sent after 250 ms of edit inactivity.

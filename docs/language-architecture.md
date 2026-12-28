@@ -127,7 +127,7 @@ query 不是 highlight 的一部分，highlight 也不拥有 query。
 |---|---|---|---|
 | 高亮 | tree-sitter query | LSP semanticTokens | TS 为主，LSP 叠加；策略在 Scheme |
 | 折叠 | tree-sitter 节点/query | LSP foldingRange | 有 LSP 用 LSP，否则 TS |
-| 符号 | tree-sitter tags query | LSP documentSymbol | LSP 优先，TS fallback |
+| 符号 | tree-sitter tags query | LSP documentSymbol | 通用 `symbols`/`symbol-at` LSP 优先、TS fallback；imenu 只走 LSP documentSymbol（保留层级，无 TS fallback） |
 | 诊断 | tree-sitter `ERROR`/`MISSING` | LSP diagnostics | LSP 为主，语法错误补充 |
 | 缩进 | tree-sitter 结构/query | 无 | 只能本地计算；LSP formatting 不是 indent |
 
@@ -370,7 +370,7 @@ pub struct Capture {
 | `%lsp-capabilities` | ServerId | `CapabilitiesFact` | 暴露 `supports?` 查询 |
 | `%lsp-supports?` | buffer id, method | `Result<bool>` | 无会话时报错；Scheme 包装成失败即 `#f` |
 | `%lsp-folds` | buffer id | `Result<Vec<FoldRange>>` | `textDocument/foldingRange`；行号直接是 LSP 行号 |
-| `%lsp-symbols` / `%lsp-symbol-at` | buffer id, position? | `Result<Vec<Symbol>>` / `Result<Option<Symbol>>` | `textDocument/documentSymbol`；兼容 hierarchical 与 flat 结果 |
+| `%lsp-symbols` / `%lsp-symbol-at` | buffer id, position? | `Result<Vec<SymbolRow>>` / `Result<Option<Symbol>>` | `textDocument/documentSymbol`；兼容 hierarchical 与 flat 结果；`%lsp-symbols` 行追加 depth（顶层 0）与 parent（父行下标 / -1），`%task-spawn-lsp "symbols"` 在后台返回同一 row 形状 |
 | `%lsp-diagnostics` | buffer id / path | `Vec<Diagnostic>` | 最近一次发布的诊断 |
 | `%lsp-configuration` | buffer id, section | `Result<String>` | 从会话缓存的 settings 读取，返回 JSON；支持 `a.b` 路径 |
 
@@ -396,6 +396,7 @@ Workspace edit 规则：
 - `%lsp-request` 不阻塞 owner 线程；返回 `TaskId`。
 - 完成/失败/取消通过事件或 task 结果投递。
 - Scheme 命令可以 `await`，但等待必须可被 C-g 中断。
+- `%task-spawn-lsp` 的 `"symbols"` 在后台请求 `textDocument/documentSymbol`（不需要 position），imenu 用 `%task-await` 等待并在应用前校验 `%buffer-version`。
 - 诊断/进度等通知在事件边界泵入，不在 view 里做 I/O。
 
 ---
@@ -457,7 +458,7 @@ Workspace edit 规则：
 - **injection**：`@injection.language` → grammar/language 的映射。
 - **textobject**：capture 名 → 选择语义。
 - **fold**：优先 LSP 还是 TS；折叠范围合并规则。
-- **symbol**：LSP documentSymbol 优先还是 tags query；如何映射 kind。
+- **symbol**：通用 `symbols`/`symbol-at` LSP 优先、TS fallback；imenu 只走 LSP documentSymbol（保留 depth/parent，无能力/无会话显式报错），kind 使用 LSP 1–26 字符串映射。
 
 当前 fold/symbol 的仲裁：`languages.scm` 默认用 tree-sitter，`lsp.scm` 在扩展加载时安装 LSP source hook；server 支持对应能力时先取 LSP，缺少会话/能力或请求失败则回退。
 - **diagnostic**：`diagnostics.scm` 合并 `%buffer-diagnostics` 与 `%syntax-errors`，按 display 坐标排序并提供 `*Diagnostics*` 列表、`next-error`/`previous-error`（`M-g n`/`M-g p`）与带版本校验的跳转；tree-sitter 语法错误不写入 `Buffer.diagnostics`，`%buffer-set-diagnostics!` 尚未实现。
@@ -471,8 +472,8 @@ Workspace edit 规则：
 ### 6.4 LSP 命令
 
 - 命令层调用 Rust 原语，不在 Scheme 里拼 JSON-RPC。
-- 常用请求有 typed 原语与命令：`%lsp-definition`/`%lsp-hover`/`%lsp-completion`/`%lsp-references`/`%lsp-prepare-rename`/`%lsp-rename`/`%lsp-format`/`%lsp-format-range`/`%lsp-symbols`，Scheme 侧对应 `lsp-goto-definition`、`lsp-hover`、`lsp-completion`、`lsp-references`、`lsp-rename`、`lsp-format`、`lsp-format-range` 等命令；rename 与格式化结果复用 workspace edit / `%buffer-apply-edits!` 事务，不泄漏裸 JSON。
-- completion/references 同时支持 `%task-spawn-lsp` 的后台任务版本（C-g 可取消）；其他新功能仍可先用通用 `%lsp-request`，结果需要频繁使用或复杂归一化时再下沉为 typed 原语。
+- 常用请求有 typed 原语与命令：`%lsp-definition`/`%lsp-hover`/`%lsp-completion`/`%lsp-references`/`%lsp-prepare-rename`/`%lsp-rename`/`%lsp-format`/`%lsp-format-range`/`%lsp-symbols`，Scheme 侧对应 `lsp-goto-definition`、`lsp-hover`、`lsp-completion`、`lsp-references`、`lsp-rename`、`lsp-format`、`lsp-format-range` 与 imenu 命令；rename 与格式化结果复用 workspace edit / `%buffer-apply-edits!` 事务，不泄漏裸 JSON。
+- completion/references/symbols 同时支持 `%task-spawn-lsp` 的后台任务版本（C-g 可取消）；imenu 只用 LSP documentSymbol（`%task-spawn-lsp "symbols"` + `%task-await`，应用前校验 %buffer-version）；其他新功能仍可先用通用 `%lsp-request`，结果需要频繁使用或复杂归一化时再下沉为 typed 原语。
 - `workspace/configuration` 的应答在 session 启动时缓存；配置变更显式更新。
 
 ---
@@ -696,7 +697,7 @@ Workspace edit 规则：
 | 文档生命周期 | `didOpen`/`didChange`/`didSave`/`didClose`；语言切换时 close+open；buffer 消失时 close；窗口路径中的 Windows verbatim 前缀在 URI 转换时剥离 |
 | 服务端请求 | `workspace/configuration` 从 ServerSpec settings 应答；`workspace/applyEdit` 以 typed `ServerRequestId` 交给 host，应用 `changes` / `documentChanges` 文本编辑后回包；文件操作暂拒绝；string id 正确回显 |
 | diagnostics 合并 | 按来源替换，多个 server 的诊断共存；`%buffer-diagnostics` 暴露完整 display 行；`diagnostics.scm` 合并 LSP 诊断与 tree-sitter 语法错误，提供诊断列表 `*Diagnostics*`、`next-error`/`previous-error` 与版本校验跳转 |
-| LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter |
+| LSP fold/symbol | `%lsp-folds`、`%lsp-symbols`、`%lsp-symbol-at`；Scheme 的 `folds`/`symbols`/`symbol-at` 按 server 能力选 LSP，否则回退 tree-sitter；imenu 只走 LSP documentSymbol（`%task-spawn-lsp "symbols"` 后台任务，保留层级，不回退） |
 | LSP configuration | `%lsp-configuration` 从会话 settings 读取 section，支持 flat key 与 `a.b` 路径；Scheme `lsp-configuration` 返回 JSON |
 | 编辑事务 | `zako-core::TextEdit`；`Buffer::check_edits` 做边界/重叠校验，`apply_edits` 逆序应用并合并为单个 undo group；`%buffer-apply-edits!` 暴露 display 坐标批量事务，要求所有区间落在 real 文本（不触碰 virtual span），整批校验通过后一次提交 |
 | workspace edit | `workspace/applyEdit` 作为 typed request 交给 host；支持 `changes`/`documentChanges` 文本编辑，后台加载目标文件，版本不符或文件操作则回失败 |
@@ -800,8 +801,8 @@ Workspace edit 规则：
 
 1. **动态 grammar 的信任边界**：是否允许从 workspace 加载 `.so`？Helix 对 workspace 配置有 trust 门禁；zako 需要定义自己的策略。
 2. **ABI 固定策略**：runtime 的 tree-sitter 版本升级时，旧 grammar 如何处理？是否需要内置 ABI 区间和重编译提示。
-3. **多 server 的 UI 仲裁**：多个 server 都返回 hover/definition/诊断时，谁优先、如何展示来源。
-4. **通用 `%lsp-request` 的 JSON 表示**：completion 与 documentSymbol 已实现（`%lsp-completion` + `lsp-completion`、`%lsp-symbols` + `lsp-symbols-source`）；通用 `%lsp-request` 的 JSON 表示如何与 Scheme 值互转仍待定。
+3. **多 server 的 UI 仲裁**：多个 server 都返回 hover/definition/诊断时，谁优先、如何展示来源；0.2.0 的会话解析与 imenu 仍取第一个绑定，仲裁未定。
+4. **通用 `%lsp-request` 的 JSON 表示**：completion 与 documentSymbol 的范围已定案为 typed 原语/后台任务（`%lsp-completion` + `lsp-completion`、`%lsp-symbols` + `lsp-symbols-source`、imenu 的 `%task-spawn-lsp "symbols"`），不依赖通用请求的 JSON 表示；通用 `%lsp-request` 的 JSON 表示如何与 Scheme 值互转仍待定。
 5. **query directive 支持**：是否支持 `#set!` 元数据（injection.language/priority/conceal）；不支持则 Helix/Neovim 风格 query 不能直接复用。
 6. **parse 线程**：何时把 parse 移出 owner 线程；移动后 tree/版本一致性如何保证。
 7. **workspace root**：已定案为 zako 启动 cwd；在 git 仓库内取 git root。暂不支持多 root。

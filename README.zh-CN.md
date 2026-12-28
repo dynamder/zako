@@ -30,12 +30,12 @@ zako 当前版本为 0.1.1，仍在积极开发中。Windows 和 Linux 是受支
 - 基于 rope 的编辑：按 grapheme cluster 移动和删除、undo/redo、marker 与 overlay、
   region 高亮，以及保留 BOM 和换行符的 UTF-8/UTF-16/GBK 文件读写。
 - 字面量与 regexp isearch、query-replace、多条目 kill ring、`scm-mode`、
-  tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，以及 LSP 诊断、跳转定义、hover 和
-  workspace edit。
+  tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，以及 LSP 诊断、跳转定义、hover、
+  workspace edit 和 `M-g i` imenu 大纲。
 - 无终端的 CLI、batch、eval 和 query 模式，以及实验性的单会话 daemon（由一个 TUI
   和若干只做 eval 的 CLI 客户端共享）。
 
-尚未实现：imenu、register、矩形操作、多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
+尚未实现：register、矩形操作、多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
 `auto_start` 启用时随匹配文件自动启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装

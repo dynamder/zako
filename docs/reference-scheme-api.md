@@ -386,7 +386,7 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(folds)`：返回折叠候选行列表。若 `lsp.scm` 安装了 `*lsp-folds-source*` 且它返回真值则用 LSP 结果，否则返回 tree-sitter `%folds` 的列表；每行是 `#(start-line end-line kind)`，行号为 0-based source 行号。
 - `(textobjects)`：返回当前 buffer 文本对象列表，每行 `#(object inner? start end kind)`（display 坐标），由 profile 的 `textobjects` query 生成。
 - `(textobject-names)`：返回 `textobjects` 中出现过的对象名列表（去重，按首次出现顺序）。
-- `(symbols)`：返回符号列表；每行 `#(name kind start end selection-start selection-end)`（无 selection 时后两项为 -1）；优先使用 `*lsp-symbols-source*`，否则 `%symbols`。
+- `(symbols)`：返回符号列表；优先使用 `*lsp-symbols-source*`，此时每行 `#(name kind start end selection-start selection-end depth parent)`（depth 顶层为 0，parent 为父行下标或 -1）；否则回退 `%symbols`，每行 `#(name kind start end selection-start selection-end)`（tree-sitter 行形状尚未带 depth/parent）。无 selection 时 selection 两项为 -1。
 - `(symbol-at position)`：返回 point/位置处最小符号向量 `#(name kind start end)`，无则返回空向量 `#()`；优先使用 `*lsp-symbol-at-source*`，否则 `%symbol-at`。
 - `(set-lsp-folds-source! source)`、`(set-lsp-symbols-source! source)`、`(set-lsp-symbol-at-source! source)`：安装 LSP 优先的源函数；源函数返回 `#f` 时回退到 tree-sitter。`lsp.scm` 加载时自动安装三个源。
 - 命令：`language-health`、`check-syntax`、`mark-textobject`、`mark-textobject-inner`、`mark-symbol`、`show-folds`、`show-symbols`（见命令参考）。`check-syntax` 使用 `%syntax-errors` 的 `#(start end severity message source)` 行向量，跳到首个错误并回显 `Syntax: <message> at line N`。
@@ -403,6 +403,14 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(diagnostics-goto)`：跳到列表当前行对应诊断；无对应条目回显 `No diagnostic here`；非列表 buffer 回显 `Not in diagnostics list`。
 - `(diagnostics-quit)`：回到打开列表前的 buffer/point（不存在则回退 `*scratch*`），回显 `Quit`。
 - 严重级别名称：1 `error`、2 `warning`、3 `info`、4 `hint`，其余 `diagnostic`。
+
+## imenu
+
+`imenu.scm` 提供只读 `*Imenu*` 大纲；符号只来自 LSP `textDocument/documentSymbol`，不回退 tree-sitter：
+
+- `(imenu)`（默认绑定 `M-g i`）：对当前 buffer（或 `*Imenu*` 的原来源 buffer）请求 documentSymbol。它调用 `*imenu-symbols-source*`（由 `lsp.scm` 通过 `set-imenu-symbols-source!` 安装；源返回 `#("task" task-id)` 或 `#("error" message)`），用 `%task-await` 等待后台 `symbols` 任务（C-g 可中断），并在请求前后校验 `%buffer-version`：版本变化时丢弃过期结果并回显 `Imenu: buffer changed; stale symbols discarded`。无会话、无能力、空结果、取消和请求错误分别回显 `Imenu: no language server`、`Imenu: server does not support textDocument/documentSymbol`、`Imenu: no symbols`、`Imenu: cancelled` 或 `Imenu: <error>`（超时/请求错误保留原文），不打开空列表。成功时在选中 window 中打开/刷新 locked 的 `*Imenu*`（模式 `imenu-mode`，mode line `Imenu`），每行是 `(两个空格 × depth)name  kind`，回显 `Imenu: N symbol(s)`。多个 server 绑定到 buffer 时沿用会话解析规则取第一个绑定。
+- `*Imenu*` 局部键位：`Enter` → `imenu-goto`（回到来源 buffer 并定位到 `selectionRange` 起点，缺失时用 `range` 起点；目标 clamp 到 `[0, point-max]`，回显 `Imenu: <name>`）；`n`/`Down` → `imenu-next`，`p`/`Up` → `imenu-previous`（移动到相邻符号行首，越界回显 `No next symbol` / `No previous symbol`）；`g` → `imenu-refresh`（保持当前行刷新）；`q` → `imenu-quit`（恢复打开前的来源 buffer、point、选中 window 与 window-start，回显 `Quit`；不改动分屏布局）。
+- 辅助 API：`(imenu-buffer?)`、`(imenu-line-text row)`、`(imenu-row-target row)`、`(imenu-error-message text)`、`(imenu-accept-result buffer version result)`、`(set-imenu-symbols-source! source)` / `(imenu-symbols-source)`；`row` 是 `%lsp-symbols` 的 8 列形状。
 
 ## LSP
 
@@ -421,13 +429,14 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(lsp-prepare-rename)`：调用 `%lsp-prepare-rename`，返回 `#(start end placeholder)` 或 `#()`，错误时回显 `LSP error: ...` 并返回 `#()`。`(lsp-rename new-name)`：调用 `%lsp-rename` 应用 workspace edit，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；错误回显并返回 `#f`。`(lsp-rename-interactive)` 用 placeholder 作为初始值读取 `"Rename to: "`，空输入回显 `Rename cancelled`。
 - `(lsp-format)`：请求 `%lsp-format` 并把编辑行列表经 `%buffer-apply-edits!` 原子应用，回显 `Already formatted` 或 `Formatted: N edit(s)`；错误回显 `LSP error: ...` 并返回 `#f`。`(lsp-format-range start end)` 对 display 区间 [start, end) 做同样的事；交互包装 `lsp-format-range-interactive` 使用当前 `region`，无选区回显 `No region`。
 - `(lsp-show-diagnostics)`：兼容入口，调用 `(diagnostics-list)` 打开当前 buffer 的诊断列表。
-- 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
+- `(lsp-imenu-symbols-source buffer)`：imenu 专用符号源；用 `%lsp-capabilities` 的 index 4（document-symbols）区分无能力，返回 `#("task" task-id)`（`%task-spawn-lsp "symbols"`）或 `#("error" message)`；不经过 `lsp-supports?` 的 `#f` 折叠，也不走 `languages.scm` 的 tree-sitter 回退。
+- 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!`，并调用 `set-imenu-symbols-source!` 安装 LSP 的 imenu 符号源。
 - LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-completion`、`%lsp-references`、`%lsp-prepare-rename`、`%lsp-rename`、`%lsp-format`、`%lsp-format-range`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
 
 ## 任务与异步事件
 
 - `(task-list)`：返回当前可见任务的列表，每项向量 `#(id kind status)`；`status` 字符串为 `"running"`、`"done"` 或 `"cancelled"`。`tasks.scm` 为 `zako-task/done` 注册了处理函数：若任务仍在表中则回显 `"Task <kind>: <status>"`；已被 await 取走结果的任务不在表中，回调为空操作。
-- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-spawn-process`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"` 任务返回 `Rows` 结果，payload 是行向量；`%task-spawn-process` 返回 `#("process" "ok" exit-code stdout stderr)`（stdout/stderr 各最多 1 MiB）。
+- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-spawn-process`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"`/`"symbols"` 任务返回 `Rows` 结果，payload 是行向量（`"symbols"` 为含 depth/parent 的 8 列符号行）；`%task-spawn-process` 返回 `#("process" "ok" exit-code stdout stderr)`（stdout/stderr 各最多 1 MiB）。
 - 低层进程原语（见原语参考）：`%process-start`、`%process-write`、`%process-kill`、`%process-list`。句柄按发起 viewer 隔离；stdout/stderr/exit 通过 `zako-process/stdout`、`zako-process/stderr`、`zako-process/exit` 异步事件投递，payload 为 `"<id>\t<text>"` 或 `"<id>\t<exit-code>"`。
 - `(on-async topic handler)`：注册主题处理函数 `(lambda (payload) ...)`；`topic` 可为字符串或 symbol，内部统一为 symbol；同一 topic 只保留一个 handler（覆盖旧的）；返回 symbol。
 - `(off-async topic)`：移除处理函数，返回 symbol。
