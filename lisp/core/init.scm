@@ -17,6 +17,7 @@
 (require "languages.scm")
 (require "diagnostics.scm")
 (require "fold.scm")
+(require "imenu.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "commands.scm")
@@ -122,6 +123,7 @@
   ;; Diagnostics
   (define-key global-map (kbd "M-g n") 'next-error)
   (define-key global-map (kbd "M-g p") 'previous-error)
+  (define-key global-map (kbd "M-g i") 'imenu)
 
   ;; Misc
   (define-key global-map (kbd "C-c C-f") 'fold-toggle)

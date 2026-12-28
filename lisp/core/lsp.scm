@@ -14,6 +14,7 @@
 (require "diagnostics.scm")
 (require "minibuffer.scm")
 (require "completion.scm")
+(require "imenu.scm")
 
 (define *lsp-auto-start* (box #t))
 (add-hook 'after-init-hook
@@ -393,9 +394,19 @@
         (%lsp-symbol-at (current-buffer) position))
       #f))
 
+(define (lsp-imenu-symbols-source buffer)
+  (with-handler
+    (lambda (error) (vector "error" (value->string error)))
+    (let ((capabilities (%lsp-capabilities buffer)))
+      (if (vector-ref capabilities 4)
+          (vector "task" (%task-spawn-lsp "symbols" buffer 0))
+          (vector "error"
+                  "server does not support textDocument/documentSymbol")))))
+
 (set-lsp-folds-source! lsp-folds-source)
 (set-lsp-symbols-source! lsp-symbols-source)
 (set-lsp-symbol-at-source! lsp-symbol-at-source)
+(set-imenu-symbols-source! lsp-imenu-symbols-source)
 
 (register-command! 'lsp-start "Start the language server for this project." lsp-start)
 (register-command! 'lsp-stop "Stop the language server." lsp-stop)
@@ -416,6 +427,7 @@
   *lsp-auto-start* lsp-capabilities lsp-completion lsp-completion-apply
   lsp-completion-candidates lsp-completion-items lsp-completion-select
   lsp-configuration lsp-format lsp-format-range
-  lsp-goto-definition lsp-hover lsp-prepare-rename lsp-references
-  lsp-references-goto lsp-references-list-buffer? lsp-references-quit lsp-rename
+  lsp-goto-definition lsp-hover lsp-imenu-symbols-source lsp-prepare-rename
+  lsp-references lsp-references-goto lsp-references-list-buffer?
+  lsp-references-quit lsp-rename
   lsp-rename-interactive lsp-request lsp-show-diagnostics lsp-start lsp-status lsp-stop)

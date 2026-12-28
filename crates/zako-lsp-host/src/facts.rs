@@ -242,6 +242,131 @@ pub(crate) fn formatting_edits(
     Ok(rows)
 }
 
+fn symbol_kind(kind: Option<u64>) -> &'static str {
+    match kind {
+        Some(1) => "file",
+        Some(2) => "module",
+        Some(3) => "namespace",
+        Some(4) => "package",
+        Some(5) => "class",
+        Some(6) => "method",
+        Some(7) => "property",
+        Some(8) => "field",
+        Some(9) => "constructor",
+        Some(10) => "enum",
+        Some(11) => "interface",
+        Some(12) => "function",
+        Some(13) => "variable",
+        Some(14) => "constant",
+        Some(15) => "string",
+        Some(16) => "number",
+        Some(17) => "boolean",
+        Some(18) => "array",
+        Some(19) => "object",
+        Some(20) => "key",
+        Some(21) => "null",
+        Some(22) => "enumMember",
+        Some(23) => "struct",
+        Some(24) => "event",
+        Some(25) => "operator",
+        Some(26) => "typeParameter",
+        _ => "symbol",
+    }
+}
+
+fn collect_symbol(
+    item: &Value,
+    buffer: &Buffer,
+    encoding: PositionEncoding,
+    depth: usize,
+    parent: isize,
+    rows: &mut Vec<Vec<Fact>>,
+) {
+    let Some(name) = item.get("name").and_then(Value::as_str) else {
+        return;
+    };
+    let range_value = item.get("range").or_else(|| {
+        item.get("location")
+            .and_then(|location| location.get("range"))
+    });
+    let Some(range) = range_value.and_then(|value| display_range(value, buffer, encoding)) else {
+        return;
+    };
+    let selection = item
+        .get("selectionRange")
+        .and_then(|value| display_range(value, buffer, encoding));
+    let (selection_start, selection_end) = match selection {
+        Some(range) => (range.start.get() as isize, range.end.get() as isize),
+        None => (-1, -1),
+    };
+    let index = rows.len() as isize;
+    rows.push(vec![
+        Fact::Text(name.to_string()),
+        Fact::Text(symbol_kind(item.get("kind").and_then(Value::as_u64)).to_string()),
+        Fact::Int(range.start.get() as isize),
+        Fact::Int(range.end.get() as isize),
+        Fact::Int(selection_start),
+        Fact::Int(selection_end),
+        Fact::Int(depth as isize),
+        Fact::Int(parent),
+    ]);
+    if let Some(children) = item.get("children").and_then(Value::as_array) {
+        for child in children {
+            collect_symbol(child, buffer, encoding, depth + 1, index, rows);
+        }
+    }
+}
+
+/// Flatten documentSymbol or SymbolInformation into fact rows:
+/// name, kind, range start/end, selection start/end, depth, parent row index.
+pub(crate) fn symbols(
+    result: &Value,
+    buffer: &Buffer,
+    encoding: PositionEncoding,
+) -> Result<Vec<Vec<Fact>>, String> {
+    let items = match result {
+        Value::Null => return Ok(Vec::new()),
+        Value::Array(items) => items,
+        _ => return Err("textDocument/documentSymbol result is not an array".to_string()),
+    };
+    let mut rows = Vec::new();
+    for item in items {
+        collect_symbol(item, buffer, encoding, 0, -1, &mut rows);
+    }
+    Ok(rows)
+}
+
+pub(crate) fn symbol_at(
+    result: &Value,
+    buffer: &Buffer,
+    encoding: PositionEncoding,
+    position: CharPos,
+) -> Result<Option<Vec<Fact>>, String> {
+    let position = position.get() as isize;
+    let mut best: Option<(isize, Vec<Fact>)> = None;
+    for row in symbols(result, buffer, encoding)? {
+        let (start, end) = match (&row[2], &row[3]) {
+            (Fact::Int(start), Fact::Int(end)) => (*start, *end),
+            _ => continue,
+        };
+        if start <= position && position <= end {
+            let span = end - start;
+            if best.as_ref().is_none_or(|(best_span, _)| span < *best_span) {
+                best = Some((
+                    span,
+                    vec![
+                        row[0].clone(),
+                        row[1].clone(),
+                        row[2].clone(),
+                        row[3].clone(),
+                    ],
+                ));
+            }
+        }
+    }
+    Ok(best.map(|(_, row)| row))
+}
+
 pub(crate) fn reference_locations(
     result: &Value,
     method: &str,
@@ -286,6 +411,7 @@ pub(crate) fn reference_locations(
 mod tests {
     use super::*;
     use serde_json::json;
+    use zako_core::VirtualAccess;
 
     fn buffer(text: &str) -> Buffer {
         Buffer::from_text("test", text)
@@ -450,5 +576,269 @@ mod tests {
         assert_eq!(locations[1].end, (2, 3));
         assert!(reference_locations(&Value::Null, "x").unwrap().is_empty());
         assert!(reference_locations(&json!({}), "x").is_err());
+    }
+
+    fn row_text(row: &[Fact], index: usize) -> &str {
+        match &row[index] {
+            Fact::Text(text) => text,
+            _ => panic!("expected text at {index}"),
+        }
+    }
+
+    fn row_int(row: &[Fact], index: usize) -> isize {
+        match &row[index] {
+            Fact::Int(value) => *value,
+            _ => panic!("expected int at {index}"),
+        }
+    }
+
+    fn symbol_range(start: u64, end: u64) -> Value {
+        json!({
+            "start": { "line": 0, "character": start },
+            "end": { "line": 0, "character": end }
+        })
+    }
+
+    #[test]
+    fn symbols_preserve_nested_depth_and_parent_order() {
+        let buffer = buffer("abcdefghij");
+        let result = json!([
+            {
+                "name": "a",
+                "kind": 12,
+                "range": symbol_range(0, 10),
+                "selectionRange": symbol_range(0, 1),
+                "children": [
+                    {
+                        "name": "b",
+                        "kind": 12,
+                        "range": symbol_range(1, 9),
+                        "selectionRange": symbol_range(1, 2),
+                        "children": [
+                            {
+                                "name": "c",
+                                "kind": 13,
+                                "range": symbol_range(2, 5),
+                                "selectionRange": symbol_range(2, 3)
+                            }
+                        ]
+                    },
+                    {
+                        "name": "d",
+                        "kind": 12,
+                        "range": symbol_range(6, 9),
+                        "selectionRange": symbol_range(6, 7)
+                    }
+                ]
+            },
+            {
+                "name": "e",
+                "kind": 14,
+                "range": symbol_range(0, 10)
+            }
+        ]);
+        let rows = symbols(&result, &buffer, PositionEncoding::Utf8).unwrap();
+        let summary: Vec<(&str, isize, isize)> = rows
+            .iter()
+            .map(|row| (row_text(row, 0), row_int(row, 6), row_int(row, 7)))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("a", 0, -1),
+                ("b", 1, 0),
+                ("c", 2, 1),
+                ("d", 1, 0),
+                ("e", 0, -1),
+            ]
+        );
+        assert_eq!(rows[0].len(), 8);
+        assert_eq!((row_int(&rows[4], 4), row_int(&rows[4], 5)), (-1, -1));
+    }
+
+    #[test]
+    fn symbols_accept_flat_symbol_information() {
+        let buffer = buffer("abcdef");
+        let result = json!([{
+            "name": "flat",
+            "kind": 13,
+            "location": {
+                "uri": "file:///x.scm",
+                "range": symbol_range(1, 4)
+            }
+        }]);
+        let rows = symbols(&result, &buffer, PositionEncoding::Utf8).unwrap();
+        assert_eq!(
+            rows[0],
+            vec![
+                Fact::Text("flat".into()),
+                Fact::Text("variable".into()),
+                Fact::Int(1),
+                Fact::Int(4),
+                Fact::Int(-1),
+                Fact::Int(-1),
+                Fact::Int(0),
+                Fact::Int(-1),
+            ]
+        );
+    }
+
+    #[test]
+    fn symbols_treat_null_as_empty_and_reject_non_arrays() {
+        let buffer = buffer("abc");
+        assert!(
+            symbols(&Value::Null, &buffer, PositionEncoding::Utf8)
+                .unwrap()
+                .is_empty()
+        );
+        for value in [json!({}), json!("symbols"), json!(12)] {
+            assert_eq!(
+                symbols(&value, &buffer, PositionEncoding::Utf8).unwrap_err(),
+                "textDocument/documentSymbol result is not an array"
+            );
+        }
+    }
+
+    #[test]
+    fn symbols_skip_malformed_entries_without_losing_siblings() {
+        let buffer = buffer("abcdef");
+        let result = json!([
+            { "name": "ok", "kind": 12, "range": symbol_range(0, 2) },
+            { "kind": 12, "range": symbol_range(0, 2) },
+            { "name": "no-range", "kind": 12 },
+            { "name": "reversed", "kind": 12, "range": symbol_range(4, 2) },
+            { "name": "also-ok", "kind": 13, "range": symbol_range(2, 4) }
+        ]);
+        let rows = symbols(&result, &buffer, PositionEncoding::Utf8).unwrap();
+        let names: Vec<&str> = rows.iter().map(|row| row_text(row, 0)).collect();
+        assert_eq!(names, vec!["ok", "also-ok"]);
+        assert_eq!((row_int(&rows[1], 6), row_int(&rows[1], 7)), (0, -1));
+    }
+
+    #[test]
+    fn symbols_map_all_lsp_kinds_and_fall_back_for_unknown() {
+        let buffer = buffer("abc");
+        let expected = [
+            "file",
+            "module",
+            "namespace",
+            "package",
+            "class",
+            "method",
+            "property",
+            "field",
+            "constructor",
+            "enum",
+            "interface",
+            "function",
+            "variable",
+            "constant",
+            "string",
+            "number",
+            "boolean",
+            "array",
+            "object",
+            "key",
+            "null",
+            "enumMember",
+            "struct",
+            "event",
+            "operator",
+            "typeParameter",
+        ];
+        for (index, kind) in expected.iter().enumerate() {
+            let result = json!([{
+                "name": "s",
+                "kind": index + 1,
+                "range": symbol_range(0, 1)
+            }]);
+            let rows = symbols(&result, &buffer, PositionEncoding::Utf8).unwrap();
+            assert_eq!(row_text(&rows[0], 1), *kind);
+        }
+        for kind in [None, Some(99)] {
+            let item = match kind {
+                Some(kind) => json!({ "name": "s", "kind": kind, "range": symbol_range(0, 1) }),
+                None => json!({ "name": "s", "range": symbol_range(0, 1) }),
+            };
+            let rows = symbols(&json!([item]), &buffer, PositionEncoding::Utf8).unwrap();
+            assert_eq!(row_text(&rows[0], 1), "symbol");
+        }
+    }
+
+    #[test]
+    fn symbols_convert_each_negotiated_position_encoding() {
+        let buffer = buffer("a😀b");
+        let encodings = [
+            (PositionEncoding::Utf8, 1, 5),
+            (PositionEncoding::Utf16, 1, 3),
+            (PositionEncoding::Utf32, 1, 2),
+        ];
+        for (encoding, start, end) in encodings {
+            let result = json!([{
+                "name": "emoji",
+                "kind": 12,
+                "range": {
+                    "start": { "line": 0, "character": start },
+                    "end": { "line": 0, "character": end }
+                },
+                "selectionRange": {
+                    "start": { "line": 0, "character": start },
+                    "end": { "line": 0, "character": end }
+                }
+            }]);
+            let rows = symbols(&result, &buffer, encoding).unwrap();
+            assert_eq!((row_int(&rows[0], 2), row_int(&rows[0], 3)), (1, 2));
+            assert_eq!((row_int(&rows[0], 4), row_int(&rows[0], 5)), (1, 2));
+        }
+        let clamped = json!([{
+            "name": "past-end",
+            "kind": 12,
+            "range": {
+                "start": { "line": 99, "character": 99 },
+                "end": { "line": 99, "character": 99 }
+            }
+        }]);
+        let rows = symbols(&clamped, &buffer, PositionEncoding::Utf16).unwrap();
+        assert_eq!((row_int(&rows[0], 2), row_int(&rows[0], 3)), (3, 3));
+    }
+
+    #[test]
+    fn symbols_clamp_through_virtual_inserts_and_fold_replacements() {
+        let mut inserted = Buffer::from_text("test", "abcdef");
+        inserted
+            .add_insert_span(
+                CharPos::new(0),
+                ">>",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        let result = json!([{
+            "name": "ins",
+            "kind": 12,
+            "range": symbol_range(1, 3)
+        }]);
+        let rows = symbols(&result, &inserted, PositionEncoding::Utf8).unwrap();
+        assert_eq!((row_int(&rows[0], 2), row_int(&rows[0], 3)), (3, 5));
+
+        let mut folded = Buffer::from_text("test", "abcdef");
+        folded
+            .add_replace_span(
+                SourcePos::new(1),
+                SourcePos::new(4),
+                "…",
+                None,
+                VirtualAccess::ReadOnly { enterable: false },
+            )
+            .unwrap();
+        let result = json!([{
+            "name": "fold",
+            "kind": 12,
+            "range": symbol_range(2, 4),
+            "selectionRange": symbol_range(2, 3)
+        }]);
+        let rows = symbols(&result, &folded, PositionEncoding::Utf8).unwrap();
+        assert_eq!((row_int(&rows[0], 2), row_int(&rows[0], 3)), (1, 2));
+        assert_eq!((row_int(&rows[0], 4), row_int(&rows[0], 5)), (1, 1));
     }
 }

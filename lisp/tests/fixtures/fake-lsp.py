@@ -8,9 +8,16 @@ end.
 
 import json
 import sys
+import time
 
 URI = None
 APPLY_SENT = False
+ARGS = sys.argv[1:]
+NO_SYMBOLS = "--no-symbols" in ARGS
+NULL_SYMBOLS = "--null-symbols" in ARGS
+SYMBOLS_ERROR = "--symbols-error" in ARGS
+SLOW_SYMBOLS = "--slow-symbols" in ARGS
+SINGLE_COMPLETION = "--single-completion" in ARGS
 
 
 def send_apply_edit(uri):
@@ -119,7 +126,7 @@ def main():
                             "textDocumentSync": {"change": 2, "save": {"includeText": True}},
                             "hoverProvider": True,
                             "definitionProvider": True,
-                            "documentSymbolProvider": True,
+                            **({} if NO_SYMBOLS else {"documentSymbolProvider": True}),
                             "foldingRangeProvider": True,
                             "referencesProvider": True,
                             "completionProvider": {"triggerCharacters": ["("]},
@@ -150,40 +157,67 @@ def main():
                 }
             )
         elif method == "textDocument/documentSymbol":
-            write_message(
-                {
-                    "jsonrpc": "2.0",
-                    "id": message["id"],
-                    "result": [
-                        {
-                            "name": "fake",
-                            "kind": 12,
-                            "range": {
-                                "start": {"line": 0, "character": 0},
-                                "end": {"line": 1, "character": 11},
-                            },
-                            "selectionRange": {
-                                "start": {"line": 0, "character": 0},
-                                "end": {"line": 0, "character": 7},
-                            },
-                            "children": [
-                                {
-                                    "name": "inner",
-                                    "kind": 12,
-                                    "range": {
-                                        "start": {"line": 0, "character": 1},
-                                        "end": {"line": 0, "character": 7},
-                                    },
-                                    "selectionRange": {
-                                        "start": {"line": 0, "character": 1},
-                                        "end": {"line": 0, "character": 6},
-                                    },
-                                }
-                            ],
-                        }
-                    ],
-                }
-            )
+            if SYMBOLS_ERROR:
+                write_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "error": {"code": -32601, "message": "no symbols here"},
+                    }
+                )
+            elif NULL_SYMBOLS:
+                write_message({"jsonrpc": "2.0", "id": message["id"], "result": None})
+            else:
+                if SLOW_SYMBOLS:
+                    time.sleep(2.0)
+                write_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": [
+                            {
+                                "name": "fake",
+                                "kind": 12,
+                                "range": {
+                                    "start": {"line": 0, "character": 0},
+                                    "end": {"line": 1, "character": 11},
+                                },
+                                "selectionRange": {
+                                    "start": {"line": 0, "character": 0},
+                                    "end": {"line": 0, "character": 7},
+                                },
+                                "children": [
+                                    {
+                                        "name": "inner",
+                                        "kind": 12,
+                                        "range": {
+                                            "start": {"line": 0, "character": 1},
+                                            "end": {"line": 0, "character": 7},
+                                        },
+                                        "selectionRange": {
+                                            "start": {"line": 0, "character": 1},
+                                            "end": {"line": 0, "character": 6},
+                                        },
+                                        "children": [
+                                            {
+                                                "name": "leaf",
+                                                "kind": 12,
+                                                "range": {
+                                                    "start": {"line": 0, "character": 4},
+                                                    "end": {"line": 0, "character": 7},
+                                                },
+                                                "selectionRange": {
+                                                    "start": {"line": 0, "character": 4},
+                                                    "end": {"line": 0, "character": 7},
+                                                },
+                                            }
+                                        ],
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                )
         elif method == "textDocument/definition":
             write_message(
                 {
@@ -207,36 +241,36 @@ def main():
                 }
             )
         elif method == "textDocument/completion":
+            items = [
+                {
+                    "label": "display",
+                    "kind": 3,
+                    "detail": "procedure",
+                    "documentation": {
+                        "kind": "plaintext",
+                        "value": "Show a value",
+                    },
+                    "textEdit": {
+                        "range": {
+                            "start": {"line": 1, "character": 9},
+                            "end": {"line": 1, "character": 10},
+                        },
+                        "newText": "display",
+                    },
+                },
+                {
+                    "label": "do",
+                    "kind": 14,
+                    "insertText": "do",
+                },
+            ]
+            if SINGLE_COMPLETION:
+                items = items[:1]
             write_message(
                 {
                     "jsonrpc": "2.0",
                     "id": message["id"],
-                    "result": {
-                        "isIncomplete": False,
-                        "items": [
-                            {
-                                "label": "display",
-                                "kind": 3,
-                                "detail": "procedure",
-                                "documentation": {
-                                    "kind": "plaintext",
-                                    "value": "Show a value",
-                                },
-                                "textEdit": {
-                                    "range": {
-                                        "start": {"line": 1, "character": 9},
-                                        "end": {"line": 1, "character": 10},
-                                    },
-                                    "newText": "display",
-                                },
-                            },
-                            {
-                                "label": "do",
-                                "kind": 14,
-                                "insertText": "do",
-                            },
-                        ],
-                    },
+                    "result": {"isIncomplete": False, "items": items},
                 }
             )
         elif method == "textDocument/references":
