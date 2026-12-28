@@ -52,6 +52,16 @@
 (%task-cancel slow-task)
 (define cancelled (%task-await slow-task))
 (check "symbols task cancelled" "cancelled" (vector-ref cancelled 1))
+(define previous-source (imenu-symbols-source))
+(define cancelled-task (%task-spawn-lsp "symbols" (current-buffer) 0))
+(%task-cancel cancelled-task)
+(set-imenu-symbols-source! (lambda (buffer) (vector "task" cancelled-task)))
+(imenu)
+(check-echo "cancelled imenu message" "Imenu: cancelled")
+(check "cancelled imenu keeps buffer" #f (find-buffer "*Imenu*"))
+(set-imenu-symbols-source! previous-source)
+(check "interrupted maps to cancelled message" "Imenu: cancelled"
+       (imenu-error-message "Interrupted by user"))
 
 (set-buffer source)
 (goto-char 0)

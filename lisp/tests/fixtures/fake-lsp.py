@@ -17,6 +17,7 @@ NO_SYMBOLS = "--no-symbols" in ARGS
 NULL_SYMBOLS = "--null-symbols" in ARGS
 SYMBOLS_ERROR = "--symbols-error" in ARGS
 SLOW_SYMBOLS = "--slow-symbols" in ARGS
+OUT_OF_RANGE_SYMBOLS = "--out-of-range-symbols" in ARGS
 SINGLE_COMPLETION = "--single-completion" in ARGS
 
 
@@ -167,6 +168,27 @@ def main():
                 )
             elif NULL_SYMBOLS:
                 write_message({"jsonrpc": "2.0", "id": message["id"], "result": None})
+            elif OUT_OF_RANGE_SYMBOLS:
+                write_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": message["id"],
+                        "result": [
+                            {
+                                "name": "fake",
+                                "kind": 12,
+                                "range": {
+                                    "start": {"line": 0, "character": 0},
+                                    "end": {"line": 1, "character": 11},
+                                },
+                                "selectionRange": {
+                                    "start": {"line": 1, "character": 99},
+                                    "end": {"line": 1, "character": 99},
+                                },
+                            }
+                        ],
+                    }
+                )
             else:
                 if SLOW_SYMBOLS:
                     time.sleep(2.0)

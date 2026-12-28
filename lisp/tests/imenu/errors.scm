@@ -16,6 +16,17 @@
 (check-echo "no server message" "Imenu: no language server")
 (check "no server keeps buffer" #f (find-buffer "*Imenu*"))
 
+(define previous-source (imenu-symbols-source))
+(set-imenu-symbols-source! (lambda (buffer) "not a vector"))
+(imenu)
+(check-echo "invalid symbol source message" "Imenu: invalid symbol list")
+(check "invalid symbol source keeps buffer" #f (find-buffer "*Imenu*"))
+(set-imenu-symbols-source! (lambda (buffer) (vector "unknown" 1)))
+(imenu)
+(check-echo "unknown symbol source tag message" "Imenu: invalid symbol list")
+(check "unknown symbol source tag keeps buffer" #f (find-buffer "*Imenu*"))
+(set-imenu-symbols-source! previous-source)
+
 (define-language
   "imenu-no-symbols" "scheme" "scheme" '("scm") '() '()
   (list (vector "imenu-no-symbols" (test-python)
