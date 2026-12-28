@@ -17,6 +17,7 @@ pub struct Window {
     /// Horizontal scroll offset in display cells.
     hscroll: CellPos,
     rect: Rect,
+    floating: Option<u16>,
     modeline: bool,
     /// Content of the mode line, owned and formatted by Scheme. The renderer
     /// only clips and colours it.
@@ -31,9 +32,21 @@ impl Window {
             start_marker: None,
             hscroll: CellPos::ZERO,
             rect,
+            floating: None,
             modeline: true,
             modeline_text: String::new(),
         }
+    }
+
+    pub fn new_floating(buffer: BufferId, rect: Rect, z: u16) -> Self {
+        let mut window = Self::new(buffer, rect);
+        window.floating = Some(z);
+        window.modeline = false;
+        window
+    }
+
+    pub fn floating(&self) -> Option<u16> {
+        self.floating
     }
 
     pub fn buffer(&self) -> BufferId {

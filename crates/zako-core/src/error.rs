@@ -16,6 +16,21 @@ pub enum CoreError {
     NoSuchWindow(u64),
     #[error("a shared window can only show a shared buffer")]
     PrivateBuffer,
+    #[error("floating windows cannot be selected")]
+    FloatingNotSelectable,
+    #[error("window is not floating")]
+    WindowNotFloating,
+    #[error("floating window rectangle must not be empty")]
+    EmptyFloatingRect,
+    #[error("floating window rectangle {x}:{y} {w}x{h} does not fit the frame {frame_w}x{frame_h}")]
+    FloatingRectOutsideFrame {
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        frame_w: u16,
+        frame_h: u16,
+    },
     #[error("position {pos} out of range (len {len})")]
     OutOfRange { pos: usize, len: usize },
     #[error("invalid range {start}..{end} (len {len})")]

@@ -2,6 +2,7 @@
 ;;; and restores the original buffer, point and window layout on close.
 
 (test-start "list-buffer")
+(set-completion-carrier! completion-list-carrier)
 (set-buffer (find-buffer "*scratch*"))
 (delete-region 0 (point-max))
 (insert "hello world")

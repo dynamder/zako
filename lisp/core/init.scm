@@ -9,6 +9,7 @@
 (require "keymap.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "float.scm")
 (require "virtuals.scm")
 (require "undo.scm")
 (require "files.scm")
@@ -28,6 +29,9 @@
 (require "state.scm")
 (require "scm.scm")
 (require "command-loop.scm")
+(require "completion.scm")
+
+(set-completion-carrier! completion-popup-carrier)
 
 (define (install-default-keymap)
   (keymap-clear! global-map)

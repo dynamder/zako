@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 use zako_core::Rect as CoreRect;
 
 use zako_core::face::{FaceId, FaceTable};
@@ -66,6 +68,8 @@ impl RenderSlot {
 pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
+    #[serde(default)]
+    pub floating: Vec<WindowDisplay>,
     pub minibuffer: Option<TextLine>,
     pub echo: Option<TextLine>,
     pub faces: Arc<FaceTable>,
@@ -76,29 +80,53 @@ pub struct FrameDisplay {
 impl FrameDisplay {
     /// Plain text of one zero-based screen row, as seen by the renderer.
     pub fn row_text(&self, row: usize) -> String {
+        if self.size.1 as usize > 0
+            && row == self.size.1 as usize - 1
+            && let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref())
+        {
+            return line.text.clone();
+        }
+        let cells = self.composed_row(row);
+        let end = cells
+            .iter()
+            .rposition(|cell| cell.written)
+            .map_or(0, |index| index + 1);
+        let mut out = String::new();
+        for cell in cells.iter().take(end) {
+            out.push_str(&cell.glyph);
+        }
+        out
+    }
+
+    /// Composed cells of one zero-based screen row: tiled windows, floating
+    /// layers in list order (opaque), then the chrome row.
+    pub fn composed_row(&self, row: usize) -> Vec<ComposedCell> {
+        let width = self.size.0 as usize;
+        if width == 0 || row >= self.size.1 as usize {
+            return Vec::new();
+        }
+        let mut cells: Vec<ComposedCell> = (0..width)
+            .map(|_| ComposedCell {
+                glyph: " ".to_string(),
+                face: FaceId::DEFAULT,
+                written: false,
+            })
+            .collect();
         for window in &self.windows {
-            for line in &window.lines {
-                if line.row as usize == row {
-                    return line.text.clone();
-                }
+            paint_window_cells(&mut cells, window, row, false);
+        }
+        for window in &self.floating {
+            paint_window_cells(&mut cells, window, row, true);
+        }
+        if row == self.size.1 as usize - 1 {
+            if let Some(echo) = &self.echo {
+                paint_chrome(&mut cells, echo);
             }
-            let bottom = window.rect.y as usize + window.rect.h as usize;
-            if let Some(modeline) = &window.modeline
-                && bottom > 0
-                && bottom - 1 == row
-            {
-                return modeline.text.clone();
+            if let Some(minibuffer) = &self.minibuffer {
+                paint_chrome(&mut cells, minibuffer);
             }
         }
-        if self.size.1 as usize > 0 && row == self.size.1 as usize - 1 {
-            if let Some(line) = &self.minibuffer {
-                return line.text.clone();
-            }
-            if let Some(line) = &self.echo {
-                return line.text.clone();
-            }
-        }
-        String::new()
+        cells
     }
 
     /// Whole frame as plain text, one line per screen row.
@@ -111,23 +139,23 @@ impl FrameDisplay {
 
     /// Face name at a zero-based screen cell, if the row carries one.
     pub fn face_at(&self, row: usize, col: usize) -> Option<&str> {
-        for window in &self.windows {
+        let mut found = None;
+        for window in self.windows.iter().chain(self.floating.iter()) {
             let left = window.rect.x as usize;
             let right = left + window.rect.w as usize;
             if !(left..right).contains(&col) {
                 continue;
             }
-            for line in &window.lines {
-                if line.row as usize != row {
-                    continue;
-                }
+            if let Some(line) = window.lines.iter().find(|line| line.row as usize == row) {
                 let cell = col - left;
-                for run in &line.faces {
-                    if run.cells.contains(CellPos::new(cell)) {
-                        return self.faces.name(run.face);
-                    }
-                }
-                return self.faces.name(zako_core::face::FaceId::DEFAULT);
+                let face = line
+                    .faces
+                    .iter()
+                    .find(|run| run.cells.contains(CellPos::new(cell)))
+                    .map(|run| run.face)
+                    .unwrap_or(FaceId::DEFAULT);
+                found = self.faces.name(face);
+                continue;
             }
             let bottom = window.rect.y as usize + window.rect.h as usize;
             if let Some(modeline) = &window.modeline
@@ -135,12 +163,13 @@ impl FrameDisplay {
                 && bottom - 1 == row
             {
                 let cell = col - left;
-                for run in &modeline.runs {
-                    if run.cells.contains(CellPos::new(cell)) {
-                        return self.faces.name(run.face);
-                    }
-                }
-                return self.faces.name(modeline.face);
+                let face = modeline
+                    .runs
+                    .iter()
+                    .find(|run| run.cells.contains(CellPos::new(cell)))
+                    .map(|run| run.face)
+                    .unwrap_or(modeline.face);
+                found = self.faces.name(face);
             }
         }
         if self.size.1 as usize > 0
@@ -154,13 +183,14 @@ impl FrameDisplay {
             }
             return self.faces.name(line.face);
         }
-        None
+        found
     }
 
     pub fn empty(size: (u16, u16)) -> Self {
         Self {
             size,
             windows: Vec::new(),
+            floating: Vec::new(),
             minibuffer: None,
             echo: None,
             faces: Arc::new(FaceTable::default()),
@@ -178,6 +208,8 @@ pub struct WindowDisplay {
     pub lines: Vec<LineDisplay>,
     pub modeline: Option<TextLine>,
     pub selected: bool,
+    #[serde(default)]
+    pub z: Option<u16>,
 }
 
 /// One visible line, already tab-expanded and clipped to the window width.
@@ -228,6 +260,124 @@ impl Default for WindowDisplay {
             lines: Vec::new(),
             modeline: None,
             selected: false,
+            z: None,
+        }
+    }
+}
+
+/// One composed screen cell: glyph (empty for the trailing half of a wide
+/// glyph), resolved face, and whether any layer wrote the cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComposedCell {
+    pub glyph: String,
+    pub face: FaceId,
+    pub written: bool,
+}
+
+fn paint_window_cells(
+    cells: &mut [ComposedCell],
+    window: &WindowDisplay,
+    row: usize,
+    opaque: bool,
+) {
+    let width = cells.len();
+    let left = window.rect.x as usize;
+    let right = left.saturating_add(window.rect.w as usize).min(width);
+    let top = window.rect.y as usize;
+    let bottom = top.saturating_add(window.rect.h as usize);
+    if left >= right || row < top || row >= bottom {
+        return;
+    }
+    if opaque {
+        for cell in &mut cells[left..right] {
+            cell.glyph = " ".to_string();
+            cell.face = FaceId::DEFAULT;
+            cell.written = true;
+        }
+    }
+    let (text, base, runs) =
+        if let Some(line) = window.lines.iter().find(|line| line.row as usize == row) {
+            (line.text.as_str(), FaceId::DEFAULT, line.faces.as_slice())
+        } else if window.modeline.is_some()
+            && row + 1 == bottom
+            && let Some(modeline) = &window.modeline
+        {
+            (
+                modeline.text.as_str(),
+                modeline.face,
+                modeline.runs.as_slice(),
+            )
+        } else {
+            return;
+        };
+    paint_row_text(cells, left, right, text, base, runs);
+}
+
+fn paint_chrome(cells: &mut Vec<ComposedCell>, line: &TextLine) {
+    let needed = UnicodeWidthStr::width(line.text.as_str()).max(cells.len());
+    cells.resize_with(needed, || ComposedCell {
+        glyph: " ".to_string(),
+        face: FaceId::DEFAULT,
+        written: true,
+    });
+    for cell in cells.iter_mut() {
+        cell.glyph = " ".to_string();
+        cell.face = FaceId::DEFAULT;
+        cell.written = true;
+    }
+    let limit = cells.len();
+    paint_row_text(cells, 0, limit, &line.text, line.face, &line.runs);
+}
+
+fn paint_row_text(
+    cells: &mut [ComposedCell],
+    start: usize,
+    limit: usize,
+    text: &str,
+    base: FaceId,
+    runs: &[FaceRun],
+) {
+    let limit = limit.min(cells.len());
+    if start >= limit {
+        return;
+    }
+    let mut x = start;
+    for grapheme in text.graphemes(true) {
+        let width = UnicodeWidthStr::width(grapheme);
+        if width == 0 {
+            if x > start
+                && let Some(previous) = cells.get_mut(x - 1)
+            {
+                previous.glyph.push_str(grapheme);
+            }
+            continue;
+        }
+        if x >= limit || width > limit - x {
+            break;
+        }
+        cells[x].glyph = grapheme.to_string();
+        cells[x].face = base;
+        cells[x].written = true;
+        for offset in 1..width {
+            cells[x + offset].glyph.clear();
+            cells[x + offset].face = base;
+            cells[x + offset].written = true;
+        }
+        x += width;
+    }
+    let text_end = x;
+    for run in runs {
+        if run.cells.is_empty() {
+            continue;
+        }
+        let run_start = start + run.cells.start.get();
+        let run_end = run_start + run.cells.len();
+        let from = run_start.max(start);
+        let to = run_end.min(limit).min(text_end);
+        if from < to {
+            for cell in &mut cells[from..to] {
+                cell.face = run.face;
+            }
         }
     }
 }
@@ -247,6 +397,7 @@ mod tests {
             lines: Vec::new(),
             modeline: Some(TextLine::new("mode", FaceId::DEFAULT)),
             selected: true,
+            z: None,
         });
         assert_eq!(frame.row_text(0), "");
         assert_eq!(frame.face_at(0, 0), None);

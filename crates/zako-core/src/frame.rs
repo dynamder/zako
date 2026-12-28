@@ -161,6 +161,7 @@ fn remove_rec(node: &Layout, target: WindowId) -> Option<Layout> {
 pub struct Frame {
     pub(crate) root: Layout,
     pub(crate) selected: WindowId,
+    pub(crate) floating: Vec<WindowId>,
 }
 
 impl Frame {
@@ -168,7 +169,12 @@ impl Frame {
         Self {
             root: Layout::leaf(window),
             selected: window,
+            floating: Vec::new(),
         }
+    }
+
+    pub fn floating(&self) -> &[WindowId] {
+        &self.floating
     }
 
     pub fn leaves(&self) -> Vec<WindowId> {

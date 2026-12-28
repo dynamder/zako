@@ -5,6 +5,7 @@
 (require "faces.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "float.scm")
 
 (define (completion-item value label kind detail)
   (vector value label kind detail))
@@ -376,25 +377,18 @@
              (vector buffer #f #f saved-window saved-buffer saved-point
                      #f #f 0 0 #f)))))))
 
-(define (completion-list-draw state session)
-  (let* ((buffer (vector-ref session 0))
-         (window (vector-ref session 1))
-         (items (completion-state-items state))
+(define (completion-list-render-buffer state buffer window offset)
+  (let* ((items (completion-state-items state))
          (total (length items))
          (selected (completion-state-selected state))
          (height (if window (max 1 (%window-body-height window)) 1))
-         (offset (completion-list-scroll-offset
-                  (vector-ref session 9)
-                  selected
-                  total
-                  height)))
+         (next-offset (completion-list-scroll-offset offset selected total height)))
     (set-buffer-edit-mode! buffer 'writable)
     (%buffer-set-text! buffer (completion-list-text state))
     (set-buffer-modified! buffer #f)
     (set-buffer-edit-mode! buffer 'locked)
-    (vector-set! session 9 offset)
-    (if (and window (member window (window-list)))
-        (%set-window-start! window (completion-list-line-start buffer offset))
+    (if window
+        (%set-window-start! window (completion-list-line-start buffer next-offset))
         #f)
     (let ((overlay
            (if (and (>= selected 0) (< selected total))
@@ -403,8 +397,16 @@
                              (completion-list-line-end buffer selected)
                              completion-selection-face)
                #f)))
-      (vector-set! session 10 overlay)
-      #t)))
+      (vector next-offset overlay))))
+
+(define (completion-list-draw state session)
+  (let* ((buffer (vector-ref session 0))
+         (window (vector-ref session 1))
+         (result (completion-list-render-buffer
+                  state buffer window (vector-ref session 9))))
+    (vector-set! session 9 (vector-ref result 0))
+    (vector-set! session 10 (vector-ref result 1))
+    #t))
 
 (define (completion-list-render state session)
   (completion-list-draw state session))
@@ -450,13 +452,111 @@
     (vector-set! session 1 #f)
     #t))
 
+(define completion-popup-z 100)
+(define completion-popup-width 40)
+(define completion-popup-max-height 8)
+
+(define (completion-popup-clamp value low high)
+  (if (> high low)
+      (min (max value low) high)
+      low))
+
+(define (completion-popup-rect state)
+  (let* ((size (%frame-size))
+         (frame-width (vector-ref size 0))
+         (frame-height (max 1 (- (vector-ref size 1) 1)))
+         (total (length (completion-state-items state)))
+         (width (max 1 (min completion-popup-width frame-width)))
+         (height (max 1 (min (max 1 total) completion-popup-max-height frame-height)))
+         (window (selected-window))
+         (rect (%window-rect window))
+         (window-x (vector-ref rect 0))
+         (window-y (vector-ref rect 1))
+         (body-height (max 1 (%window-body-height window)))
+         (buffer (%window-buffer window))
+         (position (%buffer-point buffer))
+         (start (%window-start window))
+         (row (completion-popup-clamp
+               (- (%buffer-char-line buffer position)
+                  (%buffer-char-line buffer start))
+               0 (- body-height 1)))
+         (point-row (+ window-y row))
+         (point-col (+ window-x (%buffer-display-col buffer position)))
+         (below (+ point-row 1))
+         (y (if (<= (+ below height) frame-height)
+                below
+                (- point-row height)))
+         (x (completion-popup-clamp point-col 0 (- frame-width width)))
+         (clamped-y (completion-popup-clamp y 0 (- frame-height height))))
+    (list x clamped-y width height)))
+
+(define (completion-popup-open state)
+  (let* ((saved-window (selected-window))
+         (saved-buffer (current-buffer))
+         (saved-point (point))
+         (buffer (get-buffer-create completion-list-buffer-name))
+         (rect (completion-popup-rect state))
+         (window (%float-window-open! buffer
+                                      (list-ref rect 0)
+                                      (list-ref rect 1)
+                                      (list-ref rect 2)
+                                      (list-ref rect 3)
+                                      completion-popup-z)))
+    (vector buffer window saved-window saved-buffer saved-point 0 #f)))
+
+(define (completion-popup-draw state session)
+  (let* ((buffer (vector-ref session 0))
+         (window (vector-ref session 1))
+         (rect (completion-popup-rect state)))
+    (%float-window-move! window
+                         (list-ref rect 0)
+                         (list-ref rect 1)
+                         (list-ref rect 2)
+                         (list-ref rect 3))
+    (let ((result (completion-list-render-buffer
+                   state buffer window (vector-ref session 5))))
+      (vector-set! session 5 (vector-ref result 0))
+      (vector-set! session 6 (vector-ref result 1))
+      #t)))
+
+(define (completion-popup-render state session)
+  (completion-popup-draw state session))
+
+(define (completion-popup-update state session)
+  (completion-popup-draw state session))
+
+(define (completion-popup-close session)
+  (let* ((buffer (vector-ref session 0))
+         (window (vector-ref session 1))
+         (saved-buffer (vector-ref session 3))
+         (saved-point (vector-ref session 4)))
+    (if window
+        (%float-window-close! window)
+        #f)
+    (if saved-buffer
+        (begin
+          (if (= saved-buffer (current-buffer))
+              #f
+              (set-buffer saved-buffer))
+          (goto-char saved-point))
+        #f)
+    (if (and buffer (member buffer (buffer-list)))
+        (kill-buffer-object buffer)
+        #f)
+    (vector-set! session 1 #f)
+    #t))
+
 (define completion-list-carrier
   (make-completion-carrier completion-list-open
                            completion-list-render
                            completion-list-update
                            completion-list-close))
 
-(set-box! *completion-carrier* completion-list-carrier)
+(define completion-popup-carrier
+  (make-completion-carrier completion-popup-open
+                           completion-popup-render
+                           completion-popup-update
+                           completion-popup-close))
 
 (provide
   completion-accept-text completion-accept-value completion-carrier
@@ -465,7 +565,8 @@
   completion-filter completion-handle-key completion-item completion-item-detail
   completion-item-display completion-item-kind completion-item-label
   completion-item-value completion-items-from-strings completion-list-buffer-name
-  completion-list-carrier completion-list-scroll-offset completion-prefix-filter
+  completion-list-carrier completion-list-scroll-offset completion-popup-carrier
+  completion-prefix-filter
   completion-provider-items completion-result completion-result-message
   completion-result-state completion-result-status completion-state-completing?
   completion-state-cycle completion-state-draft completion-state-history-index

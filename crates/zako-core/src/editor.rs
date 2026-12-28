@@ -116,8 +116,19 @@ impl Editor {
         let area = frame_area(self.size);
         let root = self.frames[self.selected_frame].root.clone();
         root.assign_rects(area, &mut self.windows);
+        self.clamp_floating(area);
         let selected = self.selected_window_id();
         self.follow_point(selected);
+    }
+
+    fn clamp_floating(&mut self, area: Rect) {
+        let floating: Vec<WindowId> = self.selected_frame().floating().to_vec();
+        for window in floating {
+            if let Some(window) = self.windows.get_mut(window) {
+                let rect = clamp_rect(window.rect(), area);
+                window.set_rect(rect);
+            }
+        }
     }
 
     pub fn buffer(&self, id: BufferId) -> Result<&Buffer> {
@@ -377,12 +388,7 @@ impl Editor {
     /// Show `id` in the selected window. Only shared buffers qualify: the frame
     /// is shared by every client, so a private eval context must never reach it.
     pub fn focus_buffer(&mut self, id: BufferId) -> Result<()> {
-        let Some(visibility) = self.buffers.get(id).map(|buffer| buffer.visibility) else {
-            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
-        };
-        if visibility != BufferVisibility::Shared {
-            return Err(CoreError::PrivateBuffer);
-        }
+        self.require_shared_buffer(id)?;
         let selected = self.selected_window_id();
         if let Some(window) = self.windows.get_mut(selected) {
             window.set_buffer(id);
@@ -489,6 +495,12 @@ impl Editor {
     }
 
     pub fn select_window(&mut self, window: WindowId) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_some() {
+            return Err(CoreError::FloatingNotSelectable);
+        }
         if !self.selected_frame().contains(window) {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
@@ -496,20 +508,77 @@ impl Editor {
         Ok(())
     }
 
+    fn require_shared_buffer(&self, buffer: BufferId) -> Result<()> {
+        match self.buffers.get(buffer).map(|buffer| buffer.visibility) {
+            Some(BufferVisibility::Shared) => Ok(()),
+            Some(_) => Err(CoreError::PrivateBuffer),
+            None => Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer))),
+        }
+    }
+
     /// Show `buffer` in `window`. Only shared buffers qualify: the frame is
     /// shared by every client, so a private eval context must never reach it.
     pub fn set_window_buffer(&mut self, window: WindowId, buffer: BufferId) -> Result<()> {
-        let Some(visibility) = self.buffers.get(buffer).map(|buffer| buffer.visibility) else {
-            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
-        };
-        if visibility != BufferVisibility::Shared {
-            return Err(CoreError::PrivateBuffer);
-        }
+        self.require_shared_buffer(buffer)?;
         let Some(w) = self.windows.get_mut(window) else {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         };
         w.set_buffer(buffer);
         w.reset_view();
+        Ok(())
+    }
+
+    pub fn open_float_window(&mut self, buffer: BufferId, rect: Rect, z: u16) -> Result<WindowId> {
+        self.require_shared_buffer(buffer)?;
+        self.validate_float_rect(rect)?;
+        let window = self.windows.insert(Window::new_floating(buffer, rect, z));
+        self.selected_frame_mut().floating.push(window);
+        Ok(window)
+    }
+
+    pub fn move_float_window(&mut self, window: WindowId, rect: Rect) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_none() {
+            return Err(CoreError::WindowNotFloating);
+        }
+        self.validate_float_rect(rect)?;
+        if let Some(window) = self.windows.get_mut(window) {
+            window.set_rect(rect);
+        }
+        Ok(())
+    }
+
+    pub fn close_float_window(&mut self, window: WindowId) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_none() {
+            return Err(CoreError::WindowNotFloating);
+        }
+        self.selected_frame_mut()
+            .floating
+            .retain(|floating| *floating != window);
+        self.windows.remove(window);
+        Ok(())
+    }
+
+    fn validate_float_rect(&self, rect: Rect) -> Result<()> {
+        if rect.is_empty() {
+            return Err(CoreError::EmptyFloatingRect);
+        }
+        let area = frame_area(self.size);
+        if rect.right() > area.w || rect.bottom() > area.h {
+            return Err(CoreError::FloatingRectOutsideFrame {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                frame_w: area.w,
+                frame_h: area.h,
+            });
+        }
         Ok(())
     }
 
@@ -694,6 +763,14 @@ impl Editor {
 
 fn frame_area(size: (u16, u16)) -> Rect {
     Rect::new(0, 0, size.0, size.1.saturating_sub(1))
+}
+
+fn clamp_rect(rect: Rect, area: Rect) -> Rect {
+    let w = rect.w.min(area.w);
+    let h = rect.h.min(area.h);
+    let x = rect.x.min(area.w.saturating_sub(w));
+    let y = rect.y.min(area.h.saturating_sub(h));
+    Rect::new(x, y, w, h)
 }
 
 fn vertical_start(buffer: &Buffer, start: CharPos, point: CharPos, rows: usize) -> CharPos {
@@ -1126,5 +1203,158 @@ mod tests {
         let (range_start, range_end) = editor.visible_range(window).unwrap();
         assert_eq!(range_start, start);
         assert_eq!(range_end, editor.buffer(id).unwrap().line_bounds(14).0);
+    }
+
+    #[test]
+    fn floating_window_survives_relayout_and_does_not_join_the_tree() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let rect = Rect::new(5, 2, 20, 3);
+        let floating = editor.open_float_window(shared, rect, 7).unwrap();
+        assert_eq!(editor.window(floating).unwrap().rect(), rect);
+        assert_eq!(editor.selected_frame().floating(), &[floating]);
+        assert!(!editor.selected_frame().leaves().contains(&floating));
+
+        editor.split_window(tiled, false).unwrap();
+        editor.relayout();
+
+        assert_eq!(editor.window(floating).unwrap().rect(), rect);
+        assert!(!editor.selected_frame().leaves().contains(&floating));
+    }
+
+    #[test]
+    fn floating_rect_is_clamped_on_resize() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(60, 10, 18, 10), 3)
+            .unwrap();
+        editor.resize(40, 12);
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(22, 1, 18, 10)
+        );
+        let tiled = editor.selected_window_id();
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 40, 11)
+        );
+
+        editor.resize(80, 24);
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(22, 1, 18, 10)
+        );
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 80, 23)
+        );
+    }
+
+    #[test]
+    fn closing_floating_window_leaves_tiled_layout_untouched() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let first = editor.selected_window_id();
+        let second = editor.split_window(first, false).unwrap();
+        editor.relayout();
+        let leaves_before = editor.selected_frame().leaves();
+        let rects: Vec<Rect> = leaves_before
+            .iter()
+            .map(|id| editor.window(*id).unwrap().rect())
+            .collect();
+        let floating = editor
+            .open_float_window(shared, Rect::new(3, 3, 10, 2), 1)
+            .unwrap();
+
+        editor.close_float_window(floating).unwrap();
+
+        assert_eq!(editor.selected_frame().leaves(), leaves_before);
+        assert_eq!(editor.selected_window_id(), second);
+        assert!(editor.selected_frame().floating().is_empty());
+        assert!(!editor.has_window(floating));
+        for (id, rect) in leaves_before.iter().zip(rects) {
+            assert_eq!(editor.window(*id).unwrap().rect(), rect);
+        }
+    }
+
+    #[test]
+    fn deleting_last_tiled_window_still_reports_last_window_with_floating_open() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 10, 2), 1)
+            .unwrap();
+        assert!(matches!(
+            editor.delete_window(tiled),
+            Err(CoreError::LastWindow)
+        ));
+        assert!(editor.has_window(tiled));
+        assert!(editor.has_window(floating));
+    }
+
+    #[test]
+    fn floating_window_cannot_be_selected() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 10, 2), 1)
+            .unwrap();
+        assert!(matches!(
+            editor.select_window(floating),
+            Err(CoreError::FloatingNotSelectable)
+        ));
+        assert_eq!(editor.selected_window_id(), tiled);
+    }
+
+    #[test]
+    fn floating_window_rejects_private_buffers() {
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+        assert!(matches!(
+            editor.open_float_window(private, Rect::new(1, 1, 5, 2), 1),
+            Err(CoreError::PrivateBuffer)
+        ));
+        assert!(editor.selected_frame().floating().is_empty());
+    }
+
+    #[test]
+    fn floating_window_operations_validate_target_and_rect() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        assert!(matches!(
+            editor.move_float_window(tiled, Rect::new(0, 0, 5, 2)),
+            Err(CoreError::WindowNotFloating)
+        ));
+        assert!(matches!(
+            editor.close_float_window(tiled),
+            Err(CoreError::WindowNotFloating)
+        ));
+        assert!(matches!(
+            editor.open_float_window(shared, Rect::new(70, 0, 20, 2), 1),
+            Err(CoreError::FloatingRectOutsideFrame { .. })
+        ));
+        assert!(matches!(
+            editor.open_float_window(shared, Rect::new(0, 0, 0, 2), 1),
+            Err(CoreError::EmptyFloatingRect)
+        ));
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 8, 2), 1)
+            .unwrap();
+        editor
+            .move_float_window(floating, Rect::new(4, 5, 8, 3))
+            .unwrap();
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(4, 5, 8, 3)
+        );
+        assert!(matches!(
+            editor.move_float_window(floating, Rect::new(75, 0, 8, 2)),
+            Err(CoreError::FloatingRectOutsideFrame { .. })
+        ));
     }
 }

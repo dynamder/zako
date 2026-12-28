@@ -136,37 +136,27 @@ fn diagnostic_runs(
 pub fn build_frame(editor: &Editor) -> FrameDisplay {
     let size = editor.size();
     let faces = Arc::new(editor.faces.clone());
+    let selected = editor.selected_window_id();
     let mut windows = Vec::new();
-
     for window_id in editor.selected_frame().leaves() {
-        let Some(window) = editor.window(window_id).ok() else {
-            continue;
-        };
-        let Some(buffer) = editor.buffer(window.buffer()).ok() else {
-            continue;
-        };
-        let selected = editor.selected_window_id() == window_id;
-        let lines = build_lines(editor, window, selected);
-        let modeline = if window.modeline() {
-            Some(TextLine::new(
-                clip_text(window.modeline_text(), window.rect().w as usize),
-                if selected {
-                    FaceId::MODE_LINE
-                } else {
-                    FaceId::MODE_LINE_INACTIVE
-                },
-            ))
-        } else {
-            None
-        };
-        windows.push(WindowDisplay {
-            rect: window.rect(),
-            buffer: key_to_u64(window.buffer()),
-            version: buffer.version,
-            lines,
-            modeline,
-            selected,
-        });
+        if let Some(display) = build_window_display(editor, window_id, window_id == selected) {
+            windows.push(display);
+        }
+    }
+
+    let mut floating_ids = editor.selected_frame().floating().to_vec();
+    floating_ids.sort_by_key(|id| {
+        editor
+            .window(*id)
+            .ok()
+            .and_then(|window| window.floating())
+            .unwrap_or(0)
+    });
+    let mut floating = Vec::new();
+    for window_id in floating_ids {
+        if let Some(display) = build_window_display(editor, window_id, false) {
+            floating.push(display);
+        }
     }
 
     let (minibuffer, echo, cursor) = chrome_lines(editor, size);
@@ -174,6 +164,7 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
     FrameDisplay {
         size,
         windows,
+        floating,
         minibuffer,
         echo,
         faces,
@@ -184,6 +175,37 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
             .unwrap_or_else(|| "zako".to_string()),
         cursor,
     }
+}
+
+fn build_window_display(
+    editor: &Editor,
+    window_id: zako_core::WindowId,
+    selected: bool,
+) -> Option<WindowDisplay> {
+    let window = editor.window(window_id).ok()?;
+    let buffer = editor.buffer(window.buffer()).ok()?;
+    let lines = build_lines(editor, window, selected);
+    let modeline = if window.modeline() {
+        Some(TextLine::new(
+            clip_text(window.modeline_text(), window.rect().w as usize),
+            if selected {
+                FaceId::MODE_LINE
+            } else {
+                FaceId::MODE_LINE_INACTIVE
+            },
+        ))
+    } else {
+        None
+    };
+    Some(WindowDisplay {
+        rect: window.rect(),
+        buffer: key_to_u64(window.buffer()),
+        version: buffer.version,
+        lines,
+        modeline,
+        selected,
+        z: window.floating(),
+    })
 }
 
 fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDisplay> {
@@ -1033,5 +1055,65 @@ mod split_tests {
         assert!(frame.windows.iter().any(|window| window.selected));
         assert_eq!(frame.windows[0].rect.y, 0);
         assert!(frame.windows[1].rect.y > frame.windows[0].rect.y);
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::*;
+    use zako_core::{Editor, Rect};
+
+    #[test]
+    fn floating_layers_are_ordered_by_z_and_clipped_to_their_rect() {
+        let mut editor = Editor::new((24, 8));
+        let shared = editor.current_buffer_id();
+        editor
+            .buffer_mut(shared)
+            .unwrap()
+            .set_text("background\nlines\n")
+            .unwrap();
+        let low_buffer = editor.create_buffer("low");
+        editor
+            .buffer_mut(low_buffer)
+            .unwrap()
+            .set_text("low content that is wider than the box\nsecond\n")
+            .unwrap();
+        let high_buffer = editor.create_buffer("high");
+        editor
+            .buffer_mut(high_buffer)
+            .unwrap()
+            .set_text("high\n")
+            .unwrap();
+        let low = editor
+            .open_float_window(low_buffer, Rect::new(2, 1, 8, 2), 2)
+            .unwrap();
+        let high = editor
+            .open_float_window(high_buffer, Rect::new(4, 2, 6, 1), 9)
+            .unwrap();
+
+        let frame = build_frame(&editor);
+
+        assert_eq!(frame.floating.len(), 2);
+        assert_eq!(frame.floating[0].z, Some(2));
+        assert_eq!(frame.floating[1].z, Some(9));
+        assert_eq!(frame.floating[0].buffer, key_to_u64(low));
+        assert_eq!(frame.floating[1].buffer, key_to_u64(high));
+        assert!(
+            frame
+                .floating
+                .iter()
+                .all(|layer| !layer.selected && layer.modeline.is_none())
+        );
+        assert_eq!(frame.floating[0].rect, Rect::new(2, 1, 8, 2));
+        assert_eq!(frame.floating[1].rect, Rect::new(4, 2, 6, 1));
+        assert_eq!(frame.floating[0].lines.len(), 2);
+        assert_eq!(frame.floating[0].lines[0].text, "low cont");
+        assert!(
+            frame.floating[1]
+                .lines
+                .iter()
+                .all(|line| line.text.chars().count() <= 6)
+        );
+        assert_eq!(frame.row_text(2).trim_end(), "  sehigh");
     }
 }
