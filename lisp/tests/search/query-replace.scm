@@ -82,3 +82,29 @@
 
 (check "M-% binding" 'query-replace (lookup-key-exact "M-%"))
 (check "C-M-% binding" 'query-replace-regexp (lookup-key-exact "C-M-%"))
+
+;; A whole interactive query-replace session shares one undo group.
+(set-buffer (find-buffer "*scratch*"))
+(delete-region 0 (point-max))
+(insert "foo foo foo")
+(goto-char 0)
+
+(define *script-events* (box '()))
+(define (install-scripted-events! keys)
+  (set-box! *script-events*
+            (map (lambda (key) (vector "key" key "press")) keys))
+  (set! %next-event
+        (lambda ()
+          (let ((events (unbox *script-events*)))
+            (if (null? events)
+                (vector "quit")
+                (begin
+                  (set-box! *script-events* (cdr events))
+                  (car events)))))))
+(install-scripted-events!
+ '("f" "o" "o" "Enter" "x" "Enter" "y" "y" "q"))
+(run-command 'query-replace)
+(check-buffer "session replaced two matches" "x x foo")
+(check "one undo reverts the whole session" #t
+       (%buffer-undo! (current-buffer)))
+(check-buffer "session undone in one step" "foo foo foo")

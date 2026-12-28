@@ -556,8 +556,8 @@ fn tui_query_replace_asks_and_undoes_one_replacement() {
         daemon
             .eval("(buffer-text (find-buffer \"tui-query-replace.txt\"))")
             .trim(),
-        "bar FOO Foo",
-        "each interactive replacement is its own undo group"
+        "foo FOO Foo",
+        "one undo reverts the whole query-replace session"
     );
 
     tui.quit();
