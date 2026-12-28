@@ -6,25 +6,21 @@
 (require "completion.scm")
 
 (define (minibuffer-show! prompt input)
-  (let* ((text (string-append prompt input))
-         (buffer (%minibuffer-buffer))
-         (prompt-length (string-length prompt)))
-    (%set-minibuffer-content! text)
-    (if (> (string-length text) 0)
-        (%overlay-add buffer 0 (string-length text) "minibuffer")
-        #f)
-    (if (> prompt-length 0)
-        (%overlay-add buffer 0 prompt-length "minibuffer-prompt")
-        #f)
-    (%set-minibuffer-active! #t)))
+  (let* ((layout (prompt-line-layout "" prompt input #t))
+         (rows (prompt-line-layout-rows layout))
+         (height (max 1 (min rows (vector-ref (%frame-size) 1)))))
+    (prompt-line-draw! layout (prompt-line-layout-text layout) height)))
 
 (define (set-minibuffer! active prompt input)
   (if active
       (minibuffer-show! prompt input)
-      (%set-minibuffer-content! "")))
+      (begin
+        (%set-minibuffer-content! "")
+        (%set-minibuffer-height! 1))))
 
 (define (minibuffer-finish)
-  (%set-minibuffer-content! ""))
+  (%set-minibuffer-content! "")
+  (%set-minibuffer-height! 1))
 
 (define (minibuffer-completion-candidates text table)
   (filter (lambda (candidate) (string-prefix? text candidate)) table))
@@ -117,7 +113,7 @@
                               (loop next)))
                            ((string=? kind "resize")
                             (%resize-frame! (vector-ref event 1) (vector-ref event 2))
-                            (if (unbox session-box) (refresh! state) #f)
+                            (refresh! state)
                             (loop state))
                            ((string=? kind "quit") (error "Quit"))
                            (else (loop state))))))))))

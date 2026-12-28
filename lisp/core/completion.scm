@@ -505,20 +505,15 @@
 
 (define *completion-prompt-geometry* (box #f))
 
-(define (completion-prompt-line state)
-  (string-append (completion-count-prefix state)
-                 (completion-state-prompt state)
-                 (completion-state-input state)))
-
-(define (completion-prompt-point state)
+(define (prompt-line-point prompt input)
   (+ 1
-     (%display-width (completion-state-prompt state))
-     (%display-width (completion-state-input state))))
+     (%display-width prompt)
+     (%display-width input)))
 
-(define (completion-prompt-wrap-width state)
+(define (prompt-line-wrap-width prompt input)
   (let ((frame-width (vector-ref (%frame-size) 0)))
     (if (and (> frame-width 0)
-             (>= (* 5 (completion-prompt-point state)) (* 4 frame-width)))
+             (>= (* 5 (prompt-line-point prompt input)) (* 4 frame-width)))
         frame-width
         0)))
 
@@ -544,24 +539,60 @@
               (loop (cdr rest) boundary (+ breaks 1))
               (+ index breaks))))))
 
-(define (completion-prompt-layout state wrap?)
-  (let* ((count-prefix (completion-count-prefix state))
-         (line (completion-prompt-line state))
-         (width (if wrap? (completion-prompt-wrap-width state) 0))
+(define (prompt-line-layout prefix prompt input wrap?)
+  (let* ((line (string-append prefix prompt input))
+         (width (if wrap? (prompt-line-wrap-width prompt input) 0))
          (chunks (completion-wrap-text line width))
          (text (string-join chunks "\n"))
-         (count-end (completion-wrapped-offset chunks (string-length count-prefix)))
+         (prefix-end (completion-wrapped-offset chunks (string-length prefix)))
          (prompt-end (completion-wrapped-offset
                       chunks
-                      (+ (string-length count-prefix)
-                         (string-length (completion-state-prompt state))))))
-    (vector text (length chunks) count-end prompt-end (string-length text))))
+                      (+ (string-length prefix) (string-length prompt)))))
+    (vector text (length chunks) prefix-end prompt-end (string-length text))))
 
-(define (completion-prompt-layout-text layout) (vector-ref layout 0))
-(define (completion-prompt-layout-rows layout) (vector-ref layout 1))
-(define (completion-prompt-layout-count-end layout) (vector-ref layout 2))
-(define (completion-prompt-layout-prompt-end layout) (vector-ref layout 3))
-(define (completion-prompt-layout-length layout) (vector-ref layout 4))
+(define (prompt-line-layout-text layout) (vector-ref layout 0))
+(define (prompt-line-layout-rows layout) (vector-ref layout 1))
+(define (prompt-line-layout-prefix-end layout) (vector-ref layout 2))
+(define (prompt-line-layout-prompt-end layout) (vector-ref layout 3))
+(define (prompt-line-layout-length layout) (vector-ref layout 4))
+
+(define (completion-prompt-layout state wrap?)
+  (prompt-line-layout (completion-count-prefix state)
+                      (completion-state-prompt state)
+                      (completion-state-input state)
+                      wrap?))
+
+(define (prompt-line-overlays! buffer layout)
+  (let ((prefix-end (prompt-line-layout-prefix-end layout))
+        (prompt-end (prompt-line-layout-prompt-end layout))
+        (line-length (prompt-line-layout-length layout)))
+    (if (> line-length 0)
+        (%overlay-add buffer 0 line-length "minibuffer")
+        #f)
+    (if (> prefix-end 0)
+        (%overlay-add buffer 0 prefix-end completion-count-face)
+        #f)
+    (%overlay-add buffer prefix-end prompt-end "minibuffer-prompt")
+    buffer))
+
+(define (prompt-line-anchor! layout height)
+  (let ((rows (prompt-line-layout-rows layout)))
+    (if (> rows height)
+        (let ((bounds (%buffer-line-bounds (%minibuffer-buffer)
+                                           (- rows height))))
+          (%set-window-start! (%minibuffer-window) (vector-ref bounds 0)))
+        (%set-window-start! (%minibuffer-window) 0))
+    layout))
+
+(define (prompt-line-draw! layout text height)
+  (let ((buffer (%minibuffer-buffer)))
+    (%set-minibuffer-content! text)
+    (prompt-line-overlays! buffer layout)
+    (%set-buffer-point! buffer (prompt-line-layout-length layout))
+    (%set-minibuffer-height! height)
+    (prompt-line-anchor! layout height)
+    (%set-minibuffer-active! #t)
+    buffer))
 
 (define (completion-first-line text)
   (let loop ((index 0))
@@ -655,31 +686,20 @@
         clamped)))
 
 (define (completion-minibuffer-text layout candidate-lines)
-  (let ((prompt-text (completion-prompt-layout-text layout)))
+  (let ((prompt-text (prompt-line-layout-text layout)))
     (if (null? candidate-lines)
         prompt-text
         (string-append prompt-text "\n" (string-join candidate-lines "\n")))))
 
-(define (completion-render-minibuffer! state layout candidate-lines selected-relative)
-  (let* ((buffer (%minibuffer-buffer))
-         (count-end (completion-prompt-layout-count-end layout))
-         (prompt-end (completion-prompt-layout-prompt-end layout))
-         (prompt-rows (completion-prompt-layout-rows layout))
-         (line-length (completion-prompt-layout-length layout))
-         (text (completion-minibuffer-text layout candidate-lines)))
-    (%set-minibuffer-content! text)
-    (if (> line-length 0) (%overlay-add buffer 0 line-length "minibuffer") #f)
-    (if (> count-end 0)
-        (%overlay-add buffer 0 count-end completion-count-face)
-        #f)
-    (%overlay-add buffer count-end prompt-end "minibuffer-prompt")
+(define (completion-render-minibuffer! layout candidate-lines selected-relative height)
+  (let* ((text (completion-minibuffer-text layout candidate-lines))
+         (prompt-rows (prompt-line-layout-rows layout))
+         (buffer (prompt-line-draw! layout text height)))
     (if (and (>= selected-relative 0) (< selected-relative (length candidate-lines)))
         (let ((bounds (%buffer-line-bounds buffer (+ prompt-rows selected-relative))))
           (%overlay-add buffer (vector-ref bounds 0) (vector-ref bounds 1)
                         completion-selection-face))
         #f)
-    (%set-buffer-point! buffer line-length)
-    (%set-minibuffer-active! #t)
     #t))
 
 (define (completion-prompt-open state)
@@ -694,13 +714,12 @@
          (frame-width (vector-ref size 0))
          (frame-height (vector-ref size 1))
          (layout (completion-prompt-layout state #t))
-         (prompt-rows (completion-prompt-layout-rows layout))
+         (prompt-rows (prompt-line-layout-rows layout))
          (wanted (if (= total 0)
                      prompt-rows
                      (max (vector-ref session 2) (+ prompt-rows limit))))
          (height (max 1 (min wanted frame-height))))
     (vector-set! session 2 wanted)
-    (%set-minibuffer-height! height)
     (let* ((capacity (max 0 (- height prompt-rows)))
            (visible (min total capacity))
            (offset (if (<= visible 0)
@@ -725,12 +744,7 @@
       (vector-set! session 0 offset)
       (vector-set! session 1 desired-left)
       (set-box! *completion-prompt-geometry* (list height prompt-rows))
-      (completion-render-minibuffer! state layout lines selected-relative)
-      (if (> prompt-rows height)
-          (let ((bounds (%buffer-line-bounds (%minibuffer-buffer)
-                                             (- prompt-rows height))))
-            (%set-window-start! (minibuffer-window) (vector-ref bounds 0)))
-          #f)
+      (completion-render-minibuffer! layout lines selected-relative height)
       #t)))
 
 (define (completion-prompt-render state session)
@@ -775,22 +789,31 @@
 (define (completion-below-prompt-rect state)
   (if (= (length (completion-state-items state)) 0)
       #f
-      (let* ((size (%frame-size))
-             (frame-width (vector-ref size 0))
-             (frame-height (vector-ref size 1))
-             (limit (completion-candidate-limit))
-             (layout (completion-prompt-layout state #t))
-             (predicted-rows (completion-prompt-layout-rows layout))
-             (geometry (unbox *completion-prompt-geometry*))
-             (height (min frame-height
-                          (if geometry
-                              (car geometry)
-                              (max 1 (min (+ predicted-rows limit) frame-height)))))
-             (prompt-rows (if geometry (car (cdr geometry)) predicted-rows))
-             (rows (max 0 (- height prompt-rows))))
-        (if (and (> frame-width 0) (>= rows 1))
-            (list 0 (+ (- frame-height height) prompt-rows) frame-width rows)
-            #f))))
+      (let* ((predicted-rows
+              (prompt-line-layout-rows (completion-prompt-layout state #t)))
+             (geometry (unbox *completion-prompt-geometry*)))
+        (if geometry
+            (let* ((minibuffer (completion-minibuffer-rect))
+                   (x (list-ref minibuffer 0))
+                   (y (list-ref minibuffer 1))
+                   (width (list-ref minibuffer 2))
+                   (height (list-ref minibuffer 3))
+                   (prompt-rows (car (cdr geometry)))
+                   (rows (max 0 (- height prompt-rows))))
+              (if (and (> width 0) (>= rows 1))
+                  (list x (+ y prompt-rows) width rows)
+                  #f))
+            (let* ((size (%frame-size))
+                   (frame-width (vector-ref size 0))
+                   (frame-height (vector-ref size 1))
+                   (limit (completion-candidate-limit))
+                   (height (max 1
+                                (min (+ predicted-rows limit) frame-height)))
+                   (rows (max 0 (- height predicted-rows))))
+              (if (and (> frame-width 0) (>= rows 1))
+                  (list 0 (+ (- frame-height height) predicted-rows)
+                        frame-width rows)
+                  #f))))))
 
 (define (completion-at-point-rect state)
   (let* ((size (%frame-size))
@@ -885,8 +908,10 @@
 
 (define (completion-popup-show-prompt-count! state)
   (if (%minibuffer-state)
-      (completion-render-minibuffer!
-       state (completion-prompt-layout state #f) '() -1)
+      (let* ((layout (completion-prompt-layout state #t))
+             (rows (prompt-line-layout-rows layout))
+             (height (max 1 (min rows (vector-ref (%frame-size) 1)))))
+        (completion-render-minibuffer! layout '() -1 height))
       #f))
 
 (define (completion-float-open state)
@@ -1017,5 +1042,7 @@
   completion-state-selected completion-state-selected-item
   completion-static-provider completion-substring-filter
   make-completion-carrier make-completion-state minibuffer-clear-history!
-  minibuffer-history minibuffer-record-history! set-completion-carrier!
+  minibuffer-history minibuffer-record-history! prompt-line-draw!
+  prompt-line-layout prompt-line-layout-rows prompt-line-layout-text
+  set-completion-carrier!
   set-completion-candidate-limit! set-completion-popup-position!)

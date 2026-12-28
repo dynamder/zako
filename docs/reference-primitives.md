@@ -190,7 +190,7 @@
 | `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；按 tiled → floating（按 z 升序，不透明）→ minibuffer window → echo/notice 的顺序合成，不存在的行返回 `""`。 |
 | `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（minibuffer window 与其上的 echo 最后覆盖，minibuffer 内未铺 overlay 的格返回 `default`，不存在 Rust 侧 minibuffer face 回退）；没有则返回 `""`。 |
 | `(%set-minibuffer! active prompt input) => void` | 兼容路径：`active` 为 `#t` 时把 `prompt + input` 写入 minibuffer buffer（`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀）并激活窗口；为 `#f` 时清空 buffer 并取消激活。不触发 redisplay。 |
-| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 `minibuffer-prompt` overlay 覆盖的文本（可在提示行计数前缀之后，不要求从 0 开始）；`input` 是 prompt 之后到 `minibuffer` face overlay 末尾的文本（没有该 overlay 时到第一行行尾），后续候选行不计入。多行换行提示（Scheme 在提示行内插入的 `\n`）读取时去掉换行符，返回完整 prompt 与完整 input。 |
+| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 `minibuffer-prompt` overlay 覆盖的文本（可在提示行计数前缀之后，也可位于多行提示换行后的任意一行，不要求从 0 或首行开始）；`input` 是 prompt 之后到 `minibuffer` face overlay 末尾的文本（没有该 overlay 时到第一行行尾），后续候选行不计入。多行换行提示（Scheme 在提示行内插入的 `\n`）读取时去掉换行符，返回完整 prompt 与完整 input。 |
 | `(%set-echo! message error) => void` | 设置 echo 区文本与错误标志；`message` 为空串时清除 echo。不触发 redisplay。 |
 | `(%redisplay) => void` | 边界操作：轮询所有扩展的 `poll`，执行 finalize（保证 point 可见、刷新高亮），构建并发布当前帧，递增 `committed_version`。 |
 

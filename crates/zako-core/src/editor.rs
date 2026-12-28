@@ -125,12 +125,8 @@ impl Editor {
         let overlays = buffer.overlays.items();
         let prompt = overlays
             .iter()
-            .filter(|overlay| {
-                overlay.face == FaceId::MINIBUFFER_PROMPT.0
-                    && overlay.start >= line_start
-                    && overlay.start <= line_end
-            })
-            .map(|overlay| (overlay.start.max(line_start).min(end), overlay.end.min(end)))
+            .filter(|overlay| overlay.face == FaceId::MINIBUFFER_PROMPT.0)
+            .map(|overlay| (overlay.start.min(end), overlay.end.min(end)))
             .max_by_key(|(_, end)| *end)
             .unwrap_or((line_start, line_start));
         let input_end = overlays
@@ -1176,6 +1172,30 @@ mod tests {
         assert_eq!(
             editor.minibuffer_state().unwrap(),
             Some((String::new(), String::new()))
+        );
+    }
+
+    #[test]
+    fn minibuffer_state_reads_prompt_after_wrapped_count_prefix() {
+        let mut editor = Editor::new((7, 24));
+        editor
+            .set_minibuffer_content("1/2    \nPick: \nalpha")
+            .unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer
+                .overlays
+                .add(CharPos::ZERO, CharPos::new(20), FaceId::MINIBUFFER.0);
+            buffer.overlays.add(
+                CharPos::new(8),
+                CharPos::new(15),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("Pick: ".to_string(), "alpha".to_string()))
         );
     }
 
