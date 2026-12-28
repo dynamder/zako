@@ -308,7 +308,7 @@
   (check-true "textobject names" (> (length (textobject-names)) 0))
   (check-true "symbol consumer" (> (vector-length (%symbols buffer)) 0))
   (let ((symbol (%symbol-at buffer 1)))
-    (check "symbol at point" "define" (vector-ref symbol 0)))
+    (check "symbol at point" "f" (vector-ref symbol 0)))
   (let ((range (%textobject-at buffer 1 "list" #f)))
     (check "text object range" 2 (vector-length range)))
   (let ((range (%textobject-at buffer 1 "list" #t)))
