@@ -1760,6 +1760,18 @@ impl Buffer {
             .count()
     }
 
+    /// Grapheme position on `line`, clamped to the line end.
+    pub fn pos_at_grapheme_col(&self, line: usize, column: usize) -> CharPos {
+        let (start, end) = self.line_bounds(line);
+        let text = self.rope.slice(start.get()..end.get()).to_string();
+        let offset: usize = text
+            .graphemes(true)
+            .take(column)
+            .map(|grapheme| grapheme.chars().count())
+            .sum();
+        start + offset
+    }
+
     /// Display cell column (tabs expanded, wide chars count 2).
     pub fn display_col(&self, pos: CharPos, tab_width: usize) -> CellPos {
         let pos = self.clamp_pos(pos);

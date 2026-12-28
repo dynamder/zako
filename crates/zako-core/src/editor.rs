@@ -720,10 +720,12 @@ impl Editor {
         let target = (buffer.char_line(start) as i64 + step).clamp(0, last_line as i64) as usize;
         let new_start = buffer.line_bounds(target).0;
         let point_line = buffer.char_line(buffer.point());
+        let point_column = buffer.char_col(buffer.point());
         let point_moved_off = point_line < target || point_line >= target + rows as usize;
+        let new_point = buffer.pos_at_grapheme_col(target, point_column);
         let _ = self.place_window_start(window, new_start);
         if point_moved_off && let Some(buffer) = self.buffers.get_mut(buffer_id) {
-            buffer.set_point(new_start);
+            buffer.set_point(new_point);
         }
         true
     }
@@ -1167,6 +1169,22 @@ mod tests {
             .char_line(editor.buffers[id].point());
         assert!(point_line >= start_line);
         assert!(point_line < start_line + 4);
+    }
+
+    #[test]
+    fn scrolling_preserves_the_point_column() {
+        let mut editor = Editor::new((20, 6));
+        let id = editor.current_buffer_id();
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        editor.buffers[id].set_text(&text).unwrap();
+        let start = editor.buffer(id).unwrap().line_bounds(10).0;
+        let window = editor.selected_window_id();
+        editor.set_window_start(window, start).unwrap();
+        editor.buffers[id].set_point(CharPos::new(start.get() + 5));
+        assert!(editor.scroll_window(window, 1, 2));
+        let buffer = editor.buffer(id).unwrap();
+        assert!(buffer.char_line(buffer.point()) > 10);
+        assert_eq!(buffer.char_col(buffer.point()), 5);
     }
 
     #[test]
