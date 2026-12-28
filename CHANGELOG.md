@@ -3,6 +3,53 @@
 Notable changes to zako, newest first. Versions match `Cargo.toml`; a release
 tag is `v<version>`.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- General completion framework with providers, filtering, common prefix,
+  selection cycling, accept/cancel, history, and a swappable candidate-list
+  carrier; prompts for commands, buffers, file paths, text objects, manual
+  nodes and LSP completion use it, with a floating popup as the default carrier.
+- Generic floating windows in the core, renderer and TUI, with Scheme wrappers
+  in `lisp/core/float.scm`.
+- `M-g i` imenu: an LSP `documentSymbol` outline in a locked `*Imenu*` buffer
+  with hierarchy, selectionRange-first jumps, symbols fetched in a background
+  task (interruptible with `C-g`, stale results discarded when the buffer
+  version changed) and explicit errors, without a tree-sitter fallback.
+- Redo is bound to `C-x U` by default; `C-/` and `C-_` stay unbound.
+- `recenter` (`C-l`) cycles through middle, top and bottom on consecutive
+  calls; any other command resets the cycle.
+- `%buffer-apply-edits!` applies a list or vector of `#(start end replacement)`
+  display edits as one undo group, validating the whole batch first and
+  rejecting invalid, overlapping or virtual-content ranges without modifying
+  the buffer.
+- LSP capability negotiation declares and caches completion, rename,
+  formatting, range formatting, code actions, signature help, inlay hints,
+  semantic tokens, workspace symbols and document links; `lsp-capabilities`
+  and `%lsp-capabilities` report the 17-entry set, and `%lsp-supports?` checks
+  each method while unknown methods still pass through to `%lsp-request`.
+- LSP completion, references, rename and formatting commands (`lsp-completion`,
+  `lsp-references`, `lsp-rename`, `lsp-format`, `lsp-format-range`) with their
+  `%lsp-*` primitives; references list in a read-only `*References*` buffer,
+  rename applies workspace edits, formatting runs as one undo group, and the
+  `insert-spaces` display option controls indentation.
+- Process primitives (`%process-start`, `%process-write`, `%process-kill`,
+  `%process-list`, `%task-spawn-process`) with viewer-scoped stdout, stderr and
+  exit async events, plus `%workspace-root` shared with LSP session roots.
+
+### Fixed
+
+- `C-v` and `M-v` keep the point column on the target line, clamped to the line
+  end.
+- `query-replace` reverts a whole session with one undo instead of one boundary
+  per replacement.
+- The `*messages*` log limit now applies to error messages too; errors still
+  echo.
+- The Scheme symbols query captures the defined name instead of `define`.
+- The minibuffer closes its completion carrier and propagates cancellation and
+  provider errors instead of letting the handler swallow them.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added
