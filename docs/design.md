@@ -237,6 +237,7 @@ pub struct Buffer {
 pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
+    pub floating: Vec<WindowDisplay>, // 按 z 升序（先画在下）
     pub minibuffer: Option<TextLine>,
     pub echo: Option<TextLine>,
     pub faces: Arc<FaceTable>,
@@ -251,6 +252,7 @@ pub struct WindowDisplay {
     pub lines: Vec<LineDisplay>,
     pub modeline: Option<TextLine>,
     pub selected: bool,
+    pub z: Option<u16>, // Some 表示 floating 层
 }
 
 pub struct LineDisplay {
@@ -265,6 +267,7 @@ pub struct LineDisplay {
   （跨 Real/虚拟层）时不画。背景用 `region` face 先写，随后带背景的 face
   （搜索、诊断、overlay）覆盖它，前景和 bold 不受影响。
 
+- 绘制层序：tiled windows → `floating` 层（按 z 升序，每层矩形先清空为不透明再画文本，裁剪到 frame 区域）→ minibuffer/echo/notice（chrome 行覆盖整行）。`FrameDisplay::row_text`/`face_at`、快照和 paint 共用同一层序，floating 不参与 split tree 与 `assign_rects`；`%resize-frame!` 把 floating 矩形 clamp 进新内容区。
 - `ratatui::Buffer::set_stringn` 会把宽字符放在第一列、重置后续列；`BufferDiff`
   按 cell width 跳过 trailing column。CJK 的 2 列布局已验证。
 - v1 不做 soft wrap；长行 truncate + 横向滚动。owner 只给可见 char range，UI 从 x=0 画。
@@ -490,7 +493,7 @@ xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs docs.rs proce
                  dist.rs install.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm kill-ring.scm
-                 buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm
+                 buffer.scm window.scm float.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
                  scm.scm events.scm util.scm vars.scm isearch.scm query-replace.scm
                  doc.scm welcome.scm virtuals.scm virtual-commands.scm fold.scm

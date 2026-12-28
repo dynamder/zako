@@ -87,7 +87,9 @@ ClientMessage ──▶ update (Scheme, owner thread)
 - **Model** 是 `zako_core::Editor`：buffers、windows、frame、faces、display options，
   以及 `chrome`（minibuffer/echo 的可观测投影）。只有一个锁。slotmap 与
   selected frame 是私有状态，外部只能通过访问器读写；buffer point / window start
-  由方法维护不变量（不允许越界或悬垂窗口）。
+  由方法维护不变量（不允许越界或悬垂窗口）。帧由二分 split tree 的 tiled leaf 加
+  独立的 floating 窗口列表组成；floating 窗口的显式矩形与 z 由 Scheme 通过原语管理，
+  `assign_rects` 只写 tiled leaf，不触碰 floating 矩形。
 - **Update** 是 `lisp/core` 的命令循环与事件处理，运行在 owner 线程。
 - **finalize** 是 view 之前最后的归一化阶段；垂直窗口起点在 update 期间由
   `%set-buffer-point!` 同步，finalize 仍负责水平滚动与兜底。
@@ -182,6 +184,9 @@ buffer。完整的扩展框架（多服务依赖、热重载、权限边界）�
 canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
 Scheme 调 `%resize-frame!` 更新 frame；`relayout` 与 `finalize` 的
 `ensure_point_visible` 使用同一尺寸，并在 relayout 后同步选中窗口的垂直起点。
+`relayout` 同时把每个 floating 矩形确定性 clamp 进新的 frame 内容区（先限宽高，
+再限 x/y 使右/下边不越界）；frame 变大时保留已 clamp 的矩形，不恢复原值。floating
+窗口从不进入 split tree，因此重排和关闭 floating 都不影响 tiled 布局。
 `Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 
