@@ -19,7 +19,7 @@ fn tui_shows_the_session_startup() {
     tui.wait_for("*Welcome*");
     tui.wait_for("欢迎使用 zako");
     tui.wait_for("C-c h i");
-    tui.wait_for("zako 0.1");
+    tui.wait_for(concat!("zako ", env!("CARGO_PKG_VERSION")));
     tui.wait_for_cursor(0, 0);
     assert!(
         tui.alternate_screen(),
@@ -41,7 +41,7 @@ fn tui_welcome_page_can_be_disabled_to_start_in_scratch() {
     let daemon = Daemon::start_without_welcome();
     let mut tui = Tui::start(&daemon);
     tui.wait_for("*scratch*");
-    tui.wait_for("zako 0.1");
+    tui.wait_for(concat!("zako ", env!("CARGO_PKG_VERSION")));
     tui.wait_for_cursor(0, 0);
     assert!(
         !tui.screen_text().contains("*Welcome*"),
