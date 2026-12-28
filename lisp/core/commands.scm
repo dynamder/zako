@@ -240,8 +240,34 @@
 (define (scroll-down)
   (%scroll-window! (%selected-window) -1))
 
+(define *recenter-position* (box 'middle))
+
+(define (recenter-position-next position)
+  (cond
+    ((eq? position 'middle) 'top)
+    ((eq? position 'top) 'bottom)
+    (else 'middle)))
+
+(define (recenter-to position)
+  (let* ((window (selected-window))
+         (rows (%window-body-height window)))
+    (if (= rows 0)
+        #f
+        (let* ((line (char-line (point)))
+               (offset (cond
+                         ((eq? position 'top) 0)
+                         ((eq? position 'bottom) (- rows 1))
+                         (else (quotient rows 2))))
+               (target (max 0 (- line offset))))
+          (%set-window-start! window (car (line-bounds target)))
+          position))))
+
 (define (recenter-top-bottom)
-  (recenter))
+  (let ((position (if (eq? (last-command) 'recenter)
+                      (recenter-position-next (unbox *recenter-position*))
+                      'middle)))
+    (set-box! *recenter-position* position)
+    (recenter-to position)))
 
 ;; --- editing --------------------------------------------------------------
 
