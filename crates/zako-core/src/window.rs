@@ -18,6 +18,8 @@ pub struct Window {
     hscroll: CellPos,
     rect: Rect,
     floating: Option<u16>,
+    minibuffer: bool,
+    minibuffer_active: bool,
     modeline: bool,
     /// Content of the mode line, owned and formatted by Scheme. The renderer
     /// only clips and colours it.
@@ -33,6 +35,8 @@ impl Window {
             hscroll: CellPos::ZERO,
             rect,
             floating: None,
+            minibuffer: false,
+            minibuffer_active: false,
             modeline: true,
             modeline_text: String::new(),
         }
@@ -45,8 +49,27 @@ impl Window {
         window
     }
 
+    pub fn new_minibuffer(buffer: BufferId, rect: Rect) -> Self {
+        let mut window = Self::new(buffer, rect);
+        window.minibuffer = true;
+        window.modeline = false;
+        window
+    }
+
     pub fn floating(&self) -> Option<u16> {
         self.floating
+    }
+
+    pub fn is_minibuffer(&self) -> bool {
+        self.minibuffer
+    }
+
+    pub fn minibuffer_active(&self) -> bool {
+        self.minibuffer_active
+    }
+
+    pub(crate) fn set_minibuffer_active(&mut self, active: bool) {
+        self.minibuffer_active = active;
     }
 
     pub fn buffer(&self) -> BufferId {

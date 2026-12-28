@@ -18,6 +18,16 @@ pub enum CoreError {
     PrivateBuffer,
     #[error("floating windows cannot be selected")]
     FloatingNotSelectable,
+    #[error("the minibuffer window cannot be selected")]
+    MinibufferNotSelectable,
+    #[error("the minibuffer window cannot be deleted")]
+    MinibufferNotDeletable,
+    #[error("the minibuffer window cannot change buffers")]
+    MinibufferBufferFixed,
+    #[error("internal buffers cannot be killed")]
+    InternalBuffer,
+    #[error("minibuffer height out of range: {height} (frame height {frame_height})")]
+    MinibufferHeight { height: u16, frame_height: u16 },
     #[error("window is not floating")]
     WindowNotFloating,
     #[error("floating window rectangle must not be empty")]

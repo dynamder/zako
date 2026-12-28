@@ -26,18 +26,15 @@ pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Opti
             paint_window(buffer, area, window, &display.faces, true);
         }
 
-        let chrome_row = area.height.saturating_sub(1);
-        if let Some(minibuffer) = &display.minibuffer {
-            clear_row(buffer, area.x, chrome_row, area.width);
-            paint_text_line(
-                buffer,
-                area.x,
-                chrome_row,
-                area.width,
-                minibuffer,
-                &display.faces,
-            );
+        if let Some(minibuffer) = &display.minibuffer_window {
+            paint_window(buffer, area, minibuffer, &display.faces, true);
         }
+        let chrome_row = display
+            .minibuffer_window
+            .as_ref()
+            .map(|window| window.rect.y)
+            .unwrap_or_else(|| area.height.saturating_sub(1))
+            .min(area.height.saturating_sub(1));
         if let Some(echo) = &display.echo {
             clear_row(buffer, area.x, chrome_row, area.width);
             paint_text_line(buffer, area.x, chrome_row, area.width, echo, &display.faces);
@@ -388,7 +385,7 @@ mod tests {
 
     #[test]
     fn floating_layer_clips_to_frame_and_sits_under_chrome() {
-        use zako_render::{FaceId, LineDisplay, TextLine, WindowDisplay};
+        use zako_render::{LineDisplay, WindowDisplay};
 
         let mut display = FrameDisplay::empty((10, 4));
         display.windows.push(WindowDisplay {
@@ -427,7 +424,20 @@ mod tests {
             selected: false,
             z: Some(7),
         });
-        display.minibuffer = Some(TextLine::new("prompt", FaceId::DEFAULT));
+        display.minibuffer_window = Some(WindowDisplay {
+            rect: zako_render::Rect::new(0, 3, 10, 1),
+            buffer: 3,
+            version: 0,
+            lines: vec![LineDisplay {
+                row: 3,
+                text: "prompt".to_string(),
+                faces: Vec::new(),
+                region: None,
+            }],
+            modeline: None,
+            selected: false,
+            z: None,
+        });
         let mut terminal = Terminal::new(TestBackend::new(10, 4)).unwrap();
         terminal.draw(|frame| paint(frame, &display)).unwrap();
         let buffer = terminal.backend().buffer();

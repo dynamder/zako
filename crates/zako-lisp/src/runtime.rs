@@ -250,8 +250,12 @@ impl Runtime {
         self.doc_dir.lock().clone()
     }
 
-    pub fn set_minibuffer(&self, state: Option<(String, String)>) {
-        self.editor.lock().chrome.minibuffer = state;
+    pub fn set_minibuffer(&self, state: Option<(String, String)>) -> zako_core::Result<()> {
+        let mut editor = self.editor.lock();
+        match state {
+            Some((prompt, input)) => editor.show_minibuffer(&prompt, &input),
+            None => editor.hide_minibuffer(),
+        }
     }
 
     pub fn set_echo(&self, message: Option<String>, error: bool) {

@@ -81,6 +81,17 @@ pub fn snapshot(frame: &FrameDisplay, editor: &Editor) -> String {
             quote(&name),
         ));
     }
+    if let Some(minibuffer) = &frame.minibuffer_window {
+        let name = window_name(minibuffer, editor);
+        out.push_str(&format!(
+            "minibuffer {}:{} {}x{} {}\n",
+            minibuffer.rect.x as usize + 1,
+            minibuffer.rect.y as usize + 1,
+            minibuffer.rect.w,
+            minibuffer.rect.h,
+            quote(&name),
+        ));
+    }
     for index in 0..frame.size.1 as usize {
         let row = frame.composed_row(index);
         let text = row_text(&row);

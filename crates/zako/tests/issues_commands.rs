@@ -92,8 +92,9 @@ fn wait_frame(tui: &Arc<RemoteClient>, needle: &str) {
         );
         if let Some(ServerMessage::Frame(frame)) = tui.recv_timeout(Duration::from_millis(100)) {
             let minibuffer = frame
-                .minibuffer
+                .minibuffer_window
                 .as_ref()
+                .and_then(|window| window.lines.first())
                 .map(|line| line.text.as_str())
                 .unwrap_or("");
             let echo = frame

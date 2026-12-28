@@ -5,11 +5,25 @@
 (require "events.scm")
 (require "completion.scm")
 
+(define (minibuffer-show! prompt input)
+  (let* ((text (string-append prompt input))
+         (buffer (%minibuffer-buffer))
+         (prompt-length (string-length prompt)))
+    (%set-minibuffer-content! text)
+    (if (> (string-length text) 0)
+        (%overlay-add buffer 0 (string-length text) "minibuffer")
+        #f)
+    (if (> prompt-length 0)
+        (%overlay-add buffer 0 prompt-length "minibuffer-prompt")
+        #f)))
+
 (define (set-minibuffer! active prompt input)
-  (%set-minibuffer! active prompt input))
+  (if active
+      (minibuffer-show! prompt input)
+      (%set-minibuffer-content! "")))
 
 (define (minibuffer-finish)
-  (%set-minibuffer! #f "" ""))
+  (%set-minibuffer-content! ""))
 
 (define (minibuffer-completion-candidates text table)
   (filter (lambda (candidate) (string-prefix? text candidate)) table))
@@ -122,6 +136,14 @@
 (define (completing-read-provider prompt initial provider)
   (minibuffer-loop prompt initial provider #t))
 
+(define (minibuffer-window) (%minibuffer-window))
+(define (minibuffer-buffer) (%minibuffer-buffer))
+(define (minibuffer-height) (%minibuffer-height))
+(define (set-minibuffer-height! height) (%set-minibuffer-height! height))
+(define (minibuffer-content) (%minibuffer-content))
+(define (set-minibuffer-content! text) (%set-minibuffer-content! text))
+
 (provide
-  completing-read completing-read-provider minibuffer-complete minibuffer-finish
-  read-from-minibuffer)
+  completing-read completing-read-provider minibuffer-buffer minibuffer-complete
+  minibuffer-content minibuffer-finish minibuffer-height minibuffer-window
+  read-from-minibuffer set-minibuffer-content! set-minibuffer-height!)

@@ -70,7 +70,7 @@ pub struct FrameDisplay {
     pub windows: Vec<WindowDisplay>,
     #[serde(default)]
     pub floating: Vec<WindowDisplay>,
-    pub minibuffer: Option<TextLine>,
+    pub minibuffer_window: Option<WindowDisplay>,
     pub echo: Option<TextLine>,
     pub faces: Arc<FaceTable>,
     pub title: String,
@@ -80,11 +80,22 @@ pub struct FrameDisplay {
 impl FrameDisplay {
     /// Plain text of one zero-based screen row, as seen by the renderer.
     pub fn row_text(&self, row: usize) -> String {
-        if self.size.1 as usize > 0
-            && row == self.size.1 as usize - 1
-            && let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref())
-        {
-            return line.text.clone();
+        if let Some(minibuffer) = &self.minibuffer_window {
+            let top = minibuffer.rect.y as usize;
+            let bottom = top + minibuffer.rect.h as usize;
+            if row >= top && row < bottom {
+                if let Some(echo) = &self.echo
+                    && row == top
+                {
+                    return echo.text.clone();
+                }
+                return minibuffer
+                    .lines
+                    .iter()
+                    .find(|line| line.row as usize == row)
+                    .map(|line| line.text.clone())
+                    .unwrap_or_default();
+            }
         }
         let cells = self.composed_row(row);
         let end = cells
@@ -99,7 +110,8 @@ impl FrameDisplay {
     }
 
     /// Composed cells of one zero-based screen row: tiled windows, floating
-    /// layers in list order (opaque), then the chrome row.
+    /// layers in list order (opaque), then the minibuffer window, with echo
+    /// painted on its top row.
     pub fn composed_row(&self, row: usize) -> Vec<ComposedCell> {
         let width = self.size.0 as usize;
         if width == 0 || row >= self.size.1 as usize {
@@ -118,12 +130,12 @@ impl FrameDisplay {
         for window in &self.floating {
             paint_window_cells(&mut cells, window, row, true);
         }
-        if row == self.size.1 as usize - 1 {
-            if let Some(echo) = &self.echo {
+        if let Some(minibuffer) = &self.minibuffer_window {
+            paint_window_cells(&mut cells, minibuffer, row, true);
+            if row == minibuffer.rect.y as usize
+                && let Some(echo) = &self.echo
+            {
                 paint_chrome(&mut cells, echo);
-            }
-            if let Some(minibuffer) = &self.minibuffer {
-                paint_chrome(&mut cells, minibuffer);
             }
         }
         cells
@@ -172,16 +184,28 @@ impl FrameDisplay {
                 found = self.faces.name(face);
             }
         }
-        if self.size.1 as usize > 0
-            && row == self.size.1 as usize - 1
-            && let Some(line) = self.minibuffer.as_ref().or(self.echo.as_ref())
+        if let Some(minibuffer) = &self.minibuffer_window
+            && let Some(line) = minibuffer
+                .lines
+                .iter()
+                .find(|line| line.row as usize == row)
         {
-            for run in &line.runs {
-                if run.cells.contains(CellPos::new(col)) {
+            let left = minibuffer.rect.x as usize;
+            let cell = col.saturating_sub(left);
+            for run in &line.faces {
+                if run.cells.contains(CellPos::new(cell)) {
                     return self.faces.name(run.face);
                 }
             }
-            return self.faces.name(line.face);
+            if minibuffer.rect.y as usize == row && !line.text.is_empty() {
+                return self.faces.name(FaceId::MINIBUFFER);
+            }
+        }
+        if let Some(minibuffer) = &self.minibuffer_window
+            && let Some(echo) = &self.echo
+            && minibuffer.rect.y as usize == row
+        {
+            return self.faces.name(echo.face);
         }
         found
     }
@@ -191,7 +215,7 @@ impl FrameDisplay {
             size,
             windows: Vec::new(),
             floating: Vec::new(),
-            minibuffer: None,
+            minibuffer_window: None,
             echo: None,
             faces: Arc::new(FaceTable::default()),
             title: "zako".to_string(),

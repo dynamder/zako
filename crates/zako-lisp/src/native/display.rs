@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
+use zako_core::ids::key_to_u64;
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
@@ -107,12 +108,45 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%set-minibuffer!", |rt| {
-        move |active: bool, prompt: String, input: String| {
+        move |active: bool, prompt: String, input: String| -> Result<(), SteelErr> {
             if active {
-                rt.set_minibuffer(Some((prompt, input)));
+                rt.set_minibuffer(Some((prompt, input))).map_err(core_err)?;
             } else {
-                rt.set_minibuffer(None);
+                rt.set_minibuffer(None).map_err(core_err)?;
             }
+            Ok(())
+        }
+    });
+    prim(engine, &rt, "%minibuffer-window", |rt| {
+        move || -> usize { key_to_u64(rt.editor.lock().minibuffer_window_id()) as usize }
+    });
+    prim(engine, &rt, "%minibuffer-buffer", |rt| {
+        move || -> usize { key_to_u64(rt.editor.lock().minibuffer_buffer_id()) as usize }
+    });
+    prim(engine, &rt, "%minibuffer-height", |rt| {
+        move || -> usize { rt.editor.lock().minibuffer_height() as usize }
+    });
+    prim(engine, &rt, "%set-minibuffer-height!", |rt| {
+        move |height: i64| -> Result<(), SteelErr> {
+            let height = u16::try_from(height)
+                .map_err(|_| err(format!("minibuffer height out of range: {height}")))?;
+            rt.editor
+                .lock()
+                .set_minibuffer_height(height)
+                .map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%minibuffer-content", |rt| {
+        move || -> Result<String, SteelErr> {
+            rt.editor.lock().minibuffer_content().map_err(core_err)
+        }
+    });
+    prim(engine, &rt, "%set-minibuffer-content!", |rt| {
+        move |text: String| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .set_minibuffer_content(&text)
+                .map_err(core_err)
         }
     });
     prim(engine, &rt, "%set-echo!", |rt| {
@@ -200,11 +234,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
         }
     });
     prim(engine, &rt, "%minibuffer-state", |rt| {
-        move || -> SteelVal {
+        move || -> Result<SteelVal, SteelErr> {
             let editor = rt.editor.lock();
-            match &editor.chrome.minibuffer {
-                Some((prompt, input)) => vector(vec![s(prompt.clone()), s(input.clone())]),
-                None => SteelVal::BoolV(false),
+            match editor.minibuffer_state().map_err(core_err)? {
+                Some((prompt, input)) => Ok(vector(vec![s(prompt), s(input)])),
+                None => Ok(SteelVal::BoolV(false)),
             }
         }
     });

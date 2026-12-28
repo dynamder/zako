@@ -30,6 +30,9 @@ use crate::virtuals::{
 pub enum BufferVisibility {
     Shared,
     Private(ClientId),
+    /// Editor-owned buffers (the minibuffer) never enter the shared namespace
+    /// or user-facing listings, but stay addressable through their primitives.
+    Internal,
 }
 
 /// What a buffer accepts. `ReadOnly` still allows display-only virtual content;

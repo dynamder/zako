@@ -2,6 +2,7 @@
 size 80x24
 cursor 1 1
 window 1 1:1 80x23 selected "*scratch*"
+minibuffer 1:24 80x1 "*minibuffer*"
 row 1 ""
 row 2 ""
 row 3 ""
