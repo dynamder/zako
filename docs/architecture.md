@@ -85,11 +85,13 @@ ClientMessage ──▶ update (Scheme, owner thread)
 ```
 
 - **Model** 是 `zako_core::Editor`：buffers、windows、frame、faces、display options，
-  以及 `chrome`（minibuffer/echo 的可观测投影）。只有一个锁。slotmap 与
+  以及 `chrome`（echo/title 的可观测投影）。只有一个锁。slotmap 与
   selected frame 是私有状态，外部只能通过访问器读写；buffer point / window start
-  由方法维护不变量（不允许越界或悬垂窗口）。帧由二分 split tree 的 tiled leaf 加
-  独立的 floating 窗口列表组成；floating 窗口的显式矩形与 z 由 Scheme 通过原语管理，
-  `assign_rects` 只写 tiled leaf，不触碰 floating 矩形。
+  由方法维护不变量（不允许越界或悬垂窗口）。帧由二分 split tree 的 tiled leaf、
+  独立的 floating 窗口列表与底部 minibuffer window 组成；minibuffer window 是一个
+  真正的 window，显示内部 `*minibuffer*` buffer，不进 split tree、不参与
+  `assign_rects`，不能被选中/删除/换 buffer。floating 窗口的显式矩形与 z 由 Scheme
+  通过原语管理，`assign_rects` 只写 tiled leaf，不触碰 floating 与 minibuffer 矩形。
 - **Update** 是 `lisp/core` 的命令循环与事件处理，运行在 owner 线程。
 - **finalize** 是 view 之前最后的归一化阶段；垂直窗口起点在 update 期间由
   `%set-buffer-point!` 同步，finalize 仍负责水平滚动与兜底。
@@ -105,8 +107,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
 | 不可变 Model / 持久化数据结构 | 单写者 + 单调 `committed_version` 已提供快照语义 |
 | 拍平嵌套输入循环 | `read-from-minibuffer` 是嵌在命令调用栈里的 modal 循环；拍平要求给所有会 prompt 的命令写 continuation，v0 不值得 |
 
-嵌套循环是**受控例外**：prompt/input 写入 `Editor.chrome`，因此可被外部观测；
-调用栈本身不可见、不可恢复。
+嵌套循环是**受控例外**：prompt/input 写入 minibuffer window 显示的 buffer，因此
+可被外部观测；调用栈本身不可见、不可恢复。
 
 ### 2.3 渲染节拍
 
@@ -184,9 +186,15 @@ buffer。完整的扩展框架（多服务依赖、热重载、权限边界）�
 canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
 Scheme 调 `%resize-frame!` 更新 frame；`relayout` 与 `finalize` 的
 `ensure_point_visible` 使用同一尺寸，并在 relayout 后同步选中窗口的垂直起点。
-`relayout` 同时把每个 floating 矩形确定性 clamp 进新的 frame 内容区（先限宽高，
-再限 x/y 使右/下边不越界）；frame 变大时保留已 clamp 的矩形，不恢复原值。floating
-窗口从不进入 split tree，因此重排和关闭 floating 都不影响 tiled 布局。
+底部 minibuffer window 的高度默认 1，可由 Scheme 用 `%set-minibuffer-height!`
+配置；frame 内容区是除去 minibuffer window 所占行后的区域，`assign_rects` 只把
+tiled leaf 排进内容区，minibuffer window 固定贴底。
+`relayout` 同时把每个 floating 矩形确定性 clamp 进 frame 内容区（先限宽高，
+再限 x/y 使右/下边不越界），因此 floating 永远位于 minibuffer window 之上而不重叠；
+frame 变大时保留已 clamp 的矩形，不恢复原值。minibuffer 高度在 relayout 时按
+frame 高度 clamp，frame 变大后恢复配置值。floating 与 minibuffer 窗口都不进入
+split tree，因此重排和关闭 floating 都不影响 tiled 布局。minibuffer window 的
+最上一行是提示/echo 行，下方各行留给候选列表；无候选时默认高度 1 仍是最底一行。
 `Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 

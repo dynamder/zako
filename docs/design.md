@@ -238,8 +238,8 @@ pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
     pub floating: Vec<WindowDisplay>, // 按 z 升序（先画在下）
-    pub minibuffer: Option<TextLine>,
-    pub echo: Option<TextLine>,
+    pub minibuffer_window: Option<WindowDisplay>, // 贴底的 minibuffer window
+    pub echo: Option<TextLine>, // 画在 minibuffer window 最上一行
     pub faces: Arc<FaceTable>,
     pub title: String,
 }
@@ -267,7 +267,8 @@ pub struct LineDisplay {
   （跨 Real/虚拟层）时不画。背景用 `region` face 先写，随后带背景的 face
   （搜索、诊断、overlay）覆盖它，前景和 bold 不受影响。
 
-- 绘制层序：tiled windows → `floating` 层（按 z 升序，每层矩形先清空为不透明再画文本，裁剪到 frame 区域）→ minibuffer/echo/notice（chrome 行覆盖整行）。`FrameDisplay::row_text`/`face_at`、快照和 paint 共用同一层序，floating 不参与 split tree 与 `assign_rects`；`%resize-frame!` 把 floating 矩形 clamp 进新内容区。
+- 绘制层序：tiled windows → `floating` 层（按 z 升序，每层矩形先清空为不透明再画文本，裁剪到 frame 区域）→ minibuffer window（不透明，画自己的 buffer；提示行在其最上一行，下方各行留给候选）→ echo/notice（覆盖 minibuffer window 最上一行）。`FrameDisplay::row_text`/`face_at`、快照和 paint 共用同一层序；floating 与 minibuffer window 不参与 split tree 与 `assign_rects`，`%resize-frame!` 和高度变化都把 floating 矩形 clamp 进减去 minibuffer 行后的内容区，因此它们不会重叠。
+- minibuffer window 高度默认 1，可由 Scheme 设成 N 行；它显示内部 `*minibuffer*` buffer（`BufferVisibility::Internal`，不出现在 `buffer-list`、`window-list`），不可选中/删除/换 buffer。prompt/input 由 Scheme 写入该 buffer：`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀；光标位置由 buffer point 派生。echo 只在 minibuffer 未激活时显示在其最上一行。
 - `ratatui::Buffer::set_stringn` 会把宽字符放在第一列、重置后续列；`BufferDiff`
   按 cell width 跳过 trailing column。CJK 的 2 列布局已验证。
 - v1 不做 soft wrap；长行 truncate + 横向滚动。owner 只给可见 char range，UI 从 x=0 画。

@@ -259,11 +259,12 @@ Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认�
 
 ## Minibuffer 与 echo
 
-- `(read-from-minibuffer prompt initial)`：用 `%set-minibuffer!` 激活小缓冲并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`Esc`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 在无候选来源时保持输入不变，`Up`/`Down`/`C-p`/`C-n`/`M-p`/`M-n` 浏览 prompt 历史，`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。
+- `(read-from-minibuffer prompt initial)`：把小缓冲的 `prompt + input` 写入 minibuffer window 显示的 buffer（`minibuffer-prompt` face 标 prompt 前缀）并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`Esc`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 在无候选来源时保持输入不变，`Up`/`Down`/`C-p`/`C-n`/`M-p`/`M-n` 浏览 prompt 历史，`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。
 - `(completing-read prompt initial table)`：同上，但使用通用补全框架；`table` 是字符串列表。不会限制用户最终提交不在表中的文本；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，`Tab`/`S-Tab` 补全公共前缀或循环选择，`M-p`/`M-n` 浏览历史。
 - `(completing-read-provider prompt initial provider)`：同上，但候选来源是 provider 函数 `(lambda (input) candidates)`；适合动态候选（文件路径、LSP）。
 - `(minibuffer-complete text table)`：见上节命令参考的前缀补全规则；返回补全后的文本，不直接写回小缓冲。
-- `(minibuffer-finish)`：清空小缓冲状态（`%set-minibuffer! #f "" ""`）。
+- `(minibuffer-finish)`：清空 minibuffer buffer 并取消激活（`%set-minibuffer-content! ""`）；兼容原语 `(%set-minibuffer! #f "" "")` 做同样的事。
+- minibuffer window 包装：`(minibuffer-window)`、`(minibuffer-buffer)`、`(minibuffer-height)`、`(set-minibuffer-height! height)`、`(minibuffer-content)`、`(set-minibuffer-content! text)`，分别转发同名 `%` 原语；高度默认 1，设成 N 后 prompt 在最上一行、下方 N-1 行留给候选，tiled 区域相应收缩，floating 矩形被 clamp 在它上方。
 - `(message text)`：把 `text` 前插到 `*messages*`，超过 `*message-limit*`（默认 200）时截断，设置普通 echo，返回 `text`。
 - `(error-message text)`：与 `message` 共用同一条日志路径，把 `text` 前插到 `*messages*` 并遵循 `*message-limit*`（保留最新 200 条、丢弃最旧），设置 error echo 标志（错误仍会 echo），返回 `text`。
 - `(message* . parts)`：用 `value->string` 转换每个参数后直接 `string-append` 再 `message`。

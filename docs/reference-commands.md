@@ -116,11 +116,11 @@
 
 ## 小缓冲与回显 API
 
-- `(read-from-minibuffer prompt initial)`：激活 minibuffer（`%set-minibuffer!`），进入嵌入式事件循环读取一行，按 `Enter` 结束并返回文本；按 `C-g`、`Esc` 或收到 `quit` 事件会关闭 minibuffer 并抛出 `"Quit"`。无候选来源。
+- `(read-from-minibuffer prompt initial)`：把 `prompt + input` 写入 minibuffer window 的 buffer 并激活 minibuffer，进入嵌入式事件循环读取一行，按 `Enter` 结束并返回文本；按 `C-g`、`Esc` 或收到 `quit` 事件会关闭 minibuffer 并抛出 `"Quit"`。无候选来源。
 - `(completing-read prompt initial table)`：同样的循环，使用通用补全框架；`table` 是字符串列表，先做前缀匹配，无前缀匹配时回退到子串匹配。
 - `(completing-read-provider prompt initial provider)`：同上，但候选来源是 `provider`：`(provider input)` 返回候选 item（或字符串）列表；可用于动态来源（如文件路径、LSP）。`completing-read` 等价于传入静态 provider。
 - `(minibuffer-complete text table)`：过滤以 `text` 为前缀的候选；无候选回显 `"No match"` 并返回原文本；唯一候选返回该候选；多个候选取公共前缀，公共前缀等于 `text` 时回显 `"Incomplete"` 返回 `text`，否则返回公共前缀。`table` 为空时直接返回 `text`。
-- `(minibuffer-finish)`：关闭 minibuffer（清空 active、prompt、input）。
+- `(minibuffer-finish)`：关闭 minibuffer（清空 minibuffer buffer 与 active 状态）。
 - 循环中的按键（minibuffer 循环绕过 keymap，全部在循环内处理）：`Enter` 接受当前选中项或输入文本；`C-g`/`Esc` 取消（关闭候选列表并按 `"Quit"` 处理）；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，无候选时浏览历史；`M-p`/`M-n` 始终浏览历史；`Tab` 补全公共前缀或在多候选时循环选择，`S-Tab` 反向循环；`C-g` 与 `Esc` 不修改历史。`Backspace` 删除最后一个字素；其他有字符的键追加到输入并重新过滤（`%key-char` 为空的控制键忽略）；`paste` 事件追加文本；`resize` 事件转发给 `%resize-frame!` 并更新候选列表。历史按 prompt 记录非空接受文本，接受时去重相邻重复项。
 - 示例：
 

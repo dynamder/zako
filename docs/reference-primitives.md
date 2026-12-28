@@ -138,36 +138,42 @@
 
 ## 窗口
 
-`window` 参数必须是当前选中 frame 中的有效窗口 ID（多数操作也会接受同一 frame 的任意 leaf 或 floating 窗口；不存在报 `no such window`）。帧内窗口分两类：参与二分树布局的 tiled leaf，以及独立的 floating 窗口。`%window-list` 只按从左到右/从上到下返回 tiled leaf；floating 窗口不在树中，不参与 `assign_rects`，不能被选中，也不计入 `%delete-window` 的 last-window 判断，必须用 `%float-window-close!` 关闭。floating 窗口没有 mode-line，矩形只能覆盖 frame 内容区（不含底部 minibuffer/echo 行），显示在 tiled 窗口之上、chrome 行之下；`%window-rect`、`%window-buffer`、`%set-window-buffer!`、`%window-start`/`%set-window-start!`、`%window-body-height`、`%window-width` 同时适用于两类窗口；`%set-window-modeline!` 对 floating 窗口无效（浮窗固定无 mode-line）。
+`window` 参数必须是当前选中 frame 中的有效窗口 ID（多数操作也会接受同一 frame 的任意 leaf、floating 或 minibuffer window；不存在报 `no such window`）。帧内窗口分三类：参与二分树布局的 tiled leaf、独立的 floating 窗口，以及固定在 frame 底部的 minibuffer window。minibuffer window 是真正的 window，显示内部 `*minibuffer*` buffer，不进 split tree、不参与 `assign_rects`，不能选中、删除或更换 buffer，必须用 `%set-minibuffer-height!` 调整高度；它不出现在 `%window-list`，也不计入 `%delete-window` 的 last-window 判断。`%window-list` 只按从左到右/从上到下返回 tiled leaf；floating 窗口不在树中，不参与 `assign_rects`，不能被选中，也不计入 `%delete-window` 的 last-window 判断，必须用 `%float-window-close!` 关闭。floating 窗口没有 mode-line，矩形只能覆盖 frame 内容区（不含底部 minibuffer window 占用的行），显示在 tiled 窗口之上、minibuffer window 之下；`%window-rect`、`%window-buffer`、`%window-start`/`%set-window-start!`、`%window-body-height`、`%window-width` 同时适用于三类窗口；`%set-window-modeline!` 对 floating 与 minibuffer 窗口无效（二者固定无 mode-line）。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
 | `(%selected-window) => window-id` | 当前选中窗口的 ID。 |
 | `(%window-list) => vector` | 当前选中 frame 的所有 leaf 窗口 ID 向量。 |
 | `(%window-buffer window) => buffer-id` | 窗口正在显示的 buffer ID。 |
-| `(%set-window-buffer! window buffer) => void` | 让窗口显示 buffer；buffer 必须对当前 viewer 可见且为共享 buffer（私有 context 报错）；重置该窗口的 start/hscroll。 |
+| `(%set-window-buffer! window buffer) => void` | 让窗口显示 buffer；buffer 必须对当前 viewer 可见且为共享 buffer（私有 context 报错）；重置该窗口的 start/hscroll；minibuffer 窗口报 `the minibuffer window cannot change buffers`。 |
 | `(%window-modeline window) => string` | 窗口 mode-line 文本。 |
 | `(%set-window-modeline! window text) => void` | 直接设置窗口 mode-line 文本；不触发重绘或格式化。 |
 | `(%window-start window) => char-index` | 把窗口起始 marker 物化到当前编辑位置并返回该 display char 位置。 |
 | `(%set-window-start! window start) => void` | 设置窗口起始位置（clamp 到 buffer 末尾），用 marker 跟踪之后在该位置之前的编辑。 |
-| `(%window-rect window) => #(x y w h)` | 窗口在 frame 中的 0 起始屏幕矩形（tiled 窗口包含 mode-line 行；floating 窗口即显式矩形；frame 高度不含底部 minibuffer/echo 行）。 |
+| `(%window-rect window) => #(x y w h)` | 窗口在 frame 中的 0 起始屏幕矩形（tiled 窗口包含 mode-line 行并占据减去 minibuffer 高度后的内容区；floating 窗口即显式矩形；minibuffer 窗口固定贴底、高度可配）。 |
 | `(%window-body-height window) => integer` | 文本区行数（窗口高度减去启用的 mode-line 行）。 |
 | `(%window-width window) => integer` | 窗口宽度（格列）。 |
 | `(%window-visible-range window) => #(start end)` | 窗口当前可见的按行对齐 display 范围，包含最后一行末尾换行；高度为 0 时返回空的 `(start, start)`。 |
 | `(%split-window window side-by-side) => window-id 或 0` | 拆分窗口并选中新窗口，新窗口继承 buffer、起始位置和 hscroll，布局按 50% 比例；`side-by-side` 为 `#t` 左右分，`#f` 上下分。窗口放不下两行文本时返回 `0` 而不抛错；源窗口不存在报错。 |
-| `(%delete-window window) => void` | 删除 tiled 窗口并重排布局；最后一个 tiled 窗口报 `cannot delete the last window`（即使有 floating 窗口）。删掉选中窗口时改选剩余的第一个 leaf；floating 窗口用 `%float-window-close!`。 |
+| `(%delete-window window) => void` | 删除 tiled 窗口并重排布局；最后一个 tiled 窗口报 `cannot delete the last window`（即使有 floating/minibuffer 窗口）。删掉选中窗口时改选剩余的第一个 leaf；floating 窗口用 `%float-window-close!`；minibuffer 窗口报 `the minibuffer window cannot be deleted`。 |
 | `(%other-window) => window-id` | 循环选择下一个 leaf 窗口并返回其 ID。 |
-| `(%select-window! window) => void` | 选中当前 frame 中的 tiled 窗口；floating 窗口报 `floating windows cannot be selected`，焦点不会被抢占。 |
+| `(%select-window! window) => void` | 选中当前 frame 中的 tiled 窗口；floating 窗口报 `floating windows cannot be selected`，minibuffer 窗口报 `the minibuffer window cannot be selected`，焦点不会被抢占。 |
 | `(%window-recenter! window) => void` | 把 buffer point 所在行放到窗口垂直中央（文本区 0 行时无操作）。 |
 | `(%scroll-window! window direction) => bool` | 按 `direction` 符号滚动约一屏（保留 2 行重叠，最小 1 行）；返回是否真的滚动了（只有一行或没有文本行时返回 `#f`）。point 只在新视图不再包含它时移到新起始行，并保留原 grapheme 列（clamp 到行尾）。 |
 | `(%float-window-open! buffer x y width height z) => window-id` | 新建 floating 窗口显示共享 buffer（私有 context 报错）；矩形为 0 起始屏幕格，必须非空且完全落在 frame 内容区，否则报 `floating window rectangle ...`；`z` 为 `u16`（大的层在上）。新窗口无 mode-line，不进入 split tree，不可被选中。 |
 | `(%float-window-move! window x y width height) => void` | 移动/缩放 floating 窗口；目标必须是 floating 窗口（否则报 `window is not floating`），矩形约束同 open；z 不变。 |
 | `(%float-window-close! window) => void` | 关闭 floating 窗口；目标必须是 floating 窗口。不重排 tiled 布局，不改变选中窗口。 |
-| `(%float-window-z window) => integer 或 #f` | floating 窗口的 z 值；tiled 窗口返回 `#f`。 |
+| `(%float-window-z window) => integer 或 #f` | floating 窗口的 z 值；tiled 或 minibuffer 窗口返回 `#f`。 |
+| `(%minibuffer-window) => window-id` | 当前 frame 底部 minibuffer window 的 ID。 |
+| `(%minibuffer-buffer) => buffer-id` | minibuffer window 显示的内部 buffer ID（名字 `*minibuffer*`，不出现在 `buffer-list`/`find-buffer`，可用 `%overlay-add` 等按 ID 操作）。 |
+| `(%minibuffer-height) => integer` | minibuffer window 当前占用的行数（默认 1，受 frame 高度限制）。 |
+| `(%set-minibuffer-height! height) => void` | 设置 minibuffer window 高度（整数，必须在 `1..=frame 高度`，否则报 `minibuffer height out of range`）；立即 relayout，使 tiled 区域收缩并把 floating 矩形 clamp 到新的内容区。不触发 redisplay。 |
+| `(%minibuffer-content) => string` | 读取 minibuffer buffer 的全文。 |
+| `(%set-minibuffer-content! text) => void` | 用 `text` 重写 minibuffer buffer，point 移到末尾并清空 overlay；非空时激活 minibuffer window，空串时清除激活状态。不触发 redisplay。 |
 
 ## 显示、face 与 frame
 
-`FrameDisplay` 由 tiled 窗口和 floating 层组成：paint 与快照都先画 tiled 窗口，再按 z 升序画不透明的 floating 层（裁剪到 frame 期望区域），最后画 minibuffer/echo/notice；floating 矩形与 chrome 行的裁剪由渲染层保证。
+`FrameDisplay` 由 tiled 窗口、floating 层与 minibuffer window 组成：paint 与快照都先画 tiled 窗口，再按 z 升序画不透明的 floating 层（裁剪到 frame 内容区），然后画不透明的 minibuffer window（提示行在其最上一行，下方各行留给候选），最后把 echo/notice 画在 minibuffer window 最上一行；floating 矩形被 clamp 在 minibuffer window 之上，minibuffer 矩形与各层裁剪由渲染层保证。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
@@ -175,15 +181,15 @@
 | `(%face-id name) => face-id` | 按名字查 face ID；未知 face 报错。 |
 | `(%set-diagnostic-face! severity face-id) => void` | 设置 severity（只接受 1–3）到 face 的显示映射；face-id 必须能放进 `u16` 且已存在于 face 表，否则报错。 |
 | `(%set-display-option! name value) => void` | 设置显示选项：`"tab-width"`（整数，非负，0 会被钳为 1）、`"truncate-lines"`（整数，非零为 #t，负值报错）、`"insert-spaces"`（整数，非零为 #t，负值报错，默认 #t，供 LSP formatting 的 `insertSpaces` 使用）；未知名字报错。 |
-| `(%resize-frame! width height) => void` | 设置 canonical frame 尺寸（0–1024 的整数，否则报 `frame width/height out of range`），重排 tiled 窗口、同步选中窗口起始位置，并把 floating 矩形 clamp 进新的内容区（宽高先减到 frame 内容区内，再裁 x/y 使右/下边不越界；变大时保留已 clamp 的矩形）。`assign_rects` 只写 tiled leaf，不会覆盖 floating 矩形。 |
+| `(%resize-frame! width height) => void` | 设置 canonical frame 尺寸（0–1024 的整数，否则报 `frame width/height out of range`），重排 tiled 窗口、同步选中窗口起始位置，并把 floating 矩形 clamp 进减去 minibuffer window 高度后的内容区（宽高先减到内容区内，再裁 x/y 使右/下边不越界；变大时保留已 clamp 的矩形）；minibuffer 高度按新 frame 高度 clamp。`assign_rects` 只写 tiled leaf，不会覆盖 floating 与 minibuffer 矩形。 |
 | `(%frame-size) => #(width height)` | 当前 editor frame 尺寸。 |
 | `(%frame-cursor) => #(col row) 或 #f` | 当前视图光标位置，1 起始 `(col, row)`；不可见时返回 `#f`。 |
 | `(%frame-text) => string` | 从当前模型构建视图并把所有屏幕行用 `\n` 连接成纯文本；不传播/提交版本。 |
-| `(%frame-snapshot) => string` | 生成供测试/观测使用的稳定文本快照（`# zako frame snapshot v1` 格式，含尺寸、光标、window 行、每个 floating 层的 `float <n> x:y WxH z <z> "buffer"` 行、合成后的行文本与 face run）；从当前模型构建，不提交版本。 |
-| `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；按 tiled → floating（按 z 升序，不透明）→ chrome 行的顺序合成，不存在的行返回 `""`。 |
-| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（chrome 行最后覆盖）；没有则返回 `""`。 |
-| `(%set-minibuffer! active prompt input) => void` | 镜像 minibuffer 状态：`active` 为 `#t` 时设为 `(prompt, input)`，为 `#f` 时清除。不触发 redisplay。 |
-| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 投影；未激活返回 `#f`。 |
+| `(%frame-snapshot) => string` | 生成供测试/观测使用的稳定文本快照（`# zako frame snapshot v1` 格式，含尺寸、光标、window 行、每个 floating 层的 `float <n> x:y WxH z <z> "buffer"` 行、`minibuffer x:y WxH "buffer"` 行、合成后的行文本与 face run）；从当前模型构建，不提交版本。 |
+| `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；按 tiled → floating（按 z 升序，不透明）→ minibuffer window → echo/notice 的顺序合成，不存在的行返回 `""`。 |
+| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（minibuffer window 与其上的 echo 最后覆盖）；没有则返回 `""`。 |
+| `(%set-minibuffer! active prompt input) => void` | 兼容路径：`active` 为 `#t` 时把 `prompt + input` 写入 minibuffer buffer（`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀）并激活窗口；为 `#f` 时清空 buffer 并取消激活。不触发 redisplay。 |
+| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 minibuffer buffer 开头带 `minibuffer-prompt` face 的文本，其余为 `input`。 |
 | `(%set-echo! message error) => void` | 设置 echo 区文本与错误标志；`message` 为空串时清除 echo。不触发 redisplay。 |
 | `(%redisplay) => void` | 边界操作：轮询所有扩展的 `poll`，执行 finalize（保证 point 可见、刷新高亮），构建并发布当前帧，递增 `committed_version`。 |
 
