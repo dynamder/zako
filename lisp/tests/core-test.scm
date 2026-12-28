@@ -80,6 +80,12 @@
 ;; --- keymap --------------------------------------------------------------
 
 (check "keymap lookup" 'save-buffer (lookup-key-exact "C-x C-s"))
+(check "undo key" 'undo (lookup-key-exact "C-x u"))
+(check "redo key" 'redo (lookup-key-exact "C-x U"))
+(check "undo and redo chords differ" #t
+       (not (equal? (kbd "C-x u") (kbd "C-x U"))))
+(check "C-/ stays unbound" #f (lookup-key-exact "C-/"))
+(check "C-_ stays unbound" #f (lookup-key-exact "C-_"))
 
 ;; Every default binding must point at a registered command.
 (for-each

@@ -104,6 +104,7 @@
   (define-key global-map (kbd "C-x k") 'kill-buffer)
   (define-key global-map (kbd "C-x C-e") 'eval-last-sexp)
   (define-key global-map (kbd "C-x u") 'undo)
+  (define-key global-map (kbd "C-x U") 'redo)
 
   ;; Windows
   (define-key global-map (kbd "C-x 2") 'split-window-below)
