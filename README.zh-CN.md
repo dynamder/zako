@@ -22,7 +22,7 @@ zako 希望提供一个 Emacs 风格、对新手友好、便于快速定制，�
 
 ## 当前状态
 
-zako 当前版本为 0.2.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
+zako 当前版本为 0.3.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
 平台；macOS 目前尚未测试。
 
 目前可用的功能包括：
@@ -49,15 +49,15 @@ zako 当前版本为 0.2.0，仍在积极开发中。Windows 和 Linux 是受支
 Windows（PowerShell）：
 
 ```powershell
-Expand-Archive zako-v0.2.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.2.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.3.0-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.3.0-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux：
 
 ```sh
-tar -xzf zako-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.2.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.3.0-x86_64-unknown-linux-gnu/zako
 ```
 
 请把 `lisp/` 放在可执行文件旁边；核心是按可执行文件位置查找的，因此压缩包不需要
@@ -103,6 +103,7 @@ target\release\zako.exe --daemon
 target\release\zako.exe --connect            # TUI 附着到 daemon
 target\release\zako.exe --cli --connect      # CLI 附着到 daemon
 target\release\zako.exe --eval "(zako-state)" --connect
+# daemon 与 TUI 必须是同一版本；升级后先重启 daemon 再附着
 # 用 ZAKO_ENDPOINT 覆盖端点（例如 tcp://127.0.0.1:47831）
 
 # 给脚本和工具用的一次性观测与求值
