@@ -3,6 +3,48 @@
 Notable changes to zako, newest first. Versions match `Cargo.toml`; a release
 tag is `v<version>`.
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- The minibuffer is a real window backed by an internal `*minibuffer*` buffer
+  with its own primitives (`%minibuffer-window`, `%minibuffer-buffer`,
+  `%minibuffer-height`, `%set-minibuffer-height!`, `%minibuffer-content`,
+  `%set-minibuffer-content!`, `%set-minibuffer-active!`); it stays outside the
+  split layout and `buffer-list`, and floating windows are clamped above it.
+- Completion candidates render in the minibuffer like vertico: the prompt line
+  followed by one candidate per row in two columns (a command's first global
+  key binding in the left column), a `cur/total` counter prefix, a 17-row
+  default candidate limit configurable with `(set-completion-candidate-limit!
+  N)`, and a configurable position via `(set-completion-popup-position! ...)`:
+  `below-prompt` (default), `above-minibuffer`, `at-point`, or a function
+  returning a rect for a floating window.
+- Long prompt lines wrap at display-column width once the input point reaches
+  80% of the minibuffer window width and the line overflows, on every
+  minibuffer path (plain prompts and all completion carriers). Wrapping counts
+  display columns and does not split wide characters; unlike Emacs vertico's
+  character-position `(point)`, this is an intentional deviation, so CJK long
+  input can wrap at a different character count than Emacs.
+
+### Fixed
+
+- The right candidate column's truncation ellipsis stays on screen, including
+  on 80-column and narrower frames.
+- `completion-popup-rect` reports the real candidate-region geometry, tracking
+  in-session candidate-limit changes, external minibuffer height changes and
+  zero-candidate states.
+- `%minibuffer-state` reads the prompt correctly when it wraps after the count
+  prefix, and the cursor follows the wrapped prompt line.
+- Every minibuffer prompt line, plain prompts and all completion carriers
+  included, shares the same wrapping rule.
+
+### Compatibility
+
+- `FrameDisplay` renamed its `minibuffer` field to `minibuffer_window` without
+  a protocol version check, so an older daemon with a newer TUI silently drops
+  the minibuffer. The daemon and TUI must be the same version and both
+  restarted after an upgrade.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
