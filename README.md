@@ -159,7 +159,11 @@ Add `--offline` to any xtask command when building without network access.
 - **Windows and modes** — splits, a general completion framework (providers,
   prefix/substring filtering, common prefix, selection cycling, accept/cancel,
   history, and a swappable candidate-list carrier) used by commands, buffers, file
-  paths, text objects, manual entries and LSP, mode line, major/minor modes, hooks,
+  paths, text objects, manual entries and LSP; the candidate list renders below the
+  prompt inside the minibuffer window with a `cur/total` counter, two columns, a
+  17-row default candidate limit, long-input wrapping, and a configurable position
+  (`below-prompt` by default, `above-minibuffer`, `at-point`, or a custom rect
+  function that uses a floating window), plus mode line, major/minor modes, hooks,
   and buffer-local variables implemented in Scheme.
 - **Scheme runtime** — a command loop driven by an editable Scheme core; commands,
   keymaps, and modes live in `lisp/core`, not in Rust. The extension host supports
@@ -172,7 +176,8 @@ Add `--offline` to any xtask command when building without network access.
   highlighting, indentation, folding, structural navigation, and text objects; other
   languages can be added by loading a tree-sitter grammar library.
 - **LSP** — stdio JSON-RPC client with diagnostics, go-to-definition, hover, workspace
-  edits, document symbols, and folding ranges, with crashed-server reporting.
+  edits, document symbols (`M-g i` imenu outline), and folding ranges, with
+  crashed-server reporting.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, bracketed paste, focus and resize events), tuned for Windows terminals.
   Mouse capture is left disabled so terminal-native selection keeps working.
@@ -255,7 +260,7 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | `C-g` (`Esc`) | cancel prefix / interrupt |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | go to definition (LSP starts automatically for matching files) |
-| `C-c C-j` | complete at point (LSP) |
+| `C-c C-j` | complete at point (LSP; requires a file buffer and a running server) |
 | `C-c C-f` | fold or unfold at point |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | insert / virtualize / realize / toggle / delete virtual content |
 | `C-c v n` / `C-c v p` | next / previous virtual region |
@@ -273,6 +278,7 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | scm-mode: `C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode: `C-c C-f` | fold or unfold at point |
 | `M-g n` / `M-g p` | next / previous diagnostic |
+| `M-g i` | imenu outline of the current buffer's symbols (LSP) |
 | scm-mode: `C-c C-h` / `C-c C-d` | LSP hover / diagnostics list |
 
 ## Development

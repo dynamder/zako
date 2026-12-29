@@ -115,6 +115,13 @@ C-b 左 ← 光标 → C-f 右
 `forward-word`。这些名字在帮助页和手册里反复出现，记住常用命令的名字比死记
 所有组合键更有用。
 
+输入命令后按 `Tab` 或方向键，候选列表默认出现在底部提示行下面：每行一个候选，左边是命令名和它
+的默认键位，右边是说明首行；提示行前的 `1/3` 是当前选中/总数，还没选中时显示
+`*/3`。列表最多显示 17 行，用方向键或 `Tab` 选择。`M-x`、切换 buffer 和
+`C-c C-j`（见“在 *scratch* 里求值 Scheme”）共用这套候选列表；默认位置可用
+`(set-completion-popup-position! 'above-minibuffer)` 改到小缓冲上方，也支持
+`'at-point` 或自定义函数，完整说明见手册的《补全与候选列表》。
+
 `C-g` 可以取消当前操作：在输入命令、按了前缀键（比如按了 `C-x` 还没按下一个
 键）或选中文字时都可以按。底部 echo area 会显示当前的前缀或提示，按错时先
 按 `C-g` 回到已知状态。如果输入了不存在的命令名，底部会显示 `No command:`
@@ -315,6 +322,13 @@ zako 的用户态是用 Steel Scheme 写的：命令、键位和模式都是 Sch
 
 括号里第一个是函数名，后面是参数；`;` 到行尾是注释。scm-mode 会自动补右括号，
 也会在换行时自动缩进。在 `*scratch*` 里定义的东西只保留到退出 zako 为止。
+
+`C-c C-j` 是 LSP 补全（`lsp-completion`），它需要当前 buffer 关联了磁盘文件并且
+有活动的语言服务器。`*scratch*` 没有关联文件，所以目前不支持 LSP 补全：按
+`C-c C-j` 只会在最底下一行显示 `LSP error: no language server`，`M-x lsp-start`
+则显示 `LSP: error: buffer has no file`。想试补全，先用 `C-x C-f` 打开一个真实的
+`.scm` 文件（打开后默认自动启动语言服务器），`M-x lsp-status` 显示 `LSP:
+running` 时再按 `C-c C-j` 就会出现候选项。
 
 **动手：** 试着输入 `(string-append "za" "ko")` 并求值，应得到 `=> "zako"`。
 

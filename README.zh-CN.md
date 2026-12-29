@@ -146,8 +146,11 @@ cargo xtask ci
   键位、literal 大小写保持、`\&`/`\N` 展开，整次替换会话共享一个 undo 组。
 - **窗口与模式**——分屏、通用补全框架（providers、前缀/子串过滤、公共前缀、选择循环、
   接受/取消、历史、命令/buffer/文件路径/文本对象/手册节点/LSP 来源，以及可替换的
-  候选列表载体）驱动的 minibuffer、mode line、major/minor mode、hook 和 buffer-local
-  变量，全部在 Scheme 侧实现。
+  候选列表载体）驱动的 minibuffer：候选列表默认显示在提示行下方（minibuffer window
+  内），带 `cur/total` 计数、左右两列、默认 17 行候选上限、长输入换行；位置可配置为
+  `below-prompt`（默认）、`above-minibuffer`、`at-point` 或返回 rect 的自定义函数
+  （后三者使用浮窗）。另有 mode line、major/minor mode、hook 和 buffer-local 变量，
+  全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
   `lisp/core`，不在 Rust 里。扩展宿主支持在启动时注册原生扩展，例如内置的 LSP 扩展。
 - **scm-mode**——缩进、electric pair 与 electric indent、注释切换、
@@ -157,7 +160,7 @@ cargo xtask ci
   capture 到 face 的映射和 LSP server 列表。内置 Scheme 的高亮、缩进、折叠、结构导航
   和 text object；其他语言可以通过加载 tree-sitter grammar 动态库添加。
 - **LSP**——stdio JSON-RPC 客户端，支持诊断、跳转定义、hover、workspace edit、
-  document symbol 和 folding range，并能报告崩溃的语言服务器。
+  document symbol（`M-g i` imenu 大纲）和 folding range，并能报告崩溃的语言服务器。
 - **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、bracketed
   paste、focus 和 resize 事件），针对 Windows 终端调优。鼠标捕获保持关闭，以便继续
   使用终端原生选择。
@@ -236,7 +239,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |
 | `M-.` | 跳到定义（匹配文件会自动启动 LSP） |
-| `C-c C-j` | 在 point 处补全（LSP） |
+| `C-c C-j` | 在 point 处补全（LSP；需要关联文件且 LSP 会话运行中） |
 | `C-c C-f` | 折叠或展开位置处的代码 |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | 插入 / 虚拟化 / 写回 / 切换 / 删除虚拟内容 |
 | `C-c v n` / `C-c v p` | 下一个 / 上一个虚拟 region |
@@ -254,6 +257,7 @@ doc 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.scm`、
 | scm-mode：`C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode：`C-c C-f` | 折叠或展开位置处的代码 |
 | `M-g n` / `M-g p` | 下一条 / 上一条诊断 |
+| `M-g i` | 当前 buffer 的符号大纲（imenu，来自 LSP） |
 | scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断列表 |
 
 ## 开发

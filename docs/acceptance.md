@@ -326,11 +326,20 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 
 ## G. minibuffer / `M-x`
 
-- [ ] **G1 补全**
+- [ ] **G1 补全（`M-x` 与候选列表）**
   
-  - 操作：`M-x` 输入 `lsp-` 按 TAB；再输入 `lp` 按 TAB。
-  - 期望：补全到公共前缀（`lsp-` 已是公共前缀，TAB 不再变化）；没有 `*Completions*`
-    ；无匹配时记录提示文案。
+  - 操作：`M-x` 输入 `split`，按 `Tab`；再按一次 `Tab`；按 `C-g`。再试 `M-x`
+    输入 `zzz` 按 `Tab`。可选无终端断言：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\minibuffer\prompt-count.scm --size 80x24`
+    （退出码 0）。
+  - 期望：输入 `split` 时提示行只有 `M-x split`，没有候选；第一次 `Tab` 后输入补全为
+    `split-window-`，默认候选上限下 minibuffer window 增高到 18 行，提示行为
+    `*/2    M-x split-window-`，下方出现 `split-window-right (C-x 3)` 与
+    `split-window-below (C-x 2)` 两行（左列命令名 + 首个键位，右列说明首行）；第二次
+    `Tab` 选中首项，提示行变为 `1/2    M-x split-window-right`，选中行整行高亮；
+    `C-g` 关闭候选并恢复 minibuffer 高度 1、回显 `Quit`。`M-x zzz` 按 `Tab` 只保留
+    提示行 `*/0    M-x zzz`，`*messages*` 记录 `No match`，不打开分屏
+    `*Completions*`（`M-x view-messages` 可查看）。
   - 实测：
   - 结论：
 
@@ -366,6 +375,112 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   
   - 操作：scratch 输入 `(car 1)`，`C-x C-e`。
   - 期望：echo 显示 `Eval error at line N: ...`；命令循环不死，能继续输入。
+  - 实测：
+  - 结论：
+
+- [ ] **G7 候选列表布局、计数与长输入换行**
+
+  - 操作：无终端跑三条脚本并确认退出码都是 0、输出无 error：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\completion\prompt-list.scm --size 80x24`；
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\completion\prompt-wrap.scm --size 80x24`；
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\minibuffer\prompt-wrap-loop.scm --size 80x24`。
+    交互再验证一次：`C-x C-f` 或 `M-x` 输入（或粘贴）超过 80% 窗宽的长输入，观察提示行换行与
+    退格后恢复单行。
+  - 期望：prompt-list 断言：30 候选时高度 18、计数 `21/30`、可见窗口 `item6`…`item22`
+    （选中行高亮、按选择滚动）；0 候选高度 1 且提示行 `*/0    Pick: `，不可补全提示为
+    `!/0    Pick: `；`(set-completion-candidate-limit! 3)` 后高度 4；左列宽按可见候选
+    向上取整到 10 且会话内不缩小，右列超宽以 `…` 截断并留在 80 列内；frame 缩到
+    80×10 时高度限到 10，恢复 80×24 后回到 18；非法上限 `0` 报错包含
+    `completion candidate limit`。prompt-wrap / prompt-wrap-loop 断言：80 列帧下 `Name: ` + 80 字符换行
+    为 2 行、退格到 74 字符恢复 1 行；`Find: ` + 70 字符配合计数前缀换行为
+    `*/0    Find: ` + 67 字符与 3 字符两行；40 个 `宽` 按显示列宽（每字 2 列）换行为
+    33 + 7 且不拆宽字符；长输入 + 30 候选时高度 19（2 行提示 + 17 行候选）。
+  - 实测：
+  - 结论：
+
+- [ ] **G8 候选列表位置配置**
+
+  - 操作：
+    1. `target\release\zako.exe --eval "(list (completion-popup-position) (completion-candidate-limit))"`。
+    2. `target\release\zako.exe --eval "(set-completion-popup-position! 'bogus)"`。
+    3. `target\release\zako.exe --eval "(set-completion-candidate-limit! 0)"`。
+    4. `target\release\zako.exe --eval '(begin (set-completion-popup-position! (lambda (state) (list 0 0 20 2))) (completion-popup-rect (make-completion-state "P: " (completion-static-provider (completion-items-from-strings (list "a"))) "" #t)))'`。
+    5. `target\release\zako.exe --eval '(begin (set-completion-popup-position! (lambda (state) #f)) (completion-popup-rect (make-completion-state "P: " (completion-static-provider (completion-items-from-strings (list "a"))) "" #t)))'`。
+    6. 在用户 init 写 `(set-completion-popup-position! 'at-point)` 后重启，`M-x` 输入
+       `split` 按 `Tab`；再换成 `'above-minibuffer` 重复；按 `C-g` 退出。
+    可选无终端断言：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\completion\popup-position.scm --size 80x24`
+    （退出码 0）。
+  - 期望：1 输出 `(below-prompt 17)`；2 的 stderr 输出 `zako: unknown completion popup position: bogus`
+    且退出码 1；3 的 stderr 输出 `zako: completion candidate limit must be a positive integer: 0`
+    且退出码 1；4 输出 `(0 0 20 2)`；5 输出 `#false`；6 中 `at-point` 在 point 附近的
+    40 列浮窗显示单列候选（优先 point 行下方，放不下移到上方），`above-minibuffer` 在
+    minibuffer 上方占满 frame 宽，二者都最多 8 行、不新建分屏，提示行仍显示计数，`C-g`
+    后浮窗和 `*Completions*` 消失。popup-position 断言：默认 below-prompt 候选区
+    `(0 7 80 17)`（80×24）；at-point 候选区 `(3 1 40 2)`；above-minibuffer `(0 21 80 2)`；
+    自定义 rect `(0 0 20 2)` 生效，越界 rect 被 clamp 到 minibuffer 上方，过宽/过高的
+    rect 返回 `#f`；frame 仅 1 行高时 `at-point` 与 `above-minibuffer` 都返回 `#f` 且
+    不弹浮窗；非法位置符号在设置时报错。
+  - 实测：
+  - 结论：
+
+- [ ] **G9 buffer 补全（`C-x b`）**
+
+  - 操作：新建两个名字以 `al` 开头的 buffer（例如 `alpha`、`alpine`，可用
+    `M-x switch-to-buffer` 或 `C-x C-f` 打开两个文件）；按 `C-x b`，输入 `al`，按
+    `Down`，观察候选列表；按 `Enter` 切换。再按 `C-x b` 直接 `Enter`。再试 `C-x b`
+    输入 `lph` 后按 `Down`，观察子串回退过滤。可选无终端断言：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\minibuffer\completion-interaction.scm --size 80x24`
+    （退出码 0）。
+  - 期望：输入 `al` 后按 `Down` 打开候选列表，提示行为 `1/2    Switch to buffer: alpha`
+    （若没有其他匹配 `al` 的 buffer；`alpha` 为列表首项时），下方列出 `alpha`、`alpine`
+    两行，选中行整行高亮；`Enter` 切到选中 buffer 并回显 `Switched to alpha`；
+    `C-x b` 后直接 `Enter`（空输入）回显 `Cancelled`，留在原 buffer；输入 `lph` 后按 `Down` 打开候选列表：没有
+    前缀匹配，回退子串匹配列出 `alpha`。
+  - 实测：
+  - 结论：
+
+- [ ] **G10 imenu（`M-g i`）**
+
+  - 操作：需要可用的 `steel-language-server`（K 组条件）。打开一个含符号的 `.scm`
+    文件，等 LSP 启动（`M-x lsp-status` 回显 `LSP: running`），把光标放在某行后按
+    `M-g i`；在 `*Imenu*` 里按 `n`、`p`、`g`，然后 `Enter` 跳转，再按 `M-g i` 重新
+    打开后按 `q`。最后在 `*scratch*` 按 `M-g i`。可选无终端断言（需要 Python
+    跑 fake LSP）：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\imenu\outline.scm --size 80x24`
+    与 `... --load lisp\tests\imenu\errors.scm --size 80x24`（退出码 0）。
+  - 期望：先在当前选中的 window 中打开只读 `*Imenu*`（mode line `Imenu`，不新增分屏、
+    不改分屏布局），每行 `(两个空格 × 深度)name  kind`，回显 `Imenu: N symbol(s)`；
+    `n`/`p`（或 `Down`/`Up`）在符号行间移动，越界回显 `No next symbol` /
+    `No previous symbol`；`g` 刷新并保留当前行；`Enter` 回到来源 buffer 并把 point 放到
+    该符号（优先 selectionRange 起点），回显 `Imenu: <name>`；`q` 恢复打开前的
+    buffer/point/window/window-start（不改分屏布局）并回显 `Quit`。`*scratch*` 按
+    `M-g i` 回显 `Imenu: no language server`，不创建 `*Imenu*`。`errors.scm` 还断言
+    `Imenu: no language server`、`Imenu: server does not support textDocument/documentSymbol`、
+    `Imenu: no symbols`、超时与请求错误文案。
+  - 实测：
+  - 结论：
+
+- [ ] **G11 浮窗（候选浮窗与 `*Completions*`）**
+
+  - 操作：在用户 init 中设 `(set-completion-popup-position! 'at-point)` 后启动；在
+    文件里输入几行文本把 point 放在中间行，按 `M-x` 输入 `split` 按 `Tab` 打开候选；
+    再按 `C-g`。把位置改成 `'above-minibuffer` 重复；再把位置设为
+    `(set-completion-popup-position! (lambda (state) #f))` 后重复（应不弹窗）。可选无终端断言：
+    `target\release\zako.exe --load lisp\tests\harness.scm --load lisp\tests\completion\float-popup.scm --size 80x24`、
+    `... --load lisp\tests\completion\popup-position.scm --size 80x24`、
+    `... --load lisp\tests\display\float-window.scm --size 80x24`（退出码均 0）。
+  - 期望：候选显示在叠于分屏之上的浮窗里（共享只读 `*Completions*`，单列
+    `label  kind  detail`，最多 8 行），不新建分屏、不抢焦点、不出现在 `window-list`；
+    `at-point` 为 40 列浮窗并优先在 point 行下方，`above-minibuffer` 占满 frame 宽贴在
+    minibuffer 上方；提示行仍在 minibuffer 且显示计数，浮窗不会遮住它；`C-g` 后浮窗与
+    `*Completions*` 消失、原 buffer/point/选中 window/分屏布局不变。自定义 rect 函数返回
+    `#f` 时不弹窗且不报错。float-window 脚本断言浮窗只接受共享 buffer、不可选中、
+    不在 `window-list`、z 大者覆盖 z 小者、resize/minibuffer 变高时 clamp 到内容区、
+    关闭后 tiled 布局不变；float-popup 断言 at-point 浮窗为
+    `float 1 4:2 40x3 z 100 "*Completions*"`、选中行高亮、滚动和关闭恢复；
+    popup-position 断言 above-minibuffer 浮窗为 `float 1 1:22 80x2 z 100 "*Completions*"`
+    且不越过 minibuffer 顶行，空间不足时不弹。
   - 实测：
   - 结论：
 
