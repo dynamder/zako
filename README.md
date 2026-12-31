@@ -33,8 +33,9 @@ The following functionality is usable today:
   markers and overlays, region highlighting, and UTF-8/UTF-16/GBK file handling that
   preserves BOMs and line endings.
 - Literal and regexp isearch, query-replace, a multi-entry kill ring, `scm-mode`,
-  tree-sitter highlighting and indentation, folding, editable virtual content, and LSP
-  diagnostics, go-to-definition, hover, workspace edits, and the `M-g i` imenu outline.
+  tree-sitter highlighting and indentation, folding, editable virtual content, LSP
+  diagnostics, go-to-definition, hover, workspace edits, the `M-g i` imenu outline, and
+  a dired-like directory editor (`dish`, `C-x d`).
 - Headless CLI, batch, eval, and query modes, plus an experimental single-session daemon
   shared by a TUI and eval-only CLI clients.
 
@@ -157,6 +158,9 @@ Add `--offline` to any xtask command when building without network access.
 - **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
   Emacs-style per-match keys, literal case preservation, `\&`/`\N` expansion, and
   one undo group per replacement session.
+- **Dish** — a dired-like directory editor (`C-x d`, also used by `find-file` on a
+  directory) with file metadata, marks and deletion flags, batch copy/rename/delete,
+  directory creation, sorting, refresh, and a navigation/return stack.
 - **Windows and modes** — splits, a general completion framework (providers,
   prefix/substring filtering, common prefix, selection cycling, accept/cancel,
   history, and a swappable candidate-list carrier) used by commands, buffers, file
@@ -238,8 +242,8 @@ Environment variables:
 ## Key bindings
 
 Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps its own map
-(`isearch.scm`, `query-replace.scm`, `minibuffer.scm`, `doc.scm`, and scm-mode in
-`scm.scm`), so edit the file that owns the binding.
+(`isearch.scm`, `query-replace.scm`, `minibuffer.scm`, `doc.scm`, `dish.scm`, and
+scm-mode in `scm.scm`), so edit the file that owns the binding.
 
 | Key | Command |
 |---|---|
@@ -249,6 +253,7 @@ Common bindings. Global keys live in `lisp/core/init.scm`; each feature keeps it
 | `C-x C-f` / `C-x C-s` / `C-x C-w` / `C-x i` | open / save / save as / insert file |
 | `C-x C-c` | save and exit; discarding unsaved buffers needs confirmation (`F10`, `Ctrl-Q`: press twice to force quit) |
 | `C-x b` / `C-x k` | switch / kill buffer |
+| `C-x d` | open the Dish directory listing (`m` mark, `d` flag delete, `x` delete, `C` copy, `R` rename, `+` mkdir) |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | split / select / delete window |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme; arrow keys map to motion |
 | `C-v` / `M-v` / `M-<` / `M->` / `C-l` | page / buffer start or end / recenter current line (cycles middle, top, bottom) |
@@ -362,7 +367,7 @@ chapters on design, architecture, testing, and collaboration. The source is
   [Scheme API](docs/reference-scheme-api.md)
 - Feature guides: [search](docs/isearch.md), [replace](docs/query-replace.md),
   [kill ring](docs/kill-ring.md), [virtual content](docs/virtual-content.md),
-  [scm-mode](docs/scheme-mode.md)
+  [dish](docs/dish.md), [scm-mode](docs/scheme-mode.md)
 - Architecture and internals: [design](docs/design.md),
   [architecture](docs/architecture.md),
   [language architecture](docs/language-architecture.md),

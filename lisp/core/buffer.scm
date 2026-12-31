@@ -95,7 +95,7 @@
 
 (provide
   beginning-of-line-position buffer-char-at buffer-edit-mode buffer-file-name
-  buffer-list buffer-modified? buffer-name buffer-names buffer-protection-message
+  buffer-line buffer-list buffer-modified? buffer-name buffer-names buffer-protection-message
   buffer-read-only? buffer-size buffer-source-writable? buffer-substring buffer-text
   buffer-virtual-writable?
   char-line current-buffer current-line-index delete-region find-buffer
