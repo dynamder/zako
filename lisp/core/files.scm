@@ -99,5 +99,6 @@
   basename copy-path default-directory delete-path dirname directory-files
   expand-file-name file-directory? file-exists? file-path-candidates
   file-path-completion-provider file-stat insert-file-contents load-scheme-file
-  make-directory normalize-path path-join rename-path save-buffer-to-file
+  make-directory normalize-path path-completion-separator path-join rename-path
+  save-buffer-to-file
   save-current-buffer stale-file-error? visit-file)

@@ -201,6 +201,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 - `(copy-path source target)`：复制文件或递归复制目录（跟随符号链接）；拒绝把目录复制进自身。
 - `(basename path)` / `(dirname path)`：返回文件名/父目录字符串；无法取得时返回 `""`。
 - `(file-path-completion-provider)` / `(file-path-candidates input)`：文件路径补全 provider；拆分输入的目录与基名后用 `expand-file-name`/`directory-files` 列出目录项，返回 item 列表，目录候选带尾部 `/`，目录不存在时返回空列表。
+- `(path-completion-separator directory)`：`directory` 含 `\` 时返回 `\`，否则返回 `/`；路径补全与 Dish 提示用它构造与候选标签一致的结尾分隔符。
 
 ### 访问、保存与插入
 
@@ -485,6 +486,7 @@ Buffer-local 读取器：`(dish-directory)`（规范化绝对路径）、`(dish-
 | 函数 | 契约 |
 |---|---|
 | `(dish-open path)` | 规范化路径，打开/复用该目录的共享 Dish buffer，切到它并刷新列表，回显 `Dish: <dir>`，返回 buffer id；不是目录时抛 `Not a directory: ...`。打开来源记录在 buffer-local 返回目标中以供 `dish-quit`。 |
+| `(dish-read-directory initial)` | 用 `completing-read-provider` 与文件路径候选读目录；初值为 `initial` 规范化并补上结尾分隔符的绝对路径；返回输入或选中的路径字符串，`C-g` 抛 `Quit`。 |
 | `(dish-buffer?)` | 当前 buffer 是否 `dish-mode`。 |
 | `(dish-current-entry)` / `(dish-entry-path name-or-entry)` | 当前行条目向量或 `#f`；条目在当前目录中的路径。 |
 | `(dish-entry-name e)` / `(dish-entry-directory? e)` / `(dish-entry-symlink? e)` / `(dish-entry-size e)` / `(dish-entry-mtime e)` / `(dish-entry-mode e)` | 条目向量字段访问器。 |
@@ -505,7 +507,7 @@ Buffer-local 读取器：`(dish-directory)`（规范化绝对路径）、`(dish-
 | `(dish-sort-cycle)` | 按 `name -> time -> size -> name` 切换排序、重排列表并回显 `Sort: <key>`。 |
 | `(dish-copy-filename-as-kill)` | 把当前条目名加入 kill ring，回显 `Killed <name>`。 |
 
-交互包装 `dish-interactive`、`dish-delete-flagged-interactive`、
+交互包装 `dish-interactive`（经 `dish-read-directory` 读目录）、`dish-delete-flagged-interactive`、
 `dish-delete-current-interactive`、`dish-copy-current-interactive`、
 `dish-rename-current-interactive`、`dish-create-directory-interactive` 负责
 minibuffer 提示与 `(y or n)` 确认；对应命令为 `dish`、`dish-delete-flagged`、

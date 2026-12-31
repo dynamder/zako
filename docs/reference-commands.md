@@ -427,7 +427,7 @@
 
 | 命令 | 默认键位 | 交互/提示 | 行为 |
 |---|---|---|---|
-| `dish` | 全局 `C-x d` | 是：minibuffer `"Dish directory: "` | 规范化目录路径并打开/复用 Dish buffer，刷新列表、切到该 buffer 并回显 `Dish: <dir>`；空输入取消。`find-file` 遇到目录也转到这里。 |
+| `dish` | 全局 `C-x d` | 是：completing-read-provider `"Dish directory: "` + 文件路径候选 | 规范化目录路径并打开/复用 Dish buffer，刷新列表、切到该 buffer 并回显 `Dish: <dir>`；空输入取消。`find-file` 遇到目录也转到这里。 |
 | `dish-open-entry` | dish `Enter`、`f` | 否 | 打开当前行文件（`visit-file` + `set-auto-mode`，回显 `Opened <buffer>`）或进入目录（`dish-open`）；头部行回显 `No file on this line`。 |
 | `dish-up-directory` | dish `^` | 否 | 打开父目录；到根目录回显 `At root directory`。 |
 | `dish-refresh` | dish `g` | 否 | 重新读取当前目录并刷新列表，保留当前条目，回显 `Refreshed <dir>`。 |

@@ -6,8 +6,9 @@ Dish 是 Emacs dired 的轻量类似物：把目录内容列进只读 buffer，�
 
 ## 1. 打开与关闭
 
-- `C-x d`（`dish` 命令）：读 `"Dish directory: "`，初值为会话 cwd；输入目录后打开。
-  空输入回显 `Cancelled`。
+- `C-x d`（`dish` 命令）：用 `completing-read-provider` 与文件路径候选读
+  `"Dish directory: "`，初值为会话 cwd（规范化并补上平台结尾分隔符，Tab 补全目录项）；
+  输入目录后打开。空输入回显 `Cancelled`，`C-g` 取消并回显 `Quit`。
 - `find-file` 在目标路径是目录时自动转到 Dish，不再把目录当文件读取。
 - 每个规范化后的绝对目录对应一个共享 buffer（buffer 名就是该目录路径）；再次打开
   同一目录会复用并刷新它。
@@ -119,6 +120,7 @@ D drwxr-xr-x        -  2026-12-17 23:55  sub/
 | 函数 | 契约 |
 |---|---|
 | `(dish-open path)` | 规范化路径并打开/复用 Dish buffer，返回 buffer id；不是目录时报 `Not a directory: ...`；回显 `Dish: <dir>`。 |
+| `(dish-read-directory initial)` | 用 `completing-read-provider` 与文件路径候选读目录；初值为 `initial` 规范化并补上结尾分隔符的绝对路径；返回输入或选中的路径字符串，`C-g` 抛 `Quit`。 |
 | `(dish-buffer?)` | 当前 buffer 是否为 `dish-mode`。 |
 | `(dish-open-entry)` | 打开当前行文件或目录；目录交给 `dish-open`，文件走 `visit-file` + `set-auto-mode`。 |
 | `(dish-up-directory)` | 打开父目录；根目录或非 Dish buffer 时回显并返回 `#f`。 |
@@ -137,7 +139,7 @@ D drwxr-xr-x        -  2026-12-17 23:55  sub/
 | `(dish-sort-cycle)` | 切换排序并返回新排序符号。 |
 | `(dish-copy-filename-as-kill)` | 把当前条目名加入 kill ring，回显 `Killed <name>`；返回条目名。 |
 
-交互包装为 `dish-interactive`、`dish-delete-flagged-interactive`、
+交互包装为 `dish-interactive`（经 `dish-read-directory` 读目录）、`dish-delete-flagged-interactive`、
 `dish-delete-current-interactive`、`dish-copy-current-interactive`、
 `dish-rename-current-interactive`、`dish-create-directory-interactive`，分别注册为命令
 `dish`、`dish-delete-flagged`、`dish-delete-current`、`dish-copy-current`、
@@ -164,4 +166,5 @@ Buffer-local 读取器：`(dish-directory)`（规范化绝对路径）、`(dish-
 
 - 交互：启动 TUI 后按 `C-x d`，直接 Enter 打开当前目录。
 - 非交互演示：`target/debug/zako.exe --batch lisp/demo/dish.scm --dump-frame=text`
-  会把当前目录渲染成一帧 Dish 列表。
+  会把当前目录渲染成一帧 Dish 列表：标记首个条目、按时间排序、mode line 显示
+  `Dish`，并回显 `Dish demo: first entry marked, sorted by time`。

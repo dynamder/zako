@@ -9,6 +9,7 @@
 (require "files.scm")
 (require "modes.scm")
 (require "minibuffer.scm")
+(require "completion.scm")
 (require "kill-ring.scm")
 
 (define-buffer-local dish-directory #f)
@@ -37,7 +38,7 @@
 (define (dish-display-directory directory)
   (if (dish-trailing-separator? directory)
       directory
-      (string-append directory "/")))
+      (string-append directory (path-completion-separator directory))))
 
 (define (dish-pad-left text width)
   (let ((missing (- width (string-length text))))
@@ -313,8 +314,14 @@
           (message (string-append "Dish: " directory))
           buffer))))
 
+(define (dish-read-directory initial)
+  (completing-read-provider
+    "Dish directory: "
+    (dish-display-directory (dish-normalize-directory initial))
+    (file-path-completion-provider)))
+
 (define (dish-interactive)
-  (let ((path (read-from-minibuffer "Dish directory: " (default-directory))))
+  (let ((path (dish-read-directory (default-directory))))
     (if (string=? path "")
         (message "Cancelled")
         (dish-open path))))
@@ -774,7 +781,7 @@
   dish-entries dish-entry-directory? dish-entry-mode dish-entry-mtime
   dish-entry-name dish-entry-path dish-entry-size dish-entry-symlink?
   dish-flag-delete dish-interactive dish-mark dish-marked-entries dish-marks
-  dish-mode dish-open dish-open-entry dish-quit dish-refresh
+  dish-mode dish-open dish-open-entry dish-quit dish-read-directory dish-refresh
   dish-rename-current-interactive dish-rename-entry dish-rename-marked
   dish-rename-names dish-sort dish-sort-cycle dish-toggle-marks dish-unmark
   dish-unmark-all dish-unmark-backward dish-up-directory)
