@@ -12,12 +12,15 @@
 | TUI | `crates/zako/tests/tui/` | daemon + 真 PTY：挂载、CLI eval 推送、键盘/提示符/分屏、整屏快照、退出恢复 |
 | 人工 | TUI | IME、鼠标捕获、拖拽 resize、手感 |
 
-**命令级测试不模拟按键。** 命令就是函数，测试直接调用它并传参数。按键只是快捷方式，
-由 `keymap.scm` 用 `lookup-key-exact` 断言绑定。
+**命令语义仍由直接调用业务函数覆盖。** 命令就是函数，测试直接调用它并传参数；按键
+只是快捷方式，由 `keymap.scm` 用 `lookup-key-exact` 断言绑定。
 
-TUI 端到端是唯一例外：它经 PTY 注入少量按键（字符、`C-q`、`C-x C-f`、`C-g`、
-`C-x 3`），专门验证终端解码、keymap、命令和 paint 串起来的结果；命令语义本身仍由
-`lisp/tests/<feature>/` 脚本覆盖。其余 TUI 用例的输入仍通过 CLI eval 驱动。
+驱动 prompt/补全循环的脚本是例外：它们可以重绑 `%next-event` 喂入少量有界的按键
+事件，但必须在结束时恢复原绑定。
+
+TUI 端到端同样经 PTY 注入少量按键（字符、`C-q`、`C-x C-f`、`C-g`、`C-x 3`），
+专门验证终端解码、keymap、命令和 paint 串起来的结果；其余 TUI 用例的输入仍通过
+CLI eval 驱动。
 
 ## 1. 命令 API
 
