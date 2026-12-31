@@ -5,6 +5,7 @@
 (require "util.scm")
 (require "messages.scm")
 (require "window.scm")
+(require "hooks.scm")
 
 ;; topic symbol -> (lambda (payload) ...)
 (define *async-handlers* '())
@@ -61,18 +62,20 @@
                 (end-eval token)))
             #f)))
     (lambda ()
-      (let loop ((event (%next-event)))
-        (if (string=? (vector-ref event 0) "async")
-            (let ((topic (vector-ref event 1))
-                  (payload (vector-ref event 2)))
-              (if (string=? topic "zako-client/eval")
-                  (run-client-eval! payload)
-                  (dispatch-async! topic payload))
-              ;; Async work can change the buffer; refresh before the next check
-              ;; or commit sees the cached mode-line text.
-              (refresh-modelines)
-              (loop (%next-event)))
-            event)))))
+      (let loop ()
+        (run-hooks 'before-event-hook)
+        (let ((event (%next-event)))
+          (if (string=? (vector-ref event 0) "async")
+              (let ((topic (vector-ref event 1))
+                    (payload (vector-ref event 2)))
+                (if (string=? topic "zako-client/eval")
+                    (run-client-eval! payload)
+                    (dispatch-async! topic payload))
+                ;; Async work can change the buffer; refresh before the next check
+                ;; or commit sees the cached mode-line text.
+                (refresh-modelines)
+                (loop))
+              event))))))
 
 (define (key-triggers-command? event)
   (not (string=? (vector-ref event 2) "release")))

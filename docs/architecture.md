@@ -46,6 +46,7 @@ UI（TUI / CLI）不是编辑器，而是**消息源 + 视图**；同一个会�
 | buffer / window / frame | 存储、原子修改、几何 | 命令、默认值、错误文案 |
 | 显示 | 几何、裁剪、face 解析 | mode-line 文本、severity→face 表 |
 | 任务 | 线程、Condvar、结果枚举、中断标志 | 何时 spawn、await、完成后的动作 |
+| 进程 | 子进程、管道读取、输出上限、进程树终止、事件投递 | 何时启动、如何解释输出、kill/清理策略 |
 | LSP（扩展） | 进程、JSON-RPC、请求参数构造 | 何时启动、结果怎么用 |
 | 状态观测 | 无（协议不传状态文档） | `(zako-state)` 的文档形状，CLI 用 eval 读取 |
 | 消息 | transport、队列、client 注册 | 消息语义的使用者 |
@@ -84,9 +85,13 @@ ClientMessage ──▶ update (Scheme, owner thread)
 ```
 
 - **Model** 是 `zako_core::Editor`：buffers、windows、frame、faces、display options，
-  以及 `chrome`（minibuffer/echo 的可观测投影）。只有一个锁。slotmap 与
+  以及 `chrome`（echo/title 的可观测投影）。只有一个锁。slotmap 与
   selected frame 是私有状态，外部只能通过访问器读写；buffer point / window start
-  由方法维护不变量（不允许越界或悬垂窗口）。
+  由方法维护不变量（不允许越界或悬垂窗口）。帧由二分 split tree 的 tiled leaf、
+  独立的 floating 窗口列表与底部 minibuffer window 组成；minibuffer window 是一个
+  真正的 window，显示内部 `*minibuffer*` buffer，不进 split tree、不参与
+  `assign_rects`，不能被选中/删除/换 buffer。floating 窗口的显式矩形与 z 由 Scheme
+  通过原语管理，`assign_rects` 只写 tiled leaf，不触碰 floating 与 minibuffer 矩形。
 - **Update** 是 `lisp/core` 的命令循环与事件处理，运行在 owner 线程。
 - **finalize** 是 view 之前最后的归一化阶段；垂直窗口起点在 update 期间由
   `%set-buffer-point!` 同步，finalize 仍负责水平滚动与兜底。
@@ -102,8 +107,8 @@ ClientMessage ──▶ update (Scheme, owner thread)
 | 不可变 Model / 持久化数据结构 | 单写者 + 单调 `committed_version` 已提供快照语义 |
 | 拍平嵌套输入循环 | `read-from-minibuffer` 是嵌在命令调用栈里的 modal 循环；拍平要求给所有会 prompt 的命令写 continuation，v0 不值得 |
 
-嵌套循环是**受控例外**：prompt/input 写入 `Editor.chrome`，因此可被外部观测；
-调用栈本身不可见、不可恢复。
+嵌套循环是**受控例外**：prompt/input 写入 minibuffer window 显示的 buffer，因此
+可被外部观测；调用栈本身不可见、不可恢复。
 
 ### 2.3 渲染节拍
 
@@ -138,7 +143,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 
 ### 3.3 任务
 
-耗时工作（LSP 请求、未来的 IO）跑在 Rust 线程上，Scheme 只拿 id：
+耗时工作（LSP 请求、进程）跑在 Rust 线程上，Scheme 只拿 id：
 
 - `%task-await` 是 Emacs `accept-process-output` 语义：只等目标任务，不读键盘，
   输入留在队列里；C-g 可中止。
@@ -149,6 +154,7 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
   不带 owner 范围。
 - 任务记录发起时的 viewer；其他 client 看不到、不能 await/cancel/take 其结果。
 - 任务结果在 Rust 里是封闭枚举，转成 Scheme 向量；不存 `SteelVal`。
+- 通用进程机制也在 `zako-lisp`：`%process-start` 返回发起 viewer 拥有的句柄，stdout/stderr/exit 通过带 owner 的异步事件（`zako-process/stdout`、`zako-process/stderr`、`zako-process/exit`）投递，每个流有 1 MiB 上限；`%process-write`/`%process-kill`/`%process-list` 按同一 viewer 过滤，`kill` 终止进程树，会话退出清理剩余进程。`%task-spawn-process` 把有限输出命令封装成 kind 为 `"process"` 的任务，结果枚举为 `Process { exit_code, stdout, stderr }`；取消任务会终止子进程。
 - 未知或已取走的任务 id 在 `%task-await` / `%task-take-result` / `%task-cancel` 都报
   `no such task`；仍在运行的任务 `%task-take-result` 返回 `#()`。对已完成或已取消的任务
   再次 `%task-cancel` 是幂等的，保留已有结果；运行中的任务取消后结果为 `cancelled`。
@@ -160,13 +166,13 @@ TUI 不再接触 `Editor`，也不依赖 `zako-lisp`；进程内与跨进程使�
 ```rust
 fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
 fn load(&self, engine: &mut Engine, core_dir: &Path) -> Result<(), String>;
-fn poll(&self, editor: &mut Editor);
+fn poll(&self, editor: &mut Editor) -> bool;
 fn status(&self) -> Option<String>;
 ```
 
 - `register` 在 core 之前注册 native；
 - `load` 在 core 之后加载扩展自己的 Scheme 层，失败只在 echo area 报错，不阻止会话；
-- `poll` 只在 `%next-event` 的事件边界调用，`view`/`commit` 不碰 I/O；
+- `poll` 只在 `%next-event` 的事件边界（含空闲 tick）与 `%redisplay` 调用，返回是否改变了可见模型以便提交新帧；`view`/`commit` 不碰 I/O；
 - `status` 供 `(zako-state)` 一类通用观测使用。
 
 LSP 是第一个实现，位于 `zako-lsp-host`；它注册 `%lsp-*`、加载
@@ -180,6 +186,28 @@ buffer。完整的扩展框架（多服务依赖、热重载、权限边界）�
 canonical frame size 是会话属性：TUI 收到终端 resize 后发送 `InputEvent::Resize`，
 Scheme 调 `%resize-frame!` 更新 frame；`relayout` 与 `finalize` 的
 `ensure_point_visible` 使用同一尺寸，并在 relayout 后同步选中窗口的垂直起点。
+底部 minibuffer window 的高度默认 1，可由 Scheme 用 `%set-minibuffer-height!`
+配置；frame 内容区是除去 minibuffer window 所占行后的区域，`assign_rects` 只把
+tiled leaf 排进内容区，minibuffer window 固定贴底。
+`relayout` 同时把每个 floating 矩形确定性 clamp 进 frame 内容区（先限宽高，
+再限 x/y 使右/下边不越界），因此 floating 永远位于 minibuffer window 之上而不重叠；
+frame 变大时保留已 clamp 的矩形，不恢复原值。minibuffer 高度在 relayout 时按
+frame 高度 clamp，frame 变大后恢复配置值。floating 与 minibuffer 窗口都不进入
+split tree，因此重排和关闭 floating 都不影响 tiled 布局。minibuffer window 的
+最上一行是提示/echo 行，下方各行留给候选列表；候选列表默认（`below-prompt`）
+由 Scheme 写入同一个 `*minibuffer*` buffer 的提示行之后。提示行在输入点达到
+minibuffer 窗宽 80%（按显示列宽）且整行超宽时由 Scheme 显式插入换行——该规则由
+`prompt-line-layout` / `prompt-line-draw!` 单一实现，普通 minibuffer 提示与候选
+载体共用，按显示列宽而非 Emacs `(point)` 字符位置判断阈值是有意偏离（CJK 长输入
+更早换行、让输入尾部始终可见）；提示行数增加时 minibuffer 高度随之增长（受 frame
+高度限制，显示最后几行）。候选列表高度为提示行数加候选上限，有候选时只增不减，
+退出时恢复 1；0 候选只保留提示行（可能多行）。候选的换行、计数、两列、scroll/选中
+overlay 与位置策略全部由 Scheme 决定，Rust 只提供 window/buffer/overlay/float
+原语，不引入新的 chrome 概念；`%minibuffer-state` 按 `minibuffer-prompt` /
+`minibuffer` overlay 读取完整提示行（跨换行去掉插入的换行符，prompt overlay 可始于
+换行后的任意一行）。`above-minibuffer` / `at-point` 把候选放回复用 floating 窗口
+（单列最多 8 行，提示行同样遵循共享换行规则并相应收缩可用内容区），并同样以
+minibuffer window 之上为可用内容区；无候选时默认高度 1 仍是最底一行。
 `Query::Frame` 返回 `view()`，所以所有 client 看到同一个 canonical 尺寸；
 “按 client 自己的终端尺寸渲染”尚未实现，v1 不做本地滚动覆盖。
 

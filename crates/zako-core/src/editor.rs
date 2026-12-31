@@ -10,7 +10,7 @@ use slotmap::SlotMap;
 use crate::buffer::{Buffer, BufferVisibility};
 use crate::chrome::Chrome;
 use crate::error::{CoreError, Result};
-use crate::face::FaceTable;
+use crate::face::{FaceId, FaceTable};
 use crate::frame::Frame;
 use crate::ids::{BufferId, ClientId, FrameId, WindowId};
 use crate::marker::InsertionType;
@@ -28,21 +28,33 @@ pub struct Editor {
     /// Named faces; ids are what overlays and the renderer carry.
     pub faces: FaceTable,
     size: (u16, u16),
-    /// Minibuffer/echo projection written by Scheme, read by the renderer.
     pub chrome: Chrome,
+    /// Desired height of the bottom minibuffer window; relayout clamps it to
+    /// the frame height, so a later resize restores the configured value.
+    minibuffer_height: u16,
 }
+
+const MINIBUFFER_DEFAULT_HEIGHT: u16 = 1;
 
 impl Editor {
     pub fn new(size: (u16, u16)) -> Self {
         let mut buffers: SlotMap<BufferId, Buffer> = SlotMap::with_key();
         let scratch = buffers.insert(Buffer::new("*scratch*"));
+        let mut minibuffer = Buffer::new("*minibuffer*");
+        minibuffer.visibility = BufferVisibility::Internal;
+        let minibuffer_buffer = buffers.insert(minibuffer);
 
         let mut windows: SlotMap<WindowId, Window> = SlotMap::with_key();
-        let area = frame_area(size);
+        let area = content_area(size, MINIBUFFER_DEFAULT_HEIGHT);
         let window = windows.insert(Window::new(scratch, area));
+        let minibuffer_rect = Rect::new(0, area.h, size.0, MINIBUFFER_DEFAULT_HEIGHT.min(size.1));
+        let minibuffer_window =
+            windows.insert(Window::new_minibuffer(minibuffer_buffer, minibuffer_rect));
 
         let mut frames: SlotMap<FrameId, Frame> = SlotMap::with_key();
-        let frame = frames.insert(Frame::new(window));
+        let mut frame = Frame::new(window);
+        frame.set_minibuffer(minibuffer_window);
+        let frame = frames.insert(frame);
 
         let mut editor = Self {
             buffers,
@@ -53,6 +65,7 @@ impl Editor {
             faces: FaceTable::default(),
             size,
             chrome: Chrome::default(),
+            minibuffer_height: MINIBUFFER_DEFAULT_HEIGHT,
         };
         editor.relayout();
         editor
@@ -73,6 +86,158 @@ impl Editor {
 
     pub fn window_count(&self) -> usize {
         self.windows.len()
+    }
+
+    pub fn minibuffer_window_id(&self) -> WindowId {
+        self.selected_frame()
+            .minibuffer()
+            .expect("frame must have a minibuffer window")
+    }
+
+    pub fn minibuffer_window(&self) -> &Window {
+        let id = self.minibuffer_window_id();
+        self.windows.get(id).expect("minibuffer window must exist")
+    }
+
+    pub fn minibuffer_buffer_id(&self) -> BufferId {
+        self.minibuffer_window().buffer()
+    }
+
+    pub fn minibuffer_height(&self) -> u16 {
+        self.minibuffer_window().rect().h
+    }
+
+    pub fn minibuffer_active(&self) -> bool {
+        self.minibuffer_window().minibuffer_active()
+    }
+
+    pub fn minibuffer_content(&self) -> Result<String> {
+        Ok(self.buffer(self.minibuffer_buffer_id())?.text())
+    }
+
+    pub fn minibuffer_state(&self) -> Result<Option<(String, String)>> {
+        if !self.minibuffer_active() {
+            return Ok(None);
+        }
+        let buffer = self.buffer(self.minibuffer_buffer_id())?;
+        let end = buffer.end();
+        let (line_start, line_end) = buffer.line_bounds(0);
+        let overlays = buffer.overlays.items();
+        let prompt = overlays
+            .iter()
+            .filter(|overlay| overlay.face == FaceId::MINIBUFFER_PROMPT.0)
+            .map(|overlay| (overlay.start.min(end), overlay.end.min(end)))
+            .max_by_key(|(_, end)| *end)
+            .unwrap_or((line_start, line_start));
+        let input_end = overlays
+            .iter()
+            .filter(|overlay| {
+                overlay.face == FaceId::MINIBUFFER.0
+                    && overlay.start <= prompt.0
+                    && overlay.end >= prompt.1
+            })
+            .map(|overlay| overlay.end.min(end))
+            .max()
+            .unwrap_or(line_end)
+            .max(prompt.1);
+        let rope = buffer.rope();
+        let clean = |start: CharPos, finish: CharPos| -> String {
+            rope.slice(start.get()..finish.get())
+                .chars()
+                .filter(|character| *character != '\n' && *character != '\r')
+                .collect()
+        };
+        Ok(Some((
+            clean(prompt.0, prompt.1),
+            clean(prompt.1, input_end),
+        )))
+    }
+
+    pub fn set_minibuffer_height(&mut self, height: u16) -> Result<()> {
+        if height == 0 || height > self.size.1 {
+            return Err(CoreError::MinibufferHeight {
+                height,
+                frame_height: self.size.1,
+            });
+        }
+        self.minibuffer_height = height;
+        self.relayout();
+        Ok(())
+    }
+
+    fn content_area(&self) -> Rect {
+        content_area(self.size, self.minibuffer_height.min(self.size.1))
+    }
+
+    pub fn set_minibuffer_content(&mut self, text: &str) -> Result<()> {
+        let buffer_id = self.minibuffer_buffer_id();
+        let window_id = self.minibuffer_window_id();
+        {
+            let buffer = self.buffer_mut(buffer_id)?;
+            buffer.set_text(text)?;
+            let end = buffer.end();
+            buffer.set_point(end);
+        }
+        if let Some(window) = self.windows.get_mut(window_id) {
+            window.reset_view();
+            window.set_minibuffer_active(!text.is_empty());
+        }
+        Ok(())
+    }
+
+    pub fn set_minibuffer_active(&mut self, active: bool) {
+        let window_id = self.minibuffer_window_id();
+        if let Some(window) = self.windows.get_mut(window_id) {
+            window.set_minibuffer_active(active);
+        }
+    }
+
+    fn paint_minibuffer_faces(&mut self, prompt_chars: usize, total_chars: usize) -> Result<()> {
+        let buffer_id = self.minibuffer_buffer_id();
+        let buffer = self.buffer_mut(buffer_id)?;
+        buffer.overlays.clear();
+        if total_chars > 0 {
+            buffer.overlays.add(
+                CharPos::ZERO,
+                CharPos::new(total_chars),
+                FaceId::MINIBUFFER.0,
+            );
+        }
+        if prompt_chars > 0 {
+            buffer.overlays.add(
+                CharPos::ZERO,
+                CharPos::new(prompt_chars.min(total_chars)),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        Ok(())
+    }
+
+    /// Compatibility path for `%set-minibuffer!`: show `prompt + input` in the
+    /// minibuffer buffer with prompt styling and mark the window active.
+    pub fn show_minibuffer(&mut self, prompt: &str, input: &str) -> Result<()> {
+        let text = format!("{prompt}{input}");
+        let prompt_chars = prompt.chars().count();
+        let total_chars = text.chars().count();
+        self.set_minibuffer_content(&text)?;
+        self.paint_minibuffer_faces(prompt_chars, total_chars)?;
+        self.set_minibuffer_active(true);
+        Ok(())
+    }
+
+    pub fn hide_minibuffer(&mut self) -> Result<()> {
+        let buffer_id = self.minibuffer_buffer_id();
+        let window_id = self.minibuffer_window_id();
+        {
+            let buffer = self.buffer_mut(buffer_id)?;
+            buffer.set_text("")?;
+            buffer.set_point(CharPos::ZERO);
+        }
+        if let Some(window) = self.windows.get_mut(window_id) {
+            window.reset_view();
+            window.set_minibuffer_active(false);
+        }
+        Ok(())
     }
 
     pub fn has_buffer(&self, id: BufferId) -> bool {
@@ -113,11 +278,29 @@ impl Editor {
 
     pub fn relayout(&mut self) {
         self.materialize_window_starts();
-        let area = frame_area(self.size);
+        let area = self.content_area();
+        let height = self.minibuffer_height.min(self.size.1);
+        let minibuffer = self.selected_frame().minibuffer();
+        if let Some(id) = minibuffer
+            && let Some(window) = self.windows.get_mut(id)
+        {
+            window.set_rect(Rect::new(0, area.h, self.size.0, height));
+        }
         let root = self.frames[self.selected_frame].root.clone();
         root.assign_rects(area, &mut self.windows);
+        self.clamp_floating(area);
         let selected = self.selected_window_id();
         self.follow_point(selected);
+    }
+
+    fn clamp_floating(&mut self, area: Rect) {
+        let floating: Vec<WindowId> = self.selected_frame().floating().to_vec();
+        for window in floating {
+            if let Some(window) = self.windows.get_mut(window) {
+                let rect = clamp_rect(window.rect(), area);
+                window.set_rect(rect);
+            }
+        }
     }
 
     pub fn buffer(&self, id: BufferId) -> Result<&Buffer> {
@@ -258,7 +441,7 @@ impl Editor {
     /// sees shared buffers plus its own private context.
     pub fn buffer_visible_to(&self, id: BufferId, viewer: Option<ClientId>) -> bool {
         match self.buffers.get(id).map(|buffer| buffer.visibility) {
-            Some(BufferVisibility::Shared) => true,
+            Some(BufferVisibility::Shared | BufferVisibility::Internal) => true,
             Some(BufferVisibility::Private(owner)) => viewer == Some(owner),
             None => false,
         }
@@ -377,12 +560,7 @@ impl Editor {
     /// Show `id` in the selected window. Only shared buffers qualify: the frame
     /// is shared by every client, so a private eval context must never reach it.
     pub fn focus_buffer(&mut self, id: BufferId) -> Result<()> {
-        let Some(visibility) = self.buffers.get(id).map(|buffer| buffer.visibility) else {
-            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
-        };
-        if visibility != BufferVisibility::Shared {
-            return Err(CoreError::PrivateBuffer);
-        }
+        self.require_shared_buffer(id)?;
         let selected = self.selected_window_id();
         if let Some(window) = self.windows.get_mut(selected) {
             window.set_buffer(id);
@@ -403,6 +581,13 @@ impl Editor {
     pub fn kill_buffer_for(&mut self, id: BufferId, viewer: Option<ClientId>) -> Result<()> {
         if !self.buffer_visible_to(id, viewer) {
             return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(id)));
+        }
+        if self
+            .buffers
+            .get(id)
+            .is_some_and(|buffer| buffer.visibility == BufferVisibility::Internal)
+        {
+            return Err(CoreError::InternalBuffer);
         }
         let affected: Vec<WindowId> = self
             .windows
@@ -460,6 +645,9 @@ impl Editor {
     }
 
     pub fn delete_window(&mut self, window: WindowId) -> Result<()> {
+        if self.windows.get(window).is_some_and(Window::is_minibuffer) {
+            return Err(CoreError::MinibufferNotDeletable);
+        }
         let leaves = self.selected_frame().leaves();
         if !leaves.contains(&window) {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
@@ -489,6 +677,15 @@ impl Editor {
     }
 
     pub fn select_window(&mut self, window: WindowId) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_some() {
+            return Err(CoreError::FloatingNotSelectable);
+        }
+        if target.is_minibuffer() {
+            return Err(CoreError::MinibufferNotSelectable);
+        }
         if !self.selected_frame().contains(window) {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         }
@@ -496,20 +693,80 @@ impl Editor {
         Ok(())
     }
 
+    fn require_shared_buffer(&self, buffer: BufferId) -> Result<()> {
+        match self.buffers.get(buffer).map(|buffer| buffer.visibility) {
+            Some(BufferVisibility::Shared) => Ok(()),
+            Some(_) => Err(CoreError::PrivateBuffer),
+            None => Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer))),
+        }
+    }
+
     /// Show `buffer` in `window`. Only shared buffers qualify: the frame is
     /// shared by every client, so a private eval context must never reach it.
     pub fn set_window_buffer(&mut self, window: WindowId, buffer: BufferId) -> Result<()> {
-        let Some(visibility) = self.buffers.get(buffer).map(|buffer| buffer.visibility) else {
-            return Err(CoreError::NoSuchBuffer(crate::ids::key_to_u64(buffer)));
-        };
-        if visibility != BufferVisibility::Shared {
-            return Err(CoreError::PrivateBuffer);
-        }
+        self.require_shared_buffer(buffer)?;
         let Some(w) = self.windows.get_mut(window) else {
             return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
         };
+        if w.is_minibuffer() {
+            return Err(CoreError::MinibufferBufferFixed);
+        }
         w.set_buffer(buffer);
         w.reset_view();
+        Ok(())
+    }
+
+    pub fn open_float_window(&mut self, buffer: BufferId, rect: Rect, z: u16) -> Result<WindowId> {
+        self.require_shared_buffer(buffer)?;
+        self.validate_float_rect(rect)?;
+        let window = self.windows.insert(Window::new_floating(buffer, rect, z));
+        self.selected_frame_mut().floating.push(window);
+        Ok(window)
+    }
+
+    pub fn move_float_window(&mut self, window: WindowId, rect: Rect) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_none() {
+            return Err(CoreError::WindowNotFloating);
+        }
+        self.validate_float_rect(rect)?;
+        if let Some(window) = self.windows.get_mut(window) {
+            window.set_rect(rect);
+        }
+        Ok(())
+    }
+
+    pub fn close_float_window(&mut self, window: WindowId) -> Result<()> {
+        let Some(target) = self.windows.get(window) else {
+            return Err(CoreError::NoSuchWindow(crate::ids::key_to_u64(window)));
+        };
+        if target.floating().is_none() {
+            return Err(CoreError::WindowNotFloating);
+        }
+        self.selected_frame_mut()
+            .floating
+            .retain(|floating| *floating != window);
+        self.windows.remove(window);
+        Ok(())
+    }
+
+    fn validate_float_rect(&self, rect: Rect) -> Result<()> {
+        if rect.is_empty() {
+            return Err(CoreError::EmptyFloatingRect);
+        }
+        let area = self.content_area();
+        if rect.right() > area.w || rect.bottom() > area.h {
+            return Err(CoreError::FloatingRectOutsideFrame {
+                x: rect.x,
+                y: rect.y,
+                w: rect.w,
+                h: rect.h,
+                frame_w: area.w,
+                frame_h: area.h,
+            });
+        }
         Ok(())
     }
 
@@ -651,10 +908,12 @@ impl Editor {
         let target = (buffer.char_line(start) as i64 + step).clamp(0, last_line as i64) as usize;
         let new_start = buffer.line_bounds(target).0;
         let point_line = buffer.char_line(buffer.point());
+        let point_column = buffer.char_col(buffer.point());
         let point_moved_off = point_line < target || point_line >= target + rows as usize;
+        let new_point = buffer.pos_at_grapheme_col(target, point_column);
         let _ = self.place_window_start(window, new_start);
         if point_moved_off && let Some(buffer) = self.buffers.get_mut(buffer_id) {
-            buffer.set_point(new_start);
+            buffer.set_point(new_point);
         }
         true
     }
@@ -692,8 +951,16 @@ impl Editor {
     }
 }
 
-fn frame_area(size: (u16, u16)) -> Rect {
-    Rect::new(0, 0, size.0, size.1.saturating_sub(1))
+fn content_area(size: (u16, u16), minibuffer_height: u16) -> Rect {
+    Rect::new(0, 0, size.0, size.1.saturating_sub(minibuffer_height))
+}
+
+fn clamp_rect(rect: Rect, area: Rect) -> Rect {
+    let w = rect.w.min(area.w);
+    let h = rect.h.min(area.h);
+    let x = rect.x.min(area.w.saturating_sub(w));
+    let y = rect.y.min(area.h.saturating_sub(h));
+    Rect::new(x, y, w, h)
 }
 
 fn vertical_start(buffer: &Buffer, start: CharPos, point: CharPos, rows: usize) -> CharPos {
@@ -767,12 +1034,192 @@ mod tests {
     use super::*;
 
     #[test]
-    fn starts_with_scratch_and_one_window() {
+    fn starts_with_scratch_and_minibuffer_window() {
         let editor = Editor::new((80, 24));
-        assert_eq!(editor.buffers.len(), 1);
-        assert_eq!(editor.windows.len(), 1);
+        assert_eq!(editor.buffers.len(), 2);
+        assert_eq!(editor.listed_buffer_ids().len(), 1);
+        assert_eq!(editor.windows.len(), 2);
         assert_eq!(editor.current_buffer().name, "*scratch*");
         assert_eq!(editor.selected_window().rect().h, 23);
+        assert_eq!(editor.minibuffer_height(), 1);
+        assert_eq!(editor.minibuffer_window().rect(), Rect::new(0, 23, 80, 1));
+        assert_eq!(
+            editor.minibuffer_window().buffer(),
+            editor.minibuffer_buffer_id()
+        );
+        assert!(editor.minibuffer_window().is_minibuffer());
+    }
+
+    #[test]
+    fn minibuffer_height_shrinks_content_and_clamps_floating() {
+        let mut editor = Editor::new((80, 24));
+        let tiled = editor.selected_window_id();
+        let buffer = editor.current_buffer_id();
+        let floating = editor
+            .open_float_window(buffer, Rect::new(0, 12, 10, 5), 1)
+            .unwrap();
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 80, 23)
+        );
+
+        editor.set_minibuffer_height(8).unwrap();
+        assert_eq!(editor.minibuffer_height(), 8);
+        assert_eq!(editor.minibuffer_window().rect(), Rect::new(0, 16, 80, 8));
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 80, 16)
+        );
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(0, 11, 10, 5)
+        );
+
+        let mb = editor.minibuffer_window_id();
+        assert!(matches!(
+            editor.select_window(mb),
+            Err(CoreError::MinibufferNotSelectable)
+        ));
+        assert!(matches!(
+            editor.delete_window(mb),
+            Err(CoreError::MinibufferNotDeletable)
+        ));
+        assert!(matches!(
+            editor.set_window_buffer(mb, buffer),
+            Err(CoreError::MinibufferBufferFixed)
+        ));
+        assert!(matches!(
+            editor.kill_buffer(editor.minibuffer_buffer_id()),
+            Err(CoreError::InternalBuffer)
+        ));
+        assert!(matches!(
+            editor.set_minibuffer_height(0),
+            Err(CoreError::MinibufferHeight { .. })
+        ));
+        assert!(matches!(
+            editor.set_minibuffer_height(25),
+            Err(CoreError::MinibufferHeight { .. })
+        ));
+
+        editor.set_minibuffer_height(1).unwrap();
+        assert_eq!(editor.minibuffer_height(), 1);
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 80, 23)
+        );
+        assert_eq!(editor.minibuffer_window().rect(), Rect::new(0, 23, 80, 1));
+    }
+
+    #[test]
+    fn minibuffer_buffer_tracks_prompt_input_state() {
+        let mut editor = Editor::new((80, 24));
+        assert_eq!(editor.minibuffer_state().unwrap(), None);
+        assert_eq!(editor.minibuffer_content().unwrap(), "");
+
+        editor.show_minibuffer("M-x ", "sav").unwrap();
+        assert!(editor.minibuffer_active());
+        assert_eq!(editor.minibuffer_content().unwrap(), "M-x sav");
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("M-x ".to_string(), "sav".to_string()))
+        );
+        let buffer = editor.buffer(editor.minibuffer_buffer_id()).unwrap();
+        assert_eq!(buffer.overlays.items().len(), 2);
+
+        editor.set_minibuffer_content("typed").unwrap();
+        assert!(editor.minibuffer_active());
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some((String::new(), "typed".to_string()))
+        );
+
+        editor.hide_minibuffer().unwrap();
+        assert!(!editor.minibuffer_active());
+        assert_eq!(editor.minibuffer_state().unwrap(), None);
+        assert_eq!(editor.minibuffer_content().unwrap(), "");
+    }
+
+    #[test]
+    fn minibuffer_state_ignores_candidate_lines_and_count_prefix() {
+        let mut editor = Editor::new((80, 24));
+        editor
+            .set_minibuffer_content("1/3    Pick: al\nalpha\nbeta")
+            .unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(13),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("Pick: ".to_string(), "al".to_string()))
+        );
+
+        editor.set_minibuffer_content("*/0    ").unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(7),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some((String::new(), String::new()))
+        );
+    }
+
+    #[test]
+    fn minibuffer_state_reads_prompt_after_wrapped_count_prefix() {
+        let mut editor = Editor::new((7, 24));
+        editor
+            .set_minibuffer_content("1/2    \nPick: \nalpha")
+            .unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer
+                .overlays
+                .add(CharPos::ZERO, CharPos::new(20), FaceId::MINIBUFFER.0);
+            buffer.overlays.add(
+                CharPos::new(8),
+                CharPos::new(15),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("Pick: ".to_string(), "alpha".to_string()))
+        );
+    }
+
+    #[test]
+    fn minibuffer_state_reads_wrapped_prompt_lines() {
+        let mut editor = Editor::new((80, 24));
+        let text = "1/1    LongPrompt\nRest: input";
+        editor.set_minibuffer_content(text).unwrap();
+        {
+            let buffer = editor.buffer_mut(editor.minibuffer_buffer_id()).unwrap();
+            buffer
+                .overlays
+                .add(CharPos::ZERO, CharPos::new(29), FaceId::MINIBUFFER.0);
+            buffer.overlays.add(
+                CharPos::new(7),
+                CharPos::new(24),
+                FaceId::MINIBUFFER_PROMPT.0,
+            );
+        }
+        editor.set_minibuffer_active(true);
+        assert_eq!(
+            editor.minibuffer_state().unwrap(),
+            Some(("LongPromptRest: ".to_string(), "input".to_string()))
+        );
     }
 
     #[test]
@@ -780,13 +1227,13 @@ mod tests {
         let mut editor = Editor::new((80, 24));
         let first = editor.selected_window_id();
         let second = editor.split_window(first, false).unwrap();
-        assert_eq!(editor.windows.len(), 2);
+        assert_eq!(editor.windows.len(), 3);
         assert_eq!(editor.selected_frame().leaves(), vec![first, second]);
         assert_eq!(editor.selected_window_id(), second);
         editor.other_window().unwrap();
         assert_eq!(editor.selected_window_id(), first);
         editor.delete_window(second).unwrap();
-        assert_eq!(editor.windows.len(), 1);
+        assert_eq!(editor.windows.len(), 2);
         assert_eq!(editor.selected_window_id(), first);
         assert!(editor.delete_window(first).is_err());
     }
@@ -872,7 +1319,7 @@ mod tests {
         assert_eq!(editor.current_buffer().name, "*scratch*");
         assert!(editor.has_buffer(first));
         assert!(editor.has_buffer(second));
-        assert_eq!(editor.buffer_count(), 3);
+        assert_eq!(editor.buffer_count(), 4);
     }
 
     #[test]
@@ -885,7 +1332,7 @@ mod tests {
 
         assert!(!editor.has_buffer(private));
         assert_eq!(editor.selected_window().buffer(), shared);
-        assert_eq!(editor.buffer_count(), 1);
+        assert_eq!(editor.buffer_count(), 2);
     }
 
     #[test]
@@ -941,7 +1388,7 @@ mod tests {
         editor.kill_buffer_for(shared, Some(ClientId(1))).unwrap();
 
         assert!(!editor.has_buffer(shared));
-        assert_eq!(editor.buffer_count(), 1);
+        assert_eq!(editor.buffer_count(), 2);
         assert_eq!(
             editor.selected_window().buffer(),
             editor.current_buffer_id()
@@ -1093,6 +1540,22 @@ mod tests {
     }
 
     #[test]
+    fn scrolling_preserves_the_point_column() {
+        let mut editor = Editor::new((20, 6));
+        let id = editor.current_buffer_id();
+        let text: String = (0..50).map(|i| format!("line {i}\n")).collect();
+        editor.buffers[id].set_text(&text).unwrap();
+        let start = editor.buffer(id).unwrap().line_bounds(10).0;
+        let window = editor.selected_window_id();
+        editor.set_window_start(window, start).unwrap();
+        editor.buffers[id].set_point(CharPos::new(start.get() + 5));
+        assert!(editor.scroll_window(window, 1, 2));
+        let buffer = editor.buffer(id).unwrap();
+        assert!(buffer.char_line(buffer.point()) > 10);
+        assert_eq!(buffer.char_col(buffer.point()), 5);
+    }
+
+    #[test]
     fn follow_point_moves_only_the_vertical_start() {
         let mut editor = Editor::new((20, 6));
         let id = editor.current_buffer_id();
@@ -1126,5 +1589,158 @@ mod tests {
         let (range_start, range_end) = editor.visible_range(window).unwrap();
         assert_eq!(range_start, start);
         assert_eq!(range_end, editor.buffer(id).unwrap().line_bounds(14).0);
+    }
+
+    #[test]
+    fn floating_window_survives_relayout_and_does_not_join_the_tree() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let rect = Rect::new(5, 2, 20, 3);
+        let floating = editor.open_float_window(shared, rect, 7).unwrap();
+        assert_eq!(editor.window(floating).unwrap().rect(), rect);
+        assert_eq!(editor.selected_frame().floating(), &[floating]);
+        assert!(!editor.selected_frame().leaves().contains(&floating));
+
+        editor.split_window(tiled, false).unwrap();
+        editor.relayout();
+
+        assert_eq!(editor.window(floating).unwrap().rect(), rect);
+        assert!(!editor.selected_frame().leaves().contains(&floating));
+    }
+
+    #[test]
+    fn floating_rect_is_clamped_on_resize() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(60, 10, 18, 10), 3)
+            .unwrap();
+        editor.resize(40, 12);
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(22, 1, 18, 10)
+        );
+        let tiled = editor.selected_window_id();
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 40, 11)
+        );
+
+        editor.resize(80, 24);
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(22, 1, 18, 10)
+        );
+        assert_eq!(
+            editor.window(tiled).unwrap().rect(),
+            Rect::new(0, 0, 80, 23)
+        );
+    }
+
+    #[test]
+    fn closing_floating_window_leaves_tiled_layout_untouched() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let first = editor.selected_window_id();
+        let second = editor.split_window(first, false).unwrap();
+        editor.relayout();
+        let leaves_before = editor.selected_frame().leaves();
+        let rects: Vec<Rect> = leaves_before
+            .iter()
+            .map(|id| editor.window(*id).unwrap().rect())
+            .collect();
+        let floating = editor
+            .open_float_window(shared, Rect::new(3, 3, 10, 2), 1)
+            .unwrap();
+
+        editor.close_float_window(floating).unwrap();
+
+        assert_eq!(editor.selected_frame().leaves(), leaves_before);
+        assert_eq!(editor.selected_window_id(), second);
+        assert!(editor.selected_frame().floating().is_empty());
+        assert!(!editor.has_window(floating));
+        for (id, rect) in leaves_before.iter().zip(rects) {
+            assert_eq!(editor.window(*id).unwrap().rect(), rect);
+        }
+    }
+
+    #[test]
+    fn deleting_last_tiled_window_still_reports_last_window_with_floating_open() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 10, 2), 1)
+            .unwrap();
+        assert!(matches!(
+            editor.delete_window(tiled),
+            Err(CoreError::LastWindow)
+        ));
+        assert!(editor.has_window(tiled));
+        assert!(editor.has_window(floating));
+    }
+
+    #[test]
+    fn floating_window_cannot_be_selected() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 10, 2), 1)
+            .unwrap();
+        assert!(matches!(
+            editor.select_window(floating),
+            Err(CoreError::FloatingNotSelectable)
+        ));
+        assert_eq!(editor.selected_window_id(), tiled);
+    }
+
+    #[test]
+    fn floating_window_rejects_private_buffers() {
+        let mut editor = Editor::new((80, 24));
+        let private = editor.create_client_buffer(ClientId(1), " *client-1*");
+        assert!(matches!(
+            editor.open_float_window(private, Rect::new(1, 1, 5, 2), 1),
+            Err(CoreError::PrivateBuffer)
+        ));
+        assert!(editor.selected_frame().floating().is_empty());
+    }
+
+    #[test]
+    fn floating_window_operations_validate_target_and_rect() {
+        let mut editor = Editor::new((80, 24));
+        let shared = editor.current_buffer_id();
+        let tiled = editor.selected_window_id();
+        assert!(matches!(
+            editor.move_float_window(tiled, Rect::new(0, 0, 5, 2)),
+            Err(CoreError::WindowNotFloating)
+        ));
+        assert!(matches!(
+            editor.close_float_window(tiled),
+            Err(CoreError::WindowNotFloating)
+        ));
+        assert!(matches!(
+            editor.open_float_window(shared, Rect::new(70, 0, 20, 2), 1),
+            Err(CoreError::FloatingRectOutsideFrame { .. })
+        ));
+        assert!(matches!(
+            editor.open_float_window(shared, Rect::new(0, 0, 0, 2), 1),
+            Err(CoreError::EmptyFloatingRect)
+        ));
+        let floating = editor
+            .open_float_window(shared, Rect::new(1, 1, 8, 2), 1)
+            .unwrap();
+        editor
+            .move_float_window(floating, Rect::new(4, 5, 8, 3))
+            .unwrap();
+        assert_eq!(
+            editor.window(floating).unwrap().rect(),
+            Rect::new(4, 5, 8, 3)
+        );
+        assert!(matches!(
+            editor.move_float_window(floating, Rect::new(75, 0, 8, 2)),
+            Err(CoreError::FloatingRectOutsideFrame { .. })
+        ));
     }
 }

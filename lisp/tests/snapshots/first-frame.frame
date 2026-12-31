@@ -2,6 +2,7 @@
 size 80x24
 cursor 1 1
 window 1 1:1 80x23 selected "*scratch*"
+minibuffer 1:24 80x1 "*minibuffer*"
 row 1 ""
 row 2 ""
 row 3 ""
@@ -26,5 +27,5 @@ row 21 ""
 row 22 ""
 row 23 " *scratch*  Scheme  L1:1  -"
 face 23 1 27 mode-line
-row 24 "zako 0.1.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual"
+row 24 "zako 0.3.0  C-x C-f open  C-x C-s save  C-x C-c quit  M-x  C-c h i manual"
 face 24 1 73 echo

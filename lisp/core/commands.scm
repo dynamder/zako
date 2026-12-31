@@ -11,6 +11,7 @@
 (require "modes.scm")
 (require "events.scm")
 (require "minibuffer.scm")
+(require "completion.scm")
 (require "kill-ring.scm")
 (require "virtuals.scm")
 (require "dish.scm")
@@ -240,8 +241,34 @@
 (define (scroll-down)
   (%scroll-window! (%selected-window) -1))
 
+(define *recenter-position* (box 'middle))
+
+(define (recenter-position-next position)
+  (cond
+    ((eq? position 'middle) 'top)
+    ((eq? position 'top) 'bottom)
+    (else 'middle)))
+
+(define (recenter-to position)
+  (let* ((window (selected-window))
+         (rows (%window-body-height window)))
+    (if (= rows 0)
+        #f
+        (let* ((line (char-line (point)))
+               (offset (cond
+                         ((eq? position 'top) 0)
+                         ((eq? position 'bottom) (- rows 1))
+                         (else (quotient rows 2))))
+               (target (max 0 (- line offset))))
+          (%set-window-start! window (car (line-bounds target)))
+          position))))
+
 (define (recenter-top-bottom)
-  (recenter))
+  (let ((position (if (eq? (last-command) 'recenter)
+                      (recenter-position-next (unbox *recenter-position*))
+                      'middle)))
+    (set-box! *recenter-position* position)
+    (recenter-to position)))
 
 ;; --- editing --------------------------------------------------------------
 
@@ -517,7 +544,8 @@
         (message (string-append "Opened " (buffer-name (current-buffer)))))))
 
 (define (find-file-interactive)
-  (let ((path (read-from-minibuffer "Find file: " "")))
+  (let ((path (completing-read-provider "Find file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (find-file path))))
@@ -531,7 +559,8 @@
       #f))
 
 (define (write-file-interactive)
-  (let ((path (read-from-minibuffer "Write file: " "")))
+  (let ((path (completing-read-provider "Write file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (write-file path))))
@@ -560,7 +589,8 @@
   (insert-file-contents path))
 
 (define (insert-file-interactive)
-  (let ((path (read-from-minibuffer "Insert file: " "")))
+  (let ((path (completing-read-provider "Insert file: " ""
+                                        (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (insert-file path))))
@@ -821,8 +851,22 @@
         (run-command symbol)
         (message (string-append "No command: " name)))))
 
+(define (command-first-binding symbol)
+  (let ((entry (find-first (lambda (entry) (eq? (cdr entry) symbol))
+                           (keymap-entries global-map))))
+    (if entry (car entry) "")))
+
+(define (command-completion-item name)
+  (let* ((symbol (string->symbol name))
+         (doc (command-doc symbol)))
+    (completion-item name name (command-first-binding symbol)
+                     (if doc doc ""))))
+
+(define (command-completion-provider input)
+  (map command-completion-item (command-names)))
+
 (define (execute-extended-command-interactive)
-  (let ((name (completing-read "M-x " "" (command-names))))
+  (let ((name (completing-read-provider "M-x " "" command-completion-provider)))
     (if (string=? name "")
         (message "Quit")
         (execute-extended-command name))))
@@ -832,7 +876,9 @@
 
 (define (load-file-interactive)
   (let* ((current (buffer-file-name (current-buffer)))
-         (path (read-from-minibuffer "Load file: " (if current current ""))))
+         (path (completing-read-provider "Load file: "
+                                         (if current current "")
+                                         (file-path-completion-provider))))
     (if (string=? path "")
         (message "Cancelled")
         (load-file path))))

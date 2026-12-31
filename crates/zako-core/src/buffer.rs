@@ -30,6 +30,9 @@ use crate::virtuals::{
 pub enum BufferVisibility {
     Shared,
     Private(ClientId),
+    /// Editor-owned buffers (the minibuffer) never enter the shared namespace
+    /// or user-facing listings, but stay addressable through their primitives.
+    Internal,
 }
 
 /// What a buffer accepts. `ReadOnly` still allows display-only virtual content;
@@ -1272,6 +1275,20 @@ impl Buffer {
         self.version = self.version.wrapping_add(1);
     }
 
+    /// True when the edit intersects a virtual span or inserts strictly inside
+    /// one. Batches that stay in real text use this to reject touching spans.
+    pub fn edit_touches_virtual(&self, edit: &TextEdit) -> bool {
+        let start = edit.range.start;
+        let end = edit.range.end;
+        self.spans.strictly_containing(start).is_some()
+            || self.spans.overlapping(start, end).next().is_some()
+            || (start < end
+                && self
+                    .spans
+                    .boundary_spans(start)
+                    .any(|span| span.range.is_empty() && span.range.start == start))
+    }
+
     /// Check a batch of edits before mutating anything. Ranges are sorted by
     /// start; a range may touch the previous range's end but not cross it.
     pub fn check_edits(&self, edits: &[TextEdit]) -> Result<()> {
@@ -1744,6 +1761,18 @@ impl Buffer {
             .to_string()
             .graphemes(true)
             .count()
+    }
+
+    /// Grapheme position on `line`, clamped to the line end.
+    pub fn pos_at_grapheme_col(&self, line: usize, column: usize) -> CharPos {
+        let (start, end) = self.line_bounds(line);
+        let text = self.rope.slice(start.get()..end.get()).to_string();
+        let offset: usize = text
+            .graphemes(true)
+            .take(column)
+            .map(|grapheme| grapheme.chars().count())
+            .sum();
+        start + offset
     }
 
     /// Display cell column (tabs expanded, wide chars count 2).

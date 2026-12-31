@@ -1,0 +1,61 @@
+;;; Diagnostics list, navigation, staleness and empty states.
+
+(test-start "diagnostics")
+
+(let ((source (get-buffer-create "diagnostics-source.scm")))
+  (set-buffer source)
+  (insert "(define x")
+  (scm-mode)
+  (goto-char 0)
+  (let ((entries (diagnostics-list)))
+    (check "syntax diagnostics count" 1 (length entries))
+    (check-echo "diagnostics echo" "Diagnostics: 1")
+    (check "diagnostics list buffer" "*Diagnostics*" (buffer-name (current-buffer)))
+    (check "diagnostics major mode" 'diagnostics-list-mode (major-mode))
+    (check "diagnostics list line"
+           "diagnostics-source.scm:1:1: error: syntax error [tree-sitter]"
+           (%buffer-line-text (current-buffer) 0))
+    (check "diagnostics list locked" 'locked (buffer-edit-mode (current-buffer)))
+    (diagnostics-quit)
+    (check "diagnostics quit returns to source" #t (eq? source (current-buffer)))
+    (check-echo "diagnostics quit echo" "Quit")
+
+    (next-error)
+    (check "next-error stays in source" #t (eq? source (current-buffer)))
+    (check "next-error jumps to start" 0 (point))
+    (check-echo "next-error echo" "Diagnostic: error: syntax error")
+
+    (set-buffer source)
+    (goto-char 5)
+    (previous-error)
+    (check "previous-error jumps back" 0 (point))
+    (check-echo "previous-error echo" "Diagnostic: error: syntax error")
+
+    (diagnostics-list)
+    (%buffer-insert! source 0 "(")
+    (diagnostics-goto)
+    (check-echo "stale diagnostics rejected"
+                "Diagnostics are stale; run diagnostics-list again")
+    (check "stale stays in list" "*Diagnostics*" (buffer-name (current-buffer)))
+
+    (diagnostics-list)
+    (check-echo "diagnostics refresh" "Diagnostics: 1")
+    (diagnostics-goto)
+    (check "refresh jump buffer" #t (eq? source (current-buffer))))
+  (kill-buffer-object source))
+
+(let ((source (get-buffer-create "diagnostics-empty.scm")))
+  (set-buffer source)
+  (insert "(display 1)")
+  (scm-mode)
+  (let ((entries (diagnostics-list)))
+    (check "empty diagnostics count" 0 (length entries))
+    (check-echo "empty diagnostics echo" "Diagnostics: 0")
+    (check "empty diagnostics text" "No diagnostics" (buffer-text (current-buffer)))
+    (next-error)
+    (check-echo "next-error with none" "No diagnostics")
+    (diagnostics-goto)
+    (check-echo "goto with none" "No diagnostic here")
+    (previous-error)
+    (check-echo "previous-error with none" "No diagnostics"))
+  (kill-buffer-object source))

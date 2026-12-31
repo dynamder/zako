@@ -73,7 +73,7 @@
   (set-buffer buffer)
   (scm-mode)
   (%virtual-insert buffer 0 "###" "" #f #f)
-  (check "symbol ranges map through the prefix" (vector "define" "list" 3 27 4 10)
+  (check "symbol ranges map through the prefix" (vector "f" "list" 3 27 12 13)
          (vector-ref (%symbols buffer) 0))
   (check "textobject range maps through the prefix" (vector 3 27)
          (%textobject-at buffer 3 "list" #t))

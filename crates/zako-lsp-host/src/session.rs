@@ -64,9 +64,22 @@ pub struct Capabilities {
     pub document_symbols: bool,
     pub references: bool,
     pub folding_ranges: bool,
+    pub completion: bool,
+    pub rename: bool,
+    pub rename_prepare: bool,
+    pub formatting: bool,
+    pub range_formatting: bool,
+    pub code_actions: bool,
+    pub signature_help: bool,
+    pub inlay_hints: bool,
+    pub semantic_tokens: bool,
+    pub workspace_symbols: bool,
+    pub document_links: bool,
 }
 
 impl Capabilities {
+    /// Common methods are checked against the cached InitializeResult;
+    /// unknown methods return true so `%lsp-request` stays an escape hatch.
     pub fn supports(&self, method: &str) -> bool {
         match method {
             "textDocument/hover" => self.hover,
@@ -77,6 +90,19 @@ impl Capabilities {
             "textDocument/documentSymbol" => self.document_symbols,
             "textDocument/references" => self.references,
             "textDocument/foldingRange" => self.folding_ranges,
+            "textDocument/completion" => self.completion,
+            "textDocument/rename" => self.rename,
+            "textDocument/prepareRename" => self.rename_prepare,
+            "textDocument/formatting" => self.formatting,
+            "textDocument/rangeFormatting" => self.range_formatting,
+            "textDocument/codeAction" => self.code_actions,
+            "textDocument/signatureHelp" => self.signature_help,
+            "textDocument/inlayHint" => self.inlay_hints,
+            "textDocument/semanticTokens/full" | "textDocument/semanticTokens/range" => {
+                self.semantic_tokens
+            }
+            "workspace/symbol" => self.workspace_symbols,
+            "textDocument/documentLink" => self.document_links,
             _ => true,
         }
     }
@@ -169,7 +195,7 @@ impl Session {
         let save = capabilities.save;
         std::thread::Builder::new()
             .name("zako-lsp-sync".to_string())
-            .spawn(move || sync_worker(worker, sync_rx, sync, save))
+            .spawn(move || sync_worker(worker, sync_rx, sync, save, SYNC_IDLE_DEBOUNCE))
             .map_err(|error| format!("sync thread: {error}"))?;
 
         Ok(Session {
@@ -363,12 +389,69 @@ fn initialize_params(spec: &ServerSpec, root: &Path) -> Value {
                 "synchronization": { "dynamicRegistration": false },
                 "publishDiagnostics": { "relatedInformation": false, "versionSupport": true },
                 "hover": { "contentFormat": ["plaintext", "markdown"] },
+                "declaration": { "linkSupport": true },
                 "definition": { "linkSupport": true },
+                "typeDefinition": { "linkSupport": true },
+                "implementation": { "linkSupport": true },
+                "completion": {
+                    "completionItem": {
+                        "snippetSupport": false,
+                        "documentationFormat": ["plaintext", "markdown"]
+                    }
+                },
+                "signatureHelp": {
+                    "signatureInformation": {
+                        "documentationFormat": ["plaintext", "markdown"]
+                    }
+                },
+                "rename": { "prepareSupport": true },
+                "documentFormatting": { "dynamicRegistration": false },
+                "documentRangeFormatting": { "dynamicRegistration": false },
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {
+                            "valueSet": [
+                                "quickfix",
+                                "refactor",
+                                "refactor.extract",
+                                "refactor.inline",
+                                "refactor.rewrite",
+                                "source",
+                                "source.organizeImports"
+                            ]
+                        }
+                    }
+                },
                 "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                 "references": {},
-                "foldingRange": { "lineFoldingOnly": false }
+                "documentLink": {},
+                "foldingRange": { "lineFoldingOnly": false },
+                "semanticTokens": {
+                    "requests": { "range": true, "full": { "delta": false } },
+                    "tokenTypes": [
+                        "namespace", "type", "class", "enum", "interface", "struct",
+                        "typeParameter", "parameter", "variable", "property", "enumMember",
+                        "event", "function", "method", "macro", "keyword", "modifier",
+                        "comment", "string", "number", "regexp", "operator", "decorator"
+                    ],
+                    "tokenModifiers": [
+                        "declaration", "definition", "readonly", "static", "deprecated",
+                        "abstract", "async", "modification", "documentation",
+                        "defaultLibrary"
+                    ],
+                    "formats": ["relative"],
+                    "overlappingTokenSupport": false,
+                    "multilineTokenSupport": false,
+                    "serverCancelSupport": false
+                },
+                "inlayHint": {}
             },
-            "workspace": { "workspaceFolders": true, "configuration": true }
+            "workspace": {
+                "workspaceFolders": true,
+                "configuration": true,
+                "workspaceEdit": { "documentChanges": true },
+                "symbol": {}
+            }
         },
         "workspaceFolders": [ { "uri": root_uri, "name": "workspace" } ]
     });
@@ -392,6 +475,12 @@ fn capabilities_from(response: &Value) -> Capabilities {
             .get(name)
             .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
     };
+    let rename_provider = capabilities.get("renameProvider");
+    let rename_prepare = rename_provider
+        .and_then(Value::as_object)
+        .and_then(|object| object.get("prepareProvider"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Capabilities {
         encoding,
         save,
@@ -400,6 +489,17 @@ fn capabilities_from(response: &Value) -> Capabilities {
         document_symbols: provider("documentSymbolProvider"),
         references: provider("referencesProvider"),
         folding_ranges: provider("foldingRangeProvider"),
+        completion: provider("completionProvider"),
+        rename: provider("renameProvider"),
+        rename_prepare,
+        formatting: provider("documentFormattingProvider"),
+        range_formatting: provider("documentRangeFormattingProvider"),
+        code_actions: provider("codeActionProvider"),
+        signature_help: provider("signatureHelpProvider"),
+        inlay_hints: provider("inlayHintProvider"),
+        semantic_tokens: provider("semanticTokensProvider"),
+        workspace_symbols: provider("workspaceSymbolProvider"),
+        document_links: provider("documentLinkProvider"),
     }
 }
 
@@ -422,109 +522,176 @@ fn sync_kind_from(response: &Value) -> SyncKind {
     }
 }
 
+pub(crate) const SYNC_IDLE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+fn apply_update(
+    opened: &mut HashMap<String, (String, u64)>,
+    client: &Client,
+    sync: SyncKind,
+    uri: String,
+    language: String,
+    text: String,
+    version: u64,
+) {
+    if sync == SyncKind::None {
+        return;
+    }
+    match opened.get(&uri) {
+        None => {
+            let _ = client.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language,
+                        "version": version,
+                        "text": text
+                    }
+                }),
+            );
+            opened.insert(uri, (language, version));
+        }
+        Some((current, _)) if current != &language => {
+            let _ = client.notify(
+                "textDocument/didClose",
+                json!({ "textDocument": { "uri": uri } }),
+            );
+            let _ = client.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": language,
+                        "version": version,
+                        "text": text
+                    }
+                }),
+            );
+            opened.insert(uri, (language, version));
+        }
+        Some((_, current_version)) if *current_version >= version => {}
+        Some(_) => {
+            let _ = client.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": version },
+                    "contentChanges": [ { "text": text } ]
+                }),
+            );
+            opened.insert(uri, (language, version));
+        }
+    }
+}
+
+fn apply_message(
+    opened: &mut HashMap<String, (String, u64)>,
+    client: &Client,
+    sync: SyncKind,
+    save: bool,
+    message: SyncMessage,
+) {
+    match message {
+        SyncMessage::Update {
+            uri,
+            language,
+            text,
+            version,
+        } => apply_update(opened, client, sync, uri, language, text, version),
+        SyncMessage::Close { uri } => {
+            if opened.remove(&uri).is_some() {
+                let _ = client.notify(
+                    "textDocument/didClose",
+                    json!({ "textDocument": { "uri": uri } }),
+                );
+            }
+        }
+        SyncMessage::Save { uri, text } => {
+            if save {
+                let _ = client.notify(
+                    "textDocument/didSave",
+                    json!({
+                        "textDocument": { "uri": uri },
+                        "text": text
+                    }),
+                );
+            }
+        }
+    }
+}
+
+fn process_batch(
+    opened: &mut HashMap<String, (String, u64)>,
+    client: &Client,
+    sync: SyncKind,
+    save: bool,
+    batch: Vec<SyncMessage>,
+) {
+    let mut pending: HashMap<String, SyncMessage> = HashMap::new();
+    for message in batch {
+        match message {
+            SyncMessage::Update { ref uri, .. } => {
+                pending.insert(uri.clone(), message);
+            }
+            SyncMessage::Close { ref uri } | SyncMessage::Save { ref uri, .. } => {
+                if let Some(update) = pending.remove(uri) {
+                    apply_message(opened, client, sync, save, update);
+                }
+                apply_message(opened, client, sync, save, message);
+            }
+        }
+    }
+    for (_, update) in pending {
+        apply_message(opened, client, sync, save, update);
+    }
+}
+
 /// Document lifecycle for one server. Updates are full-text even when the
 /// server advertises incremental sync: the spec permits a change without a
 /// range, so correctness does not depend on computing edit ranges twice.
+///
+/// Opening a document is sent immediately; changes wait until no further
+/// changes arrive for `idle`, then coalesce to the latest version per URI.
 fn sync_worker(
     client: Client,
     rx: crossbeam_channel::Receiver<SyncMessage>,
     sync: SyncKind,
     save: bool,
+    idle: Duration,
 ) {
     let mut opened: HashMap<String, (String, u64)> = HashMap::new();
     loop {
         let Ok(first) = rx.recv() else { return };
+        let wait_for_idle = match &first {
+            SyncMessage::Update { uri, .. } => opened.contains_key(uri),
+            SyncMessage::Close { .. } | SyncMessage::Save { .. } => false,
+        };
+        if !wait_for_idle {
+            apply_message(&mut opened, &client, sync, save, first);
+            continue;
+        }
         let mut batch = vec![first];
-        let deadline = std::time::Instant::now() + Duration::from_millis(250);
+        let mut deadline = std::time::Instant::now() + idle;
         loop {
             let now = std::time::Instant::now();
             if now >= deadline {
                 break;
             }
             match rx.recv_timeout(deadline - now) {
-                Ok(message) => batch.push(message),
+                Ok(message) => {
+                    let flush = matches!(
+                        message,
+                        SyncMessage::Save { .. } | SyncMessage::Close { .. }
+                    );
+                    batch.push(message);
+                    if flush {
+                        break;
+                    }
+                    deadline = std::time::Instant::now() + idle;
+                }
                 Err(_) => break,
             }
         }
-
-        for message in batch {
-            match message {
-                SyncMessage::Update {
-                    uri,
-                    language,
-                    text,
-                    version,
-                } => {
-                    if sync == SyncKind::None {
-                        continue;
-                    }
-                    match opened.get(&uri) {
-                        None => {
-                            let _ = client.notify(
-                                "textDocument/didOpen",
-                                json!({
-                                    "textDocument": {
-                                        "uri": uri,
-                                        "languageId": language,
-                                        "version": version,
-                                        "text": text
-                                    }
-                                }),
-                            );
-                            opened.insert(uri, (language, version));
-                        }
-                        Some((current, _)) if current != &language => {
-                            let _ = client.notify(
-                                "textDocument/didClose",
-                                json!({ "textDocument": { "uri": uri } }),
-                            );
-                            let _ = client.notify(
-                                "textDocument/didOpen",
-                                json!({
-                                    "textDocument": {
-                                        "uri": uri,
-                                        "languageId": language,
-                                        "version": version,
-                                        "text": text
-                                    }
-                                }),
-                            );
-                            opened.insert(uri, (language, version));
-                        }
-                        Some((_, current_version)) if *current_version >= version => {}
-                        Some(_) => {
-                            let _ = client.notify(
-                                "textDocument/didChange",
-                                json!({
-                                    "textDocument": { "uri": uri, "version": version },
-                                    "contentChanges": [ { "text": text } ]
-                                }),
-                            );
-                            opened.insert(uri, (language, version));
-                        }
-                    }
-                }
-                SyncMessage::Close { uri } => {
-                    if opened.remove(&uri).is_some() {
-                        let _ = client.notify(
-                            "textDocument/didClose",
-                            json!({ "textDocument": { "uri": uri } }),
-                        );
-                    }
-                }
-                SyncMessage::Save { uri, text } => {
-                    if save {
-                        let _ = client.notify(
-                            "textDocument/didSave",
-                            json!({
-                                "textDocument": { "uri": uri },
-                                "text": text
-                            }),
-                        );
-                    }
-                }
-            }
-        }
+        process_batch(&mut opened, &client, sync, save, batch);
     }
 }
 
@@ -625,6 +792,7 @@ fn position_pair(range: &Value, key: &str) -> Option<(u64, u64)> {
 }
 
 pub fn path_to_uri(path: &Path) -> String {
+    let path = strip_verbatim(path.to_path_buf());
     let text = path.to_string_lossy().replace('\\', "/");
     // Windows "D:/x" needs `file:///D:/x`; a POSIX "/home/x" needs `file:///home/x`.
     let mut uri = if text.starts_with('/') {
@@ -760,7 +928,7 @@ pub(crate) fn find_buffer_for_file(editor: &Editor, path: &Path) -> Option<Buffe
         .map(|(id, _)| id)
 }
 
-fn same_file(first: &Path, second: &Path) -> bool {
+pub(crate) fn same_file(first: &Path, second: &Path) -> bool {
     first == second
         || canonical_path(first)
             .ok()
@@ -1075,6 +1243,13 @@ mod tests {
         assert_eq!(back, path);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn uri_strips_windows_verbatim_prefix() {
+        let path = PathBuf::from(r"\\?\D:\project dir\scm.scm");
+        assert_eq!(path_to_uri(&path), "file:///D:/project%20dir/scm.scm");
+    }
+
     #[test]
     fn uri_round_trips_cjk_and_reserved_characters() {
         let path = PathBuf::from("D:/项目/你 的 file#1.scm");
@@ -1186,7 +1361,17 @@ mod tests {
                 "hoverProvider": true,
                 "definitionProvider": { "workDoneProgress": true },
                 "documentSymbolProvider": true,
-                "foldingRangeProvider": { "workDoneProgress": true }
+                "foldingRangeProvider": { "workDoneProgress": true },
+                "completionProvider": { "triggerCharacters": ["("] },
+                "renameProvider": { "prepareProvider": false },
+                "documentFormattingProvider": true,
+                "documentRangeFormattingProvider": true,
+                "codeActionProvider": { "codeActionKinds": ["quickfix"] },
+                "signatureHelpProvider": { "triggerCharacters": ["("] },
+                "inlayHintProvider": true,
+                "semanticTokensProvider": { "legend": { "tokenTypes": [], "tokenModifiers": [] }, "full": true },
+                "workspaceSymbolProvider": true,
+                "documentLinkProvider": {}
             }
         });
         let capabilities = capabilities_from(&response);
@@ -1197,7 +1382,83 @@ mod tests {
         assert!(!capabilities.references);
         assert!(capabilities.document_symbols);
         assert!(capabilities.folding_ranges);
+        assert!(capabilities.completion);
+        assert!(capabilities.rename);
+        assert!(!capabilities.rename_prepare);
+        assert!(capabilities.formatting);
+        assert!(capabilities.range_formatting);
+        assert!(capabilities.code_actions);
+        assert!(capabilities.signature_help);
+        assert!(capabilities.inlay_hints);
+        assert!(capabilities.semantic_tokens);
+        assert!(capabilities.workspace_symbols);
+        assert!(capabilities.document_links);
         assert_eq!(sync_kind_from(&response), SyncKind::Incremental);
+    }
+
+    #[test]
+    fn common_methods_report_unsupported_and_unknown_methods_escape() {
+        let capabilities = capabilities_from(&json!({ "capabilities": {} }));
+        for method in [
+            "textDocument/completion",
+            "textDocument/rename",
+            "textDocument/prepareRename",
+            "textDocument/formatting",
+            "textDocument/rangeFormatting",
+            "textDocument/codeAction",
+            "textDocument/signatureHelp",
+            "textDocument/inlayHint",
+            "textDocument/semanticTokens/full",
+            "textDocument/semanticTokens/range",
+            "workspace/symbol",
+            "textDocument/documentLink",
+        ] {
+            assert!(!capabilities.supports(method), "{method}");
+        }
+        assert!(capabilities.supports("custom/method"));
+    }
+
+    #[test]
+    fn initialize_params_declare_client_capabilities() {
+        let spec = ServerSpec::new("test", "server");
+        let root = std::env::temp_dir();
+        let params = initialize_params(&spec, &root);
+        let caps = &params["capabilities"];
+        let text = &caps["textDocument"];
+        for name in [
+            "hover",
+            "declaration",
+            "definition",
+            "typeDefinition",
+            "implementation",
+            "completion",
+            "signatureHelp",
+            "rename",
+            "documentFormatting",
+            "documentRangeFormatting",
+            "codeAction",
+            "documentSymbol",
+            "references",
+            "documentLink",
+            "foldingRange",
+            "semanticTokens",
+            "inlayHint",
+        ] {
+            assert!(text.get(name).is_some(), "missing textDocument.{name}");
+        }
+        assert_eq!(
+            text["completion"]["completionItem"]["snippetSupport"],
+            json!(false)
+        );
+        assert_eq!(
+            text["semanticTokens"]["requests"]["full"]["delta"],
+            json!(false)
+        );
+        assert_eq!(
+            caps["workspace"]["workspaceEdit"]["documentChanges"],
+            json!(true)
+        );
+        assert!(caps["workspace"]["symbol"].is_object());
     }
 
     #[test]
@@ -1212,7 +1473,15 @@ mod tests {
         let client = Client::from_io(Box::new(client_read), Box::new(client_write));
         let (tx, rx) = unbounded();
         let worker_client = client.clone();
-        std::thread::spawn(move || sync_worker(worker_client, rx, SyncKind::Full, true));
+        std::thread::spawn(move || {
+            sync_worker(
+                worker_client,
+                rx,
+                SyncKind::Full,
+                true,
+                Duration::from_millis(30),
+            )
+        });
 
         tx.send(SyncMessage::Update {
             uri: "file:///a.scm".to_string(),
@@ -1263,6 +1532,71 @@ mod tests {
             messages[3]["params"]["textDocument"]["uri"],
             "file:///a.scm"
         );
+
+        drop(tx);
+        drop(client);
+    }
+
+    #[test]
+    fn sync_worker_debounces_changes_and_coalesces_to_latest_version() {
+        use crate::session::SyncMessage;
+        use std::io::pipe;
+        use std::time::Instant;
+        use zako_lsp::Client;
+        use zako_lsp::jsonrpc::read_message;
+
+        let (client_read, _server_write) = pipe().expect("pipe");
+        let (server_read, client_write) = pipe().expect("pipe");
+        let client = Client::from_io(Box::new(client_read), Box::new(client_write));
+        let (tx, rx) = unbounded();
+        let worker_client = client.clone();
+        std::thread::spawn(move || {
+            sync_worker(
+                worker_client,
+                rx,
+                SyncKind::Full,
+                false,
+                Duration::from_millis(40),
+            )
+        });
+
+        tx.send(SyncMessage::Update {
+            uri: "file:///a.scm".to_string(),
+            language: "scheme".to_string(),
+            text: "(a)".to_string(),
+            version: 1,
+        })
+        .unwrap();
+        let mut server_read = std::io::BufReader::new(server_read);
+        let opened = read_message(&mut server_read).unwrap().unwrap();
+        assert_eq!(opened["method"], "textDocument/didOpen");
+
+        let sent = Instant::now();
+        tx.send(SyncMessage::Update {
+            uri: "file:///a.scm".to_string(),
+            language: "scheme".to_string(),
+            text: "(b)".to_string(),
+            version: 2,
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        tx.send(SyncMessage::Update {
+            uri: "file:///a.scm".to_string(),
+            language: "scheme".to_string(),
+            text: "(c)".to_string(),
+            version: 3,
+        })
+        .unwrap();
+
+        let changed = read_message(&mut server_read).unwrap().unwrap();
+        assert!(
+            sent.elapsed() >= Duration::from_millis(35),
+            "didChange arrived before the idle window: {:?}",
+            sent.elapsed()
+        );
+        assert_eq!(changed["method"], "textDocument/didChange");
+        assert_eq!(changed["params"]["textDocument"]["version"], 3);
+        assert_eq!(changed["params"]["contentChanges"][0]["text"], "(c)");
 
         drop(tx);
         drop(client);

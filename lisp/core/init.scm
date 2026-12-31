@@ -9,12 +9,15 @@
 (require "keymap.scm")
 (require "buffer.scm")
 (require "window.scm")
+(require "float.scm")
 (require "virtuals.scm")
 (require "undo.scm")
 (require "files.scm")
 (require "modes.scm")
 (require "languages.scm")
+(require "diagnostics.scm")
 (require "fold.scm")
+(require "imenu.scm")
 (require "minibuffer.scm")
 (require "kill-ring.scm")
 (require "dish.scm")
@@ -28,6 +31,9 @@
 (require "state.scm")
 (require "scm.scm")
 (require "command-loop.scm")
+(require "completion.scm")
+
+(set-completion-carrier! completion-popup-carrier)
 
 (define (install-default-keymap)
   (keymap-clear! global-map)
@@ -100,6 +106,7 @@
   (define-key global-map (kbd "C-x d") 'dish)
   (define-key global-map (kbd "C-x C-e") 'eval-last-sexp)
   (define-key global-map (kbd "C-x u") 'undo)
+  (define-key global-map (kbd "C-x U") 'redo)
 
   ;; Windows
   (define-key global-map (kbd "C-x 2") 'split-window-below)
@@ -116,10 +123,16 @@
   (define-key global-map (kbd "M-%") 'query-replace)
   (define-key global-map (kbd "C-M-%") 'query-replace-regexp)
 
+  ;; Diagnostics
+  (define-key global-map (kbd "M-g n") 'next-error)
+  (define-key global-map (kbd "M-g p") 'previous-error)
+  (define-key global-map (kbd "M-g i") 'imenu)
+
   ;; Misc
   (define-key global-map (kbd "C-c C-f") 'fold-toggle)
   (define-key global-map (kbd "M-x") 'execute-extended-command)
   (define-key global-map (kbd "M-.") 'lsp-goto-definition)
+  (define-key global-map (kbd "C-c C-j") 'lsp-completion)
   (define-key global-map (kbd "C-c h i") 'doc-open-manual)
   (define-key global-map (kbd "C-c h t") 'tutorial-open)
   (define-key global-map (kbd "C-c h s") 'scheme-tutorial-open)

@@ -24,7 +24,7 @@ are implemented in Scheme under `lisp/core` and can be modified directly.
 
 ## Status
 
-zako is at version 0.1.0 and is under active development. Windows and Linux are
+zako is at version 0.3.0 and is under active development. Windows and Linux are
 supported and tested in CI; macOS is currently untested.
 
 The following functionality is usable today:
@@ -32,16 +32,17 @@ The following functionality is usable today:
 - Rope-backed editing with grapheme-cluster cursor movement and deletion, undo, redo,
   markers and overlays, region highlighting, and UTF-8/UTF-16/GBK file handling that
   preserves BOMs and line endings.
-- Literal and regexp isearch, query-replace, a multi-entry kill ring, a dired-like
-  directory editor (`dish`, `C-x d`), `scm-mode`, tree-sitter highlighting and
-  indentation, folding, editable virtual content, and LSP diagnostics,
-  go-to-definition, hover, and workspace edits.
+- Literal and regexp isearch, query-replace, a multi-entry kill ring, `scm-mode`,
+  tree-sitter highlighting and indentation, folding, editable virtual content, LSP
+  diagnostics, go-to-definition, hover, workspace edits, the `M-g i` imenu outline, and
+  a dired-like directory editor (`dish`, `C-x d`).
 - Headless CLI, batch, eval, and query modes, plus an experimental single-session daemon
   shared by a TUI and eval-only CLI clients.
 
-Not yet implemented: imenu, general completion, registers, rectangle operations,
-multiple frames, soft wrap, and mouse-driven editing. LSP features require a language
-server (by default `steel-language-server`) and must be started with `M-x lsp-start`.
+Not yet implemented: registers, rectangle operations, multiple frames,
+soft wrap, and mouse-driven editing. LSP servers (by default `steel-language-server`)
+start automatically for matching files when `auto_start` is enabled; document
+diagnostics are sent after 250 ms of edit inactivity.
 
 ## Installation
 
@@ -55,15 +56,15 @@ top-level directory named `zako-v<version>-<target>` containing the binary, `lis
 Windows (PowerShell):
 
 ```powershell
-Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.1.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.3.0-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.3.0-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux:
 
 ```sh
-tar -xzf zako-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.1.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.3.0-x86_64-unknown-linux-gnu/zako
 ```
 
 Keep `lisp/` next to the binary; the core is located relative to the executable, so the
@@ -110,6 +111,7 @@ target\release\zako.exe --daemon
 target\release\zako.exe --connect            # TUI attached to the daemon
 target\release\zako.exe --cli --connect      # CLI attached to the daemon
 target\release\zako.exe --eval "(zako-state)" --connect
+# The daemon and TUI must be the same version; restart the daemon after upgrading
 # Set ZAKO_ENDPOINT to override the endpoint (for example tcp://127.0.0.1:47831)
 
 # One-shot observation and evaluation for scripts and tooling
@@ -155,12 +157,19 @@ Add `--offline` to any xtask command when building without network access.
   and colors; Rust only finds matches and reports the current viewport.
 - **Replace** — `query-replace` / `query-replace-regexp` (`M-%` / `C-M-%`) with
   Emacs-style per-match keys, literal case preservation, `\&`/`\N` expansion, and
-  per-replacement undo groups.
+  one undo group per replacement session.
 - **Dish** — a dired-like directory editor (`C-x d`, also used by `find-file` on a
   directory) with file metadata, marks and deletion flags, batch copy/rename/delete,
   directory creation, sorting, refresh, and a navigation/return stack.
-- **Windows and modes** — splits, minibuffer with prefix completion, mode line,
-  major/minor modes, hooks, and buffer-local variables implemented in Scheme.
+- **Windows and modes** — splits, a general completion framework (providers,
+  prefix/substring filtering, common prefix, selection cycling, accept/cancel,
+  history, and a swappable candidate-list carrier) used by commands, buffers, file
+  paths, text objects, manual entries and LSP; the candidate list renders below the
+  prompt inside the minibuffer window with a `cur/total` counter, two columns, a
+  17-row default candidate limit, long-input wrapping, and a configurable position
+  (`below-prompt` by default, `above-minibuffer`, `at-point`, or a custom rect
+  function that uses a floating window), plus mode line, major/minor modes, hooks,
+  and buffer-local variables implemented in Scheme.
 - **Scheme runtime** — a command loop driven by an editable Scheme core; commands,
   keymaps, and modes live in `lisp/core`, not in Rust. The extension host supports
   native extensions registered at startup, such as the bundled LSP extension.
@@ -172,7 +181,8 @@ Add `--offline` to any xtask command when building without network access.
   highlighting, indentation, folding, structural navigation, and text objects; other
   languages can be added by loading a tree-sitter grammar library.
 - **LSP** — stdio JSON-RPC client with diagnostics, go-to-definition, hover, workspace
-  edits, document symbols, and folding ranges, with crashed-server reporting.
+  edits, document symbols (`M-g i` imenu outline), and folding ranges, with
+  crashed-server reporting.
 - **Terminal** — crossterm backend with a strict cleanup and panic path (alternate
   screen, bracketed paste, focus and resize events), tuned for Windows terminals.
   Mouse capture is left disabled so terminal-native selection keeps working.
@@ -213,7 +223,8 @@ Headless modes accept `--init FILE` to load a different init file.
 
 Launching without a file argument opens the read-only `*Welcome*` page, which points to
 the manual, tutorials and help keys. Add `(set-welcome-page-enabled! #f)` to your init
-file to start in `*scratch*` instead.
+file to start in `*scratch*` instead. Language servers auto-start by default; add
+`(set-box! *lsp-auto-start* #f)` to disable that.
 
 Files above 128 MB are refused when opening, with the size and the limit in the error.
 `ZAKO_MAX_FILE_MB` overrides the limit; `0` removes it.
@@ -245,16 +256,17 @@ scm-mode in `scm.scm`), so edit the file that owns the binding.
 | `C-x d` | open the Dish directory listing (`m` mark, `d` flag delete, `x` delete, `C` copy, `R` rename, `+` mkdir) |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | split / select / delete window |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | move by grapheme; arrow keys map to motion |
-| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | page / buffer start or end / recenter current line |
+| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | page / buffer start or end / recenter current line (cycles middle, top, bottom) |
 | `Enter` / `C-j` / `Tab` | newline / newline and indent / indent current line |
 | `C-d` / `Backspace` (`C-h`) / `C-k` | delete / kill to end of line |
 | `M-d` / `M-Backspace` | kill to end of next word / kill back to start of previous word |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
-| `C-x u` | undo |
-| `M-x` | run command (prefix completion) |
+| `C-x u` / `C-x U` | undo / redo |
+| `M-x` | run command (completion) |
 | `C-g` (`Esc`) | cancel prefix / interrupt |
 | `C-x C-e` | eval-last-sexp |
-| `M-.` | go to definition (start LSP with `M-x lsp-start` first) |
+| `M-.` | go to definition (LSP starts automatically for matching files) |
+| `C-c C-j` | complete at point (LSP; requires a file buffer and a running server) |
 | `C-c C-f` | fold or unfold at point |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | insert / virtualize / realize / toggle / delete virtual content |
 | `C-c v n` / `C-c v p` | next / previous virtual region |
@@ -271,7 +283,9 @@ scm-mode in `scm.scm`), so edit the file that owns the binding.
 | scm-mode: `C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | load file / check parens / match paren / indent region |
 | scm-mode: `C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode: `C-c C-f` | fold or unfold at point |
-| scm-mode: `C-c C-h` / `C-c C-d` | LSP hover / diagnostic count |
+| `M-g n` / `M-g p` | next / previous diagnostic |
+| `M-g i` | imenu outline of the current buffer's symbols (LSP) |
+| scm-mode: `C-c C-h` / `C-c C-d` | LSP hover / diagnostics list |
 
 ## Development
 

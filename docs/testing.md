@@ -73,8 +73,10 @@ query-replace 同理：`query-replace` / `query-replace-regexp` 读按键并逐�
 | `buffers/` | 创建、切换、kill、buffer 命名 |
 | `windows/` | 分屏、删除、布局、mode-line |
 | `display/` | 帧、face、高亮、滚动、光标、chrome |
+| `diagnostics/` | 诊断列表、导航、过期与空状态 |
+| `doc/` | 手册节点、导航、链接、分页教程与只读渲染 |
 | `minibuffer/` | prompt、补全、`M-x`、messages |
-| `scheme/` | eval、keymap、命令分发、task |
+| `scheme/` | eval、keymap、命令分发、task、process |
 | `scm-mode/` | Scheme 模式的缩进、导航、求值、注释 |
 | `search/` | isearch、query-replace |
 | `session/` | 首帧、退出/保存、eval 错误与边界 |
@@ -170,13 +172,21 @@ target\debug\zako.exe --eval "(%frame-snapshot)" |
 脚本自己的 `target/tests/<case>/lsp.log`，断言直接读这个日志。Rust 测试负责设置
 `ZAKO_TEST_PYTHON` / `ZAKO_TEST_SECRET_*`，没有 Python 时跳过 LSP 用例。
 
+普通测试通过 Scheme 配置关闭自动启动：`lisp/tests/harness.scm`、`core-test.scm`、
+`scm-test.scm` 设置 `(set-box! *lsp-auto-start* #f)` 并运行 `after-init-hook`，daemon 与
+TUI 测试在隔离配置目录的 `init.scm` 中写入同样的 `set-box!`，避免普通脚本打开 `.scm`
+buffer 时意外拉起真实语言服务器。自动启动用例默认开启，或显式写入
+`(set-box! *lsp-auto-start* #t)`（`headless::lsp::lsp_auto_starts_without_manual_start`、
+`headless::lsp::lsp_auto_start_can_be_disabled_in_scheme_init` 与
+`issues_daemon_visibility::lsp_auto_start_publishes_diagnostics_while_idle`）。
+
 ## 3. 异步
 
 `%next-event` 的顺序：
 
 1. 已到达的 async 事件先返回；
 2. 再处理 client mailbox；
-3. 都没有就阻塞等待，100 ms tick 检查 quit。
+3. 都没有就阻塞等待；100 ms tick 检查 quit、轮询扩展（自动启动/文档同步/LSP 通知），扩展报告模型变化时提交新帧。
 
 `session/eval-barriers.scm` 直接调用 `%next-event` + `dispatch-async!`
 验证顺序；不需要按键，也不需要 `sleep` 的固定窗口。
@@ -242,7 +252,7 @@ workspace 定位在共享的 `support.rs`：
 | `tui_isearch_reports_failure_and_wrap` | `[Wrapped]` 瞬时提示、失败提示与光标保持 |
 | `tui_isearch_regexp_recovers_from_an_invalid_pattern` | regexp 入口、非法模式提示、Backspace 恢复、重复命中 |
 | `tui_isearch_regexp_binding_starts_regexp_mode` | `C-M-s` 的终端解码与 keymap |
-| `tui_query_replace_asks_and_undoes_one_replacement` | `M-%`、y/y/q、大小写保持、逐替换 undo |
+| `tui_query_replace_asks_and_undoes_one_replacement` | `M-%`、y/y/q、大小写保持、一次 undo 撤销整次会话 |
 | `tui_query_replace_regexp_expands_groups` | regexp 替换、`\2\1` 展开、`!` |
 | `tui_query_replace_skips_and_exits_on_dot` | `n` 跳过、`.` 替换并退出 |
 | `tui_splits_windows_with_c_x_3` | `C-x 3` 分屏后出现两个 mode line |
@@ -296,6 +306,7 @@ IME、鼠标拖拽和 panic 后的终端状态仍需人工；alternate screen �
 - 帧快照：`crates/zako-lisp/src/frame_text.rs`
 - 帧查询原语：`crates/zako-lisp/src/native/display.rs`
 - 事件泵：`crates/zako-lisp/src/native/events.rs`
+- 进程与进程树：`crates/zako-lisp/src/process.rs`、`crates/zako-platform/src/process.rs`
 - headless 入口：`crates/zako-lisp/src/owner.rs`
 - 集成测试：`crates/zako/tests/headless/`、`crates/zako/tests/tui/`
 - TUI 快照：`crates/zako/tests/tui/snapshots/tui__*.snap`

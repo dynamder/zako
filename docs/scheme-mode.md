@@ -91,3 +91,63 @@ source 位置计算，前置 `Replace` / `Insert` 隐藏或增加换行不影响
 `*scratch*` 启动即 `scm-mode`；`C-x C-e` / `C-M-x` 的结果进 echo area，错误
 显示 `Eval error at line N: ...`。`load-file` 错误进 echo，完整 Steel span 仍由
 Steel 自己给出。
+
+
+## 3. LSP 命令与候选列表
+
+`C-c C-j`（全局键位）调用 `lsp-completion`，在 point 处请求 LSP
+补全。它需要两个前置条件：
+
+1. 当前 buffer 关联了磁盘文件（例如用 `C-x C-f` 打开 `.scm` 文件）；
+2. 该文件有活动的 LSP 会话。打开匹配文件后默认自动启动；也可以 `M-x lsp-start`
+   手动启动（回显 `LSP: running`），用 `M-x lsp-status` 或 `(%lsp-status)`
+   确认状态为 `running`，尚未启动时为 `off`。
+
+`*scratch*` 没有关联文件，**目前不支持 LSP 补全**：`M-x lsp-start` 回显
+`LSP: error: buffer has no file`，按 `C-c C-j` 回显 `LSP error: no language
+server`。`steel-language-server` 目前只对当前文档里的定义与 stdlib 提供补全，
+跨文档或只在工作区磁盘上的定义不会出现在候选里。
+
+`C-c C-j`：无候选回显 `No completions`；按 label 去重后只有一个候选时直接插入
+并回显 `Inserted <label>`；多个候选打开 minibuffer（prompt 为 `Completion: `），
+每个候选显示 `(kind)` 与 detail，`Enter` 应用，`C-g` 取消。会话未启动时在
+后台任务开始前就回显 `LSP error: no language server`；等待结果时 `C-g` 取消并回显
+`Completion cancelled`。`M-.`（全局 `lsp-goto-definition`）与 `C-c C-h`
+（scm-mode-map 里的 `lsp-hover`）依赖同样的前置条件。
+
+### 3.1 候选列表的位置与上限
+
+`C-c C-j`、`M-x`、切换 buffer 等所有补全共用同一套候选列表；完整说明见手册的
+《补全与候选列表》。操作要点：
+
+- 默认位置 `below-prompt`：候选在 minibuffer window 的提示行下方每行一个。提示行
+  是「计数前缀 + prompt + 输入」，计数前缀是左对齐占 7 个显示列的 `cur/total`（`%-6s `）
+  （例如 `1/6`；选中 prompt 时为 `*/6`，不可补全时为 `!/6`）。候选两列：左列
+  为候选名 + ` (kind)`（命令候选放首个全局键位），右列为 detail/docstring 首行，
+  超出显示 `…`。
+- 默认 `below-prompt` 下，0 候选只保留提示行（`*/0` 或 `!/0`）。可见候选上限默认 17；minibuffer 高度
+  为提示行数 + 候选上限，有候选时在会话内只增不减，受 frame 高度限制，退出补全
+  恢复 1。
+- 输入较长时，提示行在 point 达到 minibuffer 窗宽 80% 且整行超宽后按显示列宽换行
+  （宽字符按 2 列，计数前缀不计入 point）。这是对 Emacs vertico 字符位置语义的
+  有意偏离，不等价于 Emacs 的 `(point)`。
+- 位置配置入口：`(set-completion-popup-position! position)`（可在用户 init 或
+  `*scratch*` 求值），默认 `'below-prompt`，可设 `'below-prompt`、
+  `'above-minibuffer`、`'at-point` 或 `(lambda (state) rect-or-#f)`，函数返回
+  `(x y width height)` 或 `#f`。未知值报错
+  `unknown completion popup position: ...`；函数返回非 rect/#f 报错
+  `completion popup position function must return a rect or #f`。
+- `above-minibuffer` / `at-point` 复用 floating 窗口 `*Completions*`（候选单列
+  最多 8 行）；空间不足或会与 minibuffer 重叠时不弹窗且不报错。
+- 上限配置入口：`(set-completion-candidate-limit! n)`，默认 17，`n` 必须为正整数，
+  否则报错 `completion candidate limit must be a positive integer: ...`。
+- `(completion-popup-rect state)` 返回候选区矩形：`below-prompt` 返回候选区当前
+  真实几何（跟随 minibuffer window 当前高度与 frame 缩放），没有候选行或 0 候选时
+  返回 `#f`；`above-minibuffer` / `at-point` / 自定义函数同样返回 rect 或 `#f`。
+
+在 init.scm 里调整位置与上限的示例：
+
+```scheme
+(set-completion-popup-position! 'above-minibuffer)
+(set-completion-candidate-limit! 10)
+```

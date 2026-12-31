@@ -22,22 +22,21 @@ zako 希望提供一个 Emacs 风格、对新手友好、便于快速定制，�
 
 ## 当前状态
 
-zako 当前版本为 0.1.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
+zako 当前版本为 0.3.0，仍在积极开发中。Windows 和 Linux 是受支持并通过 CI 测试的
 平台；macOS 目前尚未测试。
 
 目前可用的功能包括：
 
 - 基于 rope 的编辑：按 grapheme cluster 移动和删除、undo/redo、marker 与 overlay、
   region 高亮，以及保留 BOM 和换行符的 UTF-8/UTF-16/GBK 文件读写。
-- 字面量与 regexp isearch、query-replace、多条目 kill ring、类 dired 的目录编辑器
-  `dish`（`C-x d`）、`scm-mode`、tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，以及
-  LSP 诊断、跳转定义、hover 和 workspace edit。
+- 字面量与 regexp isearch、query-replace、多条目 kill ring、`scm-mode`、
+  tree-sitter 高亮与缩进、折叠、可编辑虚拟内容，LSP 诊断、跳转定义、hover、
+  workspace edit，`M-g i` imenu 大纲，以及类 dired 的目录编辑器 `dish`（`C-x d`）。
 - 无终端的 CLI、batch、eval 和 query 模式，以及实验性的单会话 daemon（由一个 TUI
   和若干只做 eval 的 CLI 客户端共享）。
 
-尚未实现：imenu、通用补全、register、矩形操作、多 frame、soft wrap 和鼠标编辑。
-LSP 功能需要外部语言服务器（默认是 `steel-language-server`），并且需要先用
-`M-x lsp-start` 启动。
+尚未实现：register、矩形操作、多 frame、soft wrap 和鼠标编辑。LSP 服务器（默认是 `steel-language-server`）会在
+`auto_start` 启用时随匹配文件自动启动；编辑停止 250 ms 后才会发送文档变更并刷新诊断。
 
 ## 安装
 
@@ -50,15 +49,15 @@ LSP 功能需要外部语言服务器（默认是 `steel-language-server`），�
 Windows（PowerShell）：
 
 ```powershell
-Expand-Archive zako-v0.1.0-x86_64-pc-windows-msvc.zip -DestinationPath .
-.\zako-v0.1.0-x86_64-pc-windows-msvc\zako.exe
+Expand-Archive zako-v0.3.0-x86_64-pc-windows-msvc.zip -DestinationPath .
+.\zako-v0.3.0-x86_64-pc-windows-msvc\zako.exe
 ```
 
 Linux：
 
 ```sh
-tar -xzf zako-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-./zako-v0.1.0-x86_64-unknown-linux-gnu/zako
+tar -xzf zako-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+./zako-v0.3.0-x86_64-unknown-linux-gnu/zako
 ```
 
 请把 `lisp/` 放在可执行文件旁边；核心是按可执行文件位置查找的，因此压缩包不需要
@@ -104,6 +103,7 @@ target\release\zako.exe --daemon
 target\release\zako.exe --connect            # TUI 附着到 daemon
 target\release\zako.exe --cli --connect      # CLI 附着到 daemon
 target\release\zako.exe --eval "(zako-state)" --connect
+# daemon 与 TUI 必须是同一版本；升级后先重启 daemon 再附着
 # 用 ZAKO_ENDPOINT 覆盖端点（例如 tcp://127.0.0.1:47831）
 
 # 给脚本和工具用的一次性观测与求值
@@ -144,12 +144,17 @@ cargo xtask ci
   smart-case、回绕、失败/非法模式提示，并高亮可见范围内全部匹配（当前匹配更亮，
   其余灰色）；交互和配色在 Scheme 侧，Rust 只负责找匹配和当前可见区间。
 - **替换**——`query-replace` / `query-replace-regexp`（`M-%` / `C-M-%`），逐匹配
-  键位、literal 大小写保持、`\&`/`\N` 展开，并按每个替换划分 undo 组。
+  键位、literal 大小写保持、`\&`/`\N` 展开，整次替换会话共享一个 undo 组。
 - **Dish**——类 dired 的目录编辑器（`C-x d`；`find-file` 打开目录时也会进入）：
   文件属性显示、标记与删除旗标、批量复制/重命名/删除、创建目录、排序、刷新，以及
   目录导航与返回记录。
-- **窗口与模式**——分屏、带前缀补全的 minibuffer、mode line、major/minor mode、
-  hook 和 buffer-local 变量，全部在 Scheme 侧实现。
+- **窗口与模式**——分屏、通用补全框架（providers、前缀/子串过滤、公共前缀、选择循环、
+  接受/取消、历史、命令/buffer/文件路径/文本对象/手册节点/LSP 来源，以及可替换的
+  候选列表载体）驱动的 minibuffer：候选列表默认显示在提示行下方（minibuffer window
+  内），带 `cur/total` 计数、左右两列、默认 17 行候选上限、长输入换行；位置可配置为
+  `below-prompt`（默认）、`above-minibuffer`、`at-point` 或返回 rect 的自定义函数
+  （后三者使用浮窗）。另有 mode line、major/minor mode、hook 和 buffer-local 变量，
+  全部在 Scheme 侧实现。
 - **Scheme 运行时**——由可编辑的 Scheme core 驱动的命令循环；命令、keymap、mode 都在
   `lisp/core`，不在 Rust 里。扩展宿主支持在启动时注册原生扩展，例如内置的 LSP 扩展。
 - **scm-mode**——缩进、electric pair 与 electric indent、注释切换、
@@ -159,7 +164,7 @@ cargo xtask ci
   capture 到 face 的映射和 LSP server 列表。内置 Scheme 的高亮、缩进、折叠、结构导航
   和 text object；其他语言可以通过加载 tree-sitter grammar 动态库添加。
 - **LSP**——stdio JSON-RPC 客户端，支持诊断、跳转定义、hover、workspace edit、
-  document symbol 和 folding range，并能报告崩溃的语言服务器。
+  document symbol（`M-g i` imenu 大纲）和 folding range，并能报告崩溃的语言服务器。
 - **终端**——crossterm 后端，严格处理清理和 panic 路径（alternate screen、bracketed
   paste、focus 和 resize 事件），针对 Windows 终端调优。鼠标捕获保持关闭，以便继续
   使用终端原生选择。
@@ -196,7 +201,8 @@ Scheme core 不内嵌进二进制。启动时 zako 按以下顺序解析 core �
 
 不带文件参数启动时默认打开只读欢迎页 `*Welcome*`，其中列出内置手册、教程和帮助
 入口。想启动后直接停在 `*scratch*`，在用户 init 中加入
-`(set-welcome-page-enabled! #f)`。
+`(set-welcome-page-enabled! #f)`。语言服务器默认自动启动；在用户 init 中加入
+`(set-box! *lsp-auto-start* #f)` 可关闭自动启动。
 
 打开超过 128 MB 的文件会被拒绝，报错里带实际大小和上限。`ZAKO_MAX_FILE_MB`
 可以改上限，设为 `0` 表示不限制。
@@ -228,16 +234,17 @@ doc、dish 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.
 | `C-x d` | 打开 Dish 目录列表（`m` 标记、`d` 标记删除、`x` 删除、`C` 复制、`R` 重命名、`+` 建目录） |
 | `C-x 2` / `C-x 3` / `C-x o` / `C-x 0` / `C-x 1` | 分屏 / 切窗口 / 关窗口 |
 | `C-f` `C-b` `C-n` `C-p` `C-a` `C-e` `M-f` `M-b` | 按 grapheme 移动；方向键对应移动 |
-| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | 翻页 / 文件首尾 / 当前行居中 |
+| `C-v` / `M-v` / `M-<` / `M->` / `C-l` | 翻页 / 文件首尾 / 当前行居中（重复按在中间/顶部/底部间循环） |
 | `Enter` / `C-j` / `Tab` | 换行 / 换行并缩进 / 缩进当前行 |
 | `C-d` / `Backspace`（`C-h`）/ `C-k` | 删除 / 行尾 kill |
 | `M-d` / `M-Backspace` | 杀到下一个词尾 / 向前杀到上一个词首 |
 | `C-@` `C-w` `M-w` `C-M-w` `C-y` `M-y` | mark / kill / copy / append-next-kill / yank / yank-pop |
-| `C-x u` | undo |
-| `M-x` | 执行命令（支持前缀补全） |
+| `C-x u` / `C-x U` | undo / redo |
+| `M-x` | 执行命令（支持补全） |
 | `C-g`（`Esc`） | 取消前缀 / 中断 |
 | `C-x C-e` | eval-last-sexp |
-| `M-.` | 跳到定义（需要先 `M-x lsp-start`） |
+| `M-.` | 跳到定义（匹配文件会自动启动 LSP） |
+| `C-c C-j` | 在 point 处补全（LSP；需要关联文件且 LSP 会话运行中） |
 | `C-c C-f` | 折叠或展开位置处的代码 |
 | `C-c v i` / `C-c v v` / `C-c v r` / `C-c v t` / `C-c v d` | 插入 / 虚拟化 / 写回 / 切换 / 删除虚拟内容 |
 | `C-c v n` / `C-c v p` | 下一个 / 上一个虚拟 region |
@@ -254,7 +261,9 @@ doc、dish 和 scm-mode 各自维护局部 map（`isearch.scm`、`query-replace.
 | scm-mode：`C-c C-l` / `C-c C-k` / `C-c C-p` / `C-c C-i` | 加载当前文件 / check-parens / 匹配括号 / 缩进 region |
 | scm-mode：`C-c C-t` / `C-c C-s` | mark text object / mark symbol |
 | scm-mode：`C-c C-f` | 折叠或展开位置处的代码 |
-| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断计数 |
+| `M-g n` / `M-g p` | 下一条 / 上一条诊断 |
+| `M-g i` | 当前 buffer 的符号大纲（imenu，来自 LSP） |
+| scm-mode：`C-c C-h` / `C-c C-d` | LSP hover / 诊断列表 |
 
 ## 开发
 

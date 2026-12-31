@@ -237,8 +237,9 @@ pub struct Buffer {
 pub struct FrameDisplay {
     pub size: (u16, u16),
     pub windows: Vec<WindowDisplay>,
-    pub minibuffer: Option<TextLine>,
-    pub echo: Option<TextLine>,
+    pub floating: Vec<WindowDisplay>, // 按 z 升序（先画在下）
+    pub minibuffer_window: Option<WindowDisplay>, // 贴底的 minibuffer window
+    pub echo: Option<TextLine>, // 画在 minibuffer window 最上一行
     pub faces: Arc<FaceTable>,
     pub title: String,
 }
@@ -251,6 +252,7 @@ pub struct WindowDisplay {
     pub lines: Vec<LineDisplay>,
     pub modeline: Option<TextLine>,
     pub selected: bool,
+    pub z: Option<u16>, // Some 表示 floating 层
 }
 
 pub struct LineDisplay {
@@ -265,6 +267,8 @@ pub struct LineDisplay {
   （跨 Real/虚拟层）时不画。背景用 `region` face 先写，随后带背景的 face
   （搜索、诊断、overlay）覆盖它，前景和 bold 不受影响。
 
+- 绘制层序：tiled windows → `floating` 层（按 z 升序，每层矩形先清空为不透明再画文本，裁剪到 frame 区域）→ minibuffer window（不透明，画自己的 buffer；提示行在其最上一行，下方各行留给候选）→ echo/notice（覆盖 minibuffer window 最上一行）。`FrameDisplay::row_text`/`face_at`、快照和 paint 共用同一层序；floating 与 minibuffer window 不参与 split tree 与 `assign_rects`，`%resize-frame!` 和高度变化都把 floating 矩形 clamp 进减去 minibuffer 行后的内容区，因此它们不会重叠。
+- minibuffer window 高度默认 1，可由 Scheme 设成 N 行；它显示内部 `*minibuffer*` buffer（`BufferVisibility::Internal`，不出现在 `buffer-list`、`window-list`），不可选中/删除/换 buffer。prompt/input 由 Scheme 写入该 buffer：`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀；光标位置由 buffer point 派生。echo 只在 minibuffer 未激活时显示在其最上一行。
 - `ratatui::Buffer::set_stringn` 会把宽字符放在第一列、重置后续列；`BufferDiff`
   按 cell width 跳过 trailing column。CJK 的 2 列布局已验证。
 - v1 不做 soft wrap；长行 truncate + 横向滚动。owner 只给可见 char range，UI 从 x=0 画。
@@ -349,6 +353,7 @@ crossterm 在 raw 模式下对字节的改写：
 | 命令 | Emacs | zako | 理由 |
 |---|---|---|---|
 | undo | `C-/`（另 `C-_`、`C-x u`） | 只留 `C-x u` | 前两个会被终端改写成 `C-7`；`C-x u` 是 Emacs 原有绑定 |
+| redo | 无默认键 | `C-x U` | 与 `C-x u` 镜像；`C-x U` 空闲且不会被终端改写 |
 | 退格 | `DEL` / `C-h`（终端擦除字符为 `^H` 时） | `Backspace` 与 `C-h` 都绑 `delete-backward-char` | 复刻 Emacs `normal-erase-is-backspace` 对 `erase=^H` 终端的处理 |
 | help / Info | `C-h` 前缀（`C-h f/k/a/b/i`） | `C-c h` 前缀；`F1` 是 `help-for-help` | `C-h` 被终端退格占用，不能同时做帮助前缀 |
 | 取消 | `ESC ESC ESC` | `Esc`、`C-g` | 终端里 Esc 是独立命名键；Emacs 的三连 Esc 在终端上同样受 ESC 前缀影响 |
@@ -467,27 +472,37 @@ crossterm 在 raw 模式下对字节的改写：
 
 ```
 crates/
-  zako-core/     buffer.rs editor.rs window.rs frame.rs undo.rs marker.rs overlay.rs
-                 grapheme.rs encoding.rs face.rs highlight.rs diagnostics.rs key.rs
-  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs sexp.rs
-  zako-lisp/     runtime.rs engine.rs owner.rs lang.rs lsp.rs task.rs native.rs native/*.rs
-  zako-lsp/      client.rs jsonrpc.rs
-  zako-render/   display.rs layout.rs
+  zako-core/     buffer.rs editor.rs edit.rs window.rs frame.rs chrome.rs undo.rs marker.rs
+                 overlay.rs rect.rs pos.rs ids.rs options.rs grapheme.rs encoding.rs face.rs
+                 highlight.rs diagnostics.rs event.rs key.rs error.rs virtuals.rs
+                 test_support.rs lib.rs
+  zako-lang/     scheme.rs parse.rs highlight.rs indent.rs nav.rs sexp.rs symbol.rs
+                 textobject.rs tree.rs query.rs profile.rs injection.rs grammar.rs fold.rs lib.rs
+  zako-lisp/     runtime.rs engine.rs owner.rs extension.rs lang.rs lang/window.rs task.rs
+                 process.rs search.rs frame_text.rs native.rs native/buffer.rs native/display.rs
+                 native/events.rs native/files.rs native/language.rs native/process.rs
+                 native/register.rs native/search.rs native/syntax.rs native/system.rs
+                 native/tasks.rs native/tree.rs native/virtuals.rs native/window.rs lib.rs
+  zako-lsp/      client.rs jsonrpc.rs id.rs lib.rs
+  zako-lsp-host/ facts.rs extension.rs native.rs session.rs workspace_edit.rs lib.rs
+  zako-render/   display.rs layout.rs lib.rs
   zako-protocol/ lib.rs local.rs remote.rs transport.rs
   zako-tui/      lib.rs terminal.rs input.rs paint.rs
-  zako-platform/ paths.rs
+  zako-platform/ paths.rs process.rs lib.rs
   zako/          main.rs cli.rs daemon.rs
   zako-spike/    src/bin/steel_spike.rs src/bin/tui_spike.rs
-xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs doctor.rs dist.rs install.rs
+xtask/           main.rs cli.rs workspace.rs tasks.rs lsp_smoke.rs docs.rs process.rs doctor.rs
+                 dist.rs install.rs
 lisp/
   core/          init.scm command-loop.scm keymap.scm commands.scm kill-ring.scm
-                 buffer.scm window.scm minibuffer.scm modes.scm hooks.scm faces.scm
+                 buffer.scm window.scm float.scm minibuffer.scm modes.scm hooks.scm faces.scm
                  messages.scm files.scm undo.scm lsp.scm tasks.scm state.scm
                  scm.scm events.scm util.scm vars.scm isearch.scm query-replace.scm
-                 doc.scm welcome.scm
+                 doc.scm welcome.scm virtuals.scm virtual-commands.scm fold.scm
+                 languages.scm diagnostics.scm eval.scm eval-raw.scm handler.scm
 ```
 
-不用 `mod.rs`，用 `xxx.rs` + `xxx/`。
+库和二进制代码不用 `mod.rs`，用 `xxx.rs` + `xxx/`；`crates/zako/tests/` 下的共享测试支持目录（`issues_support/mod.rs`、`issues_daemon_support/mod.rs`）是例外。
 
 ## 8. 非目标（v1）
 

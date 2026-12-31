@@ -34,6 +34,10 @@ pub fn isolated_home(label: &str) -> PathBuf {
 
 pub fn isolate(command: &mut Command, label: &str) {
     let home = isolated_home(label);
+    let config = home.join("config").join("zako");
+    fs::create_dir_all(&config).expect("create isolated config dir");
+    fs::write(config.join("init.scm"), "(set-box! *lsp-auto-start* #f)\n")
+        .expect("write isolated init");
     command
         .env("APPDATA", home.join("config"))
         .env("XDG_CONFIG_HOME", home.join("config"))
@@ -51,18 +55,23 @@ pub struct TestDaemon {
 
 impl TestDaemon {
     pub fn start(cwd: &Path, label: &str) -> Self {
-        Self::start_with_env(cwd, label, &[])
+        Self::start_with_init(cwd, label, "(set-box! *lsp-auto-start* #f)\n", &[])
     }
 
     pub fn start_without_welcome(cwd: &Path, label: &str) -> Self {
-        let config = isolated_home(label).join("config").join("zako");
-        fs::create_dir_all(&config).expect("create issues config dir");
-        fs::write(config.join("init.scm"), "(set-welcome-page-enabled! #f)\n")
-            .expect("write issues init");
-        Self::start_with_env(cwd, label, &[])
+        Self::start_with_init(
+            cwd,
+            label,
+            "(set-welcome-page-enabled! #f)\n(set-box! *lsp-auto-start* #f)\n",
+            &[],
+        )
     }
 
     pub fn start_with_env(cwd: &Path, label: &str, envs: &[(&str, String)]) -> Self {
+        Self::start_with_init(cwd, label, "(set-box! *lsp-auto-start* #f)\n", envs)
+    }
+
+    pub fn start_with_init(cwd: &Path, label: &str, init: &str, envs: &[(&str, String)]) -> Self {
         let logs = root().join("target/issues-logs");
         fs::create_dir_all(&logs).expect("create issues log dir");
         let log_path = logs.join(format!("daemon-{label}-{}.log", std::process::id()));
@@ -77,6 +86,9 @@ impl TestDaemon {
             .stderr(stderr);
         isolate(&mut command, label);
         let home = isolated_home(label);
+        let config = home.join("config").join("zako");
+        fs::create_dir_all(&config).expect("create issues config dir");
+        fs::write(config.join("init.scm"), init).expect("write issues init");
         for (key, value) in envs {
             command.env(key, value);
         }

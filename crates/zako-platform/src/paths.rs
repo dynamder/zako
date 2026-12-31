@@ -58,6 +58,22 @@ pub fn init_file() -> PathBuf {
     config_dir().join("init.scm")
 }
 
+/// The directory zako treats as the workspace root: `cwd` or its nearest
+/// ancestor containing `.git` (which may be a file for worktrees and
+/// submodules).
+pub fn workspace_root(cwd: &Path) -> PathBuf {
+    let mut dir = cwd;
+    loop {
+        if dir.join(".git").exists() {
+            return dir.to_path_buf();
+        }
+        match dir.parent() {
+            Some(parent) => dir = parent,
+            None => return cwd.to_path_buf(),
+        }
+    }
+}
+
 /// Default local endpoint for the session daemon.
 ///
 /// Windows uses a per-user named pipe; Unix uses a socket in the per-user data
@@ -199,5 +215,17 @@ mod tests {
             ),
             PathBuf::from("from-steel")
         );
+    }
+
+    #[test]
+    fn workspace_root_uses_the_git_ancestor() {
+        let base = std::env::temp_dir().join(format!("zako-workspace-{}", std::process::id()));
+        let repo = base.join("repo");
+        let sub = repo.join("src/nested");
+        std::fs::create_dir_all(&sub).expect("create tree");
+        std::fs::write(repo.join(".git"), "gitdir: elsewhere").expect("write .git file");
+
+        assert_eq!(workspace_root(&sub), repo);
+        let _ = std::fs::remove_dir_all(base);
     }
 }

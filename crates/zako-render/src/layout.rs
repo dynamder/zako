@@ -8,9 +8,7 @@ use unicode_width::UnicodeWidthStr;
 use zako_core::pos::{
     BytePos, ByteRange, CellPos, CellRange, CharPos, CharRange, SourcePos, SourceRange,
 };
-use zako_core::{
-    Buffer, Chrome, Editor, Window, grapheme::display_width_with_tabs, ids::key_to_u64,
-};
+use zako_core::{Buffer, Chrome, Editor, Window, ids::key_to_u64};
 
 use crate::display::{FaceRun, FrameDisplay, LineDisplay, TextLine, WindowDisplay};
 use zako_core::face::FaceId;
@@ -136,45 +134,40 @@ fn diagnostic_runs(
 pub fn build_frame(editor: &Editor) -> FrameDisplay {
     let size = editor.size();
     let faces = Arc::new(editor.faces.clone());
+    let selected = editor.selected_window_id();
     let mut windows = Vec::new();
-
     for window_id in editor.selected_frame().leaves() {
-        let Some(window) = editor.window(window_id).ok() else {
-            continue;
-        };
-        let Some(buffer) = editor.buffer(window.buffer()).ok() else {
-            continue;
-        };
-        let selected = editor.selected_window_id() == window_id;
-        let lines = build_lines(editor, window, selected);
-        let modeline = if window.modeline() {
-            Some(TextLine::new(
-                clip_text(window.modeline_text(), window.rect().w as usize),
-                if selected {
-                    FaceId::MODE_LINE
-                } else {
-                    FaceId::MODE_LINE_INACTIVE
-                },
-            ))
-        } else {
-            None
-        };
-        windows.push(WindowDisplay {
-            rect: window.rect(),
-            buffer: key_to_u64(window.buffer()),
-            version: buffer.version,
-            lines,
-            modeline,
-            selected,
-        });
+        if let Some(display) = build_window_display(editor, window_id, window_id == selected) {
+            windows.push(display);
+        }
     }
 
-    let (minibuffer, echo, cursor) = chrome_lines(editor, size);
+    let mut floating_ids = editor.selected_frame().floating().to_vec();
+    floating_ids.sort_by_key(|id| {
+        editor
+            .window(*id)
+            .ok()
+            .and_then(|window| window.floating())
+            .unwrap_or(0)
+    });
+    let mut floating = Vec::new();
+    for window_id in floating_ids {
+        if let Some(display) = build_window_display(editor, window_id, false) {
+            floating.push(display);
+        }
+    }
+
+    let minibuffer_window = editor
+        .selected_frame()
+        .minibuffer()
+        .and_then(|window_id| build_window_display(editor, window_id, false));
+    let (echo, cursor) = chrome_lines(editor, size);
 
     FrameDisplay {
         size,
         windows,
-        minibuffer,
+        floating,
+        minibuffer_window,
         echo,
         faces,
         title: editor
@@ -184,6 +177,37 @@ pub fn build_frame(editor: &Editor) -> FrameDisplay {
             .unwrap_or_else(|| "zako".to_string()),
         cursor,
     }
+}
+
+fn build_window_display(
+    editor: &Editor,
+    window_id: zako_core::WindowId,
+    selected: bool,
+) -> Option<WindowDisplay> {
+    let window = editor.window(window_id).ok()?;
+    let buffer = editor.buffer(window.buffer()).ok()?;
+    let lines = build_lines(editor, window, selected);
+    let modeline = if window.modeline() {
+        Some(TextLine::new(
+            clip_text(window.modeline_text(), window.rect().w as usize),
+            if selected {
+                FaceId::MODE_LINE
+            } else {
+                FaceId::MODE_LINE_INACTIVE
+            },
+        ))
+    } else {
+        None
+    };
+    Some(WindowDisplay {
+        rect: window.rect(),
+        buffer: key_to_u64(window.buffer()),
+        version: buffer.version,
+        lines,
+        modeline,
+        selected,
+        z: window.floating(),
+    })
 }
 
 fn build_lines(editor: &Editor, window: &Window, _selected: bool) -> Vec<LineDisplay> {
@@ -582,41 +606,11 @@ fn clip_text(text: &str, width: usize) -> String {
     out
 }
 
-fn chrome_lines(
-    editor: &Editor,
-    size: (u16, u16),
-) -> (Option<TextLine>, Option<TextLine>, Option<(u16, u16)>) {
+fn chrome_lines(editor: &Editor, size: (u16, u16)) -> (Option<TextLine>, Option<(u16, u16)>) {
     let chrome: &Chrome = &editor.chrome;
     let width = size.0 as usize;
-    let bottom = size.1.saturating_sub(1);
-    let mut cursor = None;
-
-    let minibuffer = chrome.minibuffer.as_ref().map(|(prompt, input)| {
-        let text = clip_text(&format!("{prompt}{input}"), width);
-        let prompt_text = clip_text(prompt, width);
-        let runs = if prompt_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![FaceRun {
-                bytes: ByteRange::new(BytePos::ZERO, BytePos::new(prompt_text.len())),
-                cells: CellRange::new(
-                    CellPos::ZERO,
-                    CellPos::new(UnicodeWidthStr::width(prompt_text.as_str())),
-                ),
-                face: FaceId::MINIBUFFER_PROMPT,
-            }]
-        };
-        let column =
-            display_width_with_tabs(&text, editor.options.tab_width).min(width.saturating_sub(1));
-        cursor = Some((column as u16, bottom));
-        TextLine {
-            text,
-            face: FaceId::MINIBUFFER,
-            runs,
-        }
-    });
-
-    let echo = if minibuffer.is_none() {
+    let active = editor.minibuffer_active();
+    let echo = if !active {
         chrome.echo.as_ref().map(|message| {
             TextLine::new(
                 clip_text(message, width),
@@ -631,11 +625,35 @@ fn chrome_lines(
         None
     };
 
-    if minibuffer.is_none() {
-        cursor = window_cursor(editor, size);
-    }
+    let cursor = if active {
+        minibuffer_cursor(editor, size)
+    } else {
+        window_cursor(editor, size)
+    };
 
-    (minibuffer, echo, cursor)
+    (echo, cursor)
+}
+
+fn minibuffer_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
+    let window = editor.window(editor.minibuffer_window_id()).ok()?;
+    let buffer = editor.buffer(window.buffer()).ok()?;
+    let rect = window.rect();
+    if rect.h == 0 || rect.w == 0 || rect.y >= size.1 {
+        return None;
+    }
+    let point = buffer.point();
+    let start_line = buffer.char_line(window.start());
+    let point_line = buffer.char_line(point);
+    if point_line < start_line {
+        return None;
+    }
+    let row = point_line - start_line;
+    if row >= rect.h as usize {
+        return None;
+    }
+    let column = buffer.display_col(point, editor.options.tab_width);
+    let x = column.get().min(rect.w.saturating_sub(1) as usize);
+    Some((rect.x + x as u16, rect.y + row as u16))
 }
 
 fn window_cursor(editor: &Editor, size: (u16, u16)) -> Option<(u16, u16)> {
@@ -805,21 +823,57 @@ mod tests {
     #[test]
     fn minibuffer_cursor_and_echo() {
         let mut editor = editor_with("", (20, 6));
-        editor.chrome = Chrome {
-            minibuffer: Some(("M-x ".to_string(), "save".to_string())),
-            ..Chrome::default()
-        };
+        editor.show_minibuffer("M-x ", "save").unwrap();
         let frame = build_frame(&editor);
         assert_eq!(frame.cursor, Some((8, 5)));
         assert_eq!(frame.echo, None);
-        assert_eq!(frame.minibuffer.as_ref().unwrap().text, "M-x save");
+        let minibuffer = frame.minibuffer_window.as_ref().unwrap();
+        assert_eq!(minibuffer.rect, zako_core::Rect::new(0, 5, 20, 1));
+        assert_eq!(minibuffer.lines[0].text, "M-x save");
+        assert_eq!(frame.row_text(5), "M-x save");
 
+        editor.hide_minibuffer().unwrap();
         editor.chrome = Chrome {
             echo: Some("Wrote file".to_string()),
             ..Chrome::default()
         };
         let frame = build_frame(&editor);
         assert_eq!(frame.echo.as_ref().unwrap().text, "Wrote file");
+        assert_eq!(frame.row_text(5), "Wrote file");
+    }
+
+    #[test]
+    fn minibuffer_window_renders_configured_rows() {
+        let mut editor = editor_with("hello\n", (20, 8));
+        editor.set_minibuffer_height(3).unwrap();
+        editor.show_minibuffer("M-x ", "ab").unwrap();
+        let frame = build_frame(&editor);
+        assert_eq!(frame.windows[0].rect, zako_core::Rect::new(0, 0, 20, 5));
+        let minibuffer = frame.minibuffer_window.as_ref().unwrap();
+        assert_eq!(minibuffer.rect, zako_core::Rect::new(0, 5, 20, 3));
+        assert_eq!(minibuffer.lines.len(), 3);
+        assert_eq!(minibuffer.lines[0].row, 5);
+        assert_eq!(minibuffer.lines[0].text, "M-x ab");
+        assert_eq!(minibuffer.lines[1].text, "");
+        assert_eq!(minibuffer.lines[2].text, "");
+        assert_eq!(frame.row_text(5), "M-x ab");
+        assert_eq!(frame.row_text(6), "");
+        assert_eq!(frame.row_text(7), "");
+        assert_eq!(frame.cursor, Some((6, 5)));
+    }
+
+    #[test]
+    fn minibuffer_cursor_follows_wrapped_prompt_line() {
+        let mut editor = editor_with("hello\n", (20, 8));
+        editor.set_minibuffer_height(2).unwrap();
+        editor.set_minibuffer_content("M-x aaaa\nbbbb").unwrap();
+        editor.set_minibuffer_active(true);
+        let frame = build_frame(&editor);
+        let minibuffer = frame.minibuffer_window.as_ref().unwrap();
+        assert_eq!(minibuffer.rect, zako_core::Rect::new(0, 6, 20, 2));
+        assert_eq!(minibuffer.lines[0].text, "M-x aaaa");
+        assert_eq!(minibuffer.lines[1].text, "bbbb");
+        assert_eq!(frame.cursor, Some((4, 7)));
     }
 
     #[test]
@@ -1033,5 +1087,65 @@ mod split_tests {
         assert!(frame.windows.iter().any(|window| window.selected));
         assert_eq!(frame.windows[0].rect.y, 0);
         assert!(frame.windows[1].rect.y > frame.windows[0].rect.y);
+    }
+}
+
+#[cfg(test)]
+mod float_tests {
+    use super::*;
+    use zako_core::{Editor, Rect};
+
+    #[test]
+    fn floating_layers_are_ordered_by_z_and_clipped_to_their_rect() {
+        let mut editor = Editor::new((24, 8));
+        let shared = editor.current_buffer_id();
+        editor
+            .buffer_mut(shared)
+            .unwrap()
+            .set_text("background\nlines\n")
+            .unwrap();
+        let low_buffer = editor.create_buffer("low");
+        editor
+            .buffer_mut(low_buffer)
+            .unwrap()
+            .set_text("low content that is wider than the box\nsecond\n")
+            .unwrap();
+        let high_buffer = editor.create_buffer("high");
+        editor
+            .buffer_mut(high_buffer)
+            .unwrap()
+            .set_text("high\n")
+            .unwrap();
+        let low = editor
+            .open_float_window(low_buffer, Rect::new(2, 1, 8, 2), 2)
+            .unwrap();
+        let high = editor
+            .open_float_window(high_buffer, Rect::new(4, 2, 6, 1), 9)
+            .unwrap();
+
+        let frame = build_frame(&editor);
+
+        assert_eq!(frame.floating.len(), 2);
+        assert_eq!(frame.floating[0].z, Some(2));
+        assert_eq!(frame.floating[1].z, Some(9));
+        assert_eq!(frame.floating[0].buffer, key_to_u64(low));
+        assert_eq!(frame.floating[1].buffer, key_to_u64(high));
+        assert!(
+            frame
+                .floating
+                .iter()
+                .all(|layer| !layer.selected && layer.modeline.is_none())
+        );
+        assert_eq!(frame.floating[0].rect, Rect::new(2, 1, 8, 2));
+        assert_eq!(frame.floating[1].rect, Rect::new(4, 2, 6, 1));
+        assert_eq!(frame.floating[0].lines.len(), 2);
+        assert_eq!(frame.floating[0].lines[0].text, "low cont");
+        assert!(
+            frame.floating[1]
+                .lines
+                .iter()
+                .all(|line| line.text.chars().count() <= 6)
+        );
+        assert_eq!(frame.row_text(2).trim_end(), "  sehigh");
     }
 }

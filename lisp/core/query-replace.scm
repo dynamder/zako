@@ -299,7 +299,6 @@
             (set-box! overlay-box overlay)
             (set-point-region! buffer (query-replace-match-end match) region)
             (refresh-modelines)
-            (undo-boundary)
             (let ((action (query-replace-read-action
                            buffer (query-replace-prompt mode from to))))
               (cond

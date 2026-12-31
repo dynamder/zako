@@ -77,7 +77,11 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                             break (InputEvent::Quit, None);
                         }
                     },
-                    default(Duration::from_millis(100)) => {}
+                    default(Duration::from_millis(100)) => {
+                        if rt.poll_extensions() {
+                            rt.commit();
+                        }
+                    }
                 }
             };
             rt.waiting.store(false, Ordering::SeqCst);

@@ -84,6 +84,6 @@ mod tests {
         assert!(objects.iter().any(|object| object.object == "list"));
 
         let symbols = crate::symbol::symbols(&mut engine, &profile, tree, text).expect("symbols");
-        assert!(symbols.iter().any(|symbol| symbol.name == "define"));
+        assert!(symbols.iter().any(|symbol| symbol.name == "f"));
     }
 }

@@ -5,12 +5,13 @@ use std::sync::Arc;
 use steel::steel_vm::engine::Engine;
 use steel::{SteelErr, SteelVal};
 use zako_core::CoreError;
+use zako_core::Rect;
 use zako_core::ids::key_to_u64;
 use zako_core::pos::CharPos;
 
 use super::buffer::visible_buffer_id;
 use super::register::prim;
-use super::{core_err, missing_id, n, vector, window_id};
+use super::{core_err, err, missing_id, n, vector, window_id};
 use crate::runtime::Runtime;
 
 /// Rows kept in common between two screenfuls, like Emacs'
@@ -26,6 +27,23 @@ fn window_error(value: i64) -> impl FnOnce(CoreError) -> SteelErr {
         CoreError::NoSuchWindow(_) => missing_id("window", value),
         error => core_err(error),
     }
+}
+
+fn coordinate(name: &str, value: i64) -> Result<u16, SteelErr> {
+    u16::try_from(value).map_err(|_| err(format!("floating window {name} out of range: {value}")))
+}
+
+fn float_rect(x: i64, y: i64, width: i64, height: i64) -> Result<Rect, SteelErr> {
+    Ok(Rect::new(
+        coordinate("x", x)?,
+        coordinate("y", y)?,
+        coordinate("width", width)?,
+        coordinate("height", height)?,
+    ))
+}
+
+fn float_z(value: i64) -> Result<u16, SteelErr> {
+    u16::try_from(value).map_err(|_| err(format!("floating window z out of range: {value}")))
 }
 
 fn window_or_error(
@@ -143,6 +161,54 @@ pub fn register(engine: &mut Engine, rt: Arc<Runtime>) {
                 .visible_range(win_of(window)?)
                 .map_err(window_error(window))?;
             Ok(vector(vec![n(start.get()), n(end.get())]))
+        }
+    });
+    prim(engine, &rt, "%float-window-open!", |rt| {
+        move |buffer: i64,
+              x: i64,
+              y: i64,
+              width: i64,
+              height: i64,
+              z: i64|
+              -> Result<usize, SteelErr> {
+            let buffer = visible_buffer_id(&rt, buffer)?;
+            let rect = float_rect(x, y, width, height)?;
+            let z = float_z(z)?;
+            let id = rt
+                .editor
+                .lock()
+                .open_float_window(buffer, rect, z)
+                .map_err(core_err)?;
+            Ok(key_to_u64(id) as usize)
+        }
+    });
+    prim(engine, &rt, "%float-window-move!", |rt| {
+        move |window: i64, x: i64, y: i64, width: i64, height: i64| -> Result<(), SteelErr> {
+            let rect = float_rect(x, y, width, height)?;
+            rt.editor
+                .lock()
+                .move_float_window(win_of(window)?, rect)
+                .map_err(window_error(window))
+        }
+    });
+    prim(engine, &rt, "%float-window-close!", |rt| {
+        move |window: i64| -> Result<(), SteelErr> {
+            rt.editor
+                .lock()
+                .close_float_window(win_of(window)?)
+                .map_err(window_error(window))
+        }
+    });
+    prim(engine, &rt, "%float-window-z", |rt| {
+        move |window: i64| -> Result<SteelVal, SteelErr> {
+            let editor = rt.editor.lock();
+            let window = editor
+                .window(win_of(window)?)
+                .map_err(window_error(window))?;
+            Ok(match window.floating() {
+                Some(z) => n(z as usize),
+                None => SteelVal::BoolV(false),
+            })
         }
     });
     prim(engine, &rt, "%window-width", |rt| {

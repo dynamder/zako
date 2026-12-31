@@ -620,6 +620,16 @@ pub fn load_file(engine: &mut Engine, path: &Path) -> Result<(), String> {
     }
 }
 
+pub fn run_hook(engine: &mut Engine, name: &str) -> Result<(), String> {
+    match engine.run(format!("(run-hooks '{name})")) {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            let fallback = format!("{error}");
+            Err(engine.raise_error_to_string(error).unwrap_or(fallback))
+        }
+    }
+}
+
 pub fn create_engine(runtime: &Arc<Runtime>) -> Engine {
     let mut engine = Engine::new();
     native::register(&mut engine, runtime.clone());

@@ -25,8 +25,11 @@ pub trait Extension: Send + Sync {
     }
 
     /// Called at the event boundary, before the next blocking read. I/O and
-    /// model updates belong here, never in the view.
-    fn poll(&self, _editor: &mut Editor) {}
+    /// model updates belong here, never in the view. Returns true when the
+    /// editor-visible model changed and a fresh frame should be committed.
+    fn poll(&self, _editor: &mut Editor) -> bool {
+        false
+    }
 
     /// `None` when the extension has no status to report.
     fn status(&self) -> Option<String> {

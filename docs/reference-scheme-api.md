@@ -24,7 +24,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 3. 调用每个扩展的 `Extension::load(engine, core_dir)`（失败只在 echo/stderr 报错，不阻止会话）；
 4. 发布引擎全局变量给扩展。
 
-`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`dish`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
+`init.scm` 的 `require` 顺序是：`util`、`faces`、`vars`、`messages`、`events`、`hooks`、`keymap`、`buffer`、`window`、`float`、`virtuals`、`undo`、`files`、`modes`、`languages`、`fold`、`minibuffer`、`kill-ring`、`dish`、`commands`、`virtual-commands`、`isearch`、`query-replace`、`doc`、`welcome`、`tasks`、`state`、`scm`、`command-loop`、`completion`；`files.scm` 与 `minibuffer.scm` 也会 require `completion.scm`，而 `completion.scm` 会 require `float.scm`。`init.scm` 在 require 之后调用 `(set-completion-carrier! completion-popup-carrier)`；该载体按 `*completion-popup-position*`（默认 `below-prompt`）在 minibuffer window 的提示行下方渲染候选，`above-minibuffer` / `at-point` 时复用 floating 弹窗。`lsp.scm` 不在这里 require，而由 LSP host 扩展在 core 加载后通过 `Extension::load` 加载。
 
 `init.scm` 末尾定义 `zako-init` 并立即调用：`(set-running! #t)`、安装默认键位（清空并重填 `global-map`、清空 key prefix）、当前 buffer 有文件则 `set-auto-mode` 否则 `(scm-mode)`、`refresh-modelines`、回显 banner。Rust 在用户 init 加载完成后对 TUI、`--cli` 与 daemon 调用顶层 `(zako-startup)`：当前 buffer 没有访问文件且 `(welcome-page-enabled?)` 为真时打开 `*Welcome*` 并重新回显 banner，否则保持当前 buffer（无文件时即 `*scratch*`）；`--eval`、`--load`、`--query` 与 `--batch` 不调用它。
 
@@ -34,7 +34,7 @@ Rust 启动流程（`crates/zako-lisp/src/engine.rs`）：
 - TUI、`--cli` 以及一次性 `--eval`/`--load`/`--query` 的本地会话若该文件存在会自动加载；`--connect` 不允许 `--init`。
 - `--batch` 只有在显式给出 `--init FILE` 时才加载用户 init，之后加载 batch 脚本。
 - 用户 init 加载失败时回显 `init error: ...` 并写 stderr，会话继续。
-- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。
+- 无参数启动默认打开只读欢迎页 `*Welcome*`，里面列出内置文档入口；带文件参数启动不会打开。要恢复启动即停在 `*scratch*`，在用户 init 中写 `(set-welcome-page-enabled! #f)`。LSP 自动启动默认开启；在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 可关闭。
 - 常见 CLI：`--eval SRC`（求值一个表达式并打印结果）、`--load FILE`（可重复，作为一个 `(begin ...)` 求值）、`--cli`（REPL：`:frame`、`:version`、`:eval`、`:quit`，裸行求值）、`--batch FILE`、`--query PATH`（`version`、`snapshot-version`、`frame`、`frame/...`、`buffer/ID/text`）、`--size WxH`、`--json`、`--dump-frame[=text|ansi]`、`--dump-buffer`、`--core DIR`、`--daemon`、`--connect`、`--panic`。`--init FILE` 只适用于 headless 模式（batch 与一次性 eval/load/query）。
 
 ### 求值、加载与通用工具
@@ -162,7 +162,7 @@ Buffer-local 表按键为 buffer id、变量名为 symbol 存储；读取和写�
 - `(remove-hook name function)`：移除所有 `equal?` 的该函数，返回 `name`。
 - `(run-hooks name)`：按当前列表顺序逐个调用；每个调用的错误被 `with-handler` 捕获并 `error-message "Hook error: ..."`，不会中断后续钩子。返回未指定（`for-each` 结果）。
 - `(hook-functions name)`：返回该钩子的函数列表（无则为 `'()`）。
-- 核心已使用的钩子名：`post-command-hook`（命令循环每轮事件后运行）、`after-change-major-mode-hook`（`define-derived-mode` 末尾与 `doc-mode`/`help-mode` 末尾）、`scm-mode-hook`、`minor-mode-hook`。
+- 核心已使用的钩子名：`after-init-hook`（用户 init 加载后、交互启动或 headless 脚本之前）、`before-event-hook`（`next-event` 每次阻塞前）、`post-command-hook`（命令循环每轮事件后运行）、`after-change-major-mode-hook`（`define-derived-mode` 末尾与 `doc-mode`/`help-mode` 末尾）、`scm-mode-hook`、`minor-mode-hook`。
 
 ## 窗口、frame 与 mode line
 
@@ -176,8 +176,10 @@ Buffer-local 表按键为 buffer id、变量名为 symbol 存储；读取和写�
 - `(split-window-right)`：左右拆分当前窗口，返回新窗口 id；空间不足返回 0。
 - `(delete-window)`：删除当前窗口；只剩一个窗口时抛错（`LastWindow`）。
 - `(other-window)`：选择下一个窗口并返回窗口 id。
-- `(recenter)`：把当前窗口的 point 行滚动到中间（`%window-recenter!`）。
+- `(recenter)`：把当前窗口的 point 行滚动到中间（`%window-recenter!`）；不循环，query-replace 的 `C-l` 使用它。
+- `(recenter-top-bottom)`（`commands.scm`）：`recenter` 命令的实现；首次把 point 行放到中间，连续调用按 middle → top → bottom 循环；状态基于 `last-command` 是否为 `recenter`，任何其它经 `run-command` 的命令都会把下一次调用重置为中间。
 - `(refresh-modelines)`：为 `window-list` 中每个窗口重新计算并设置 mode line 文本。
+- 浮动窗口（`float.scm`）：`(float-window-open! buffer x y width height z)` 打开并返回 window id；`(float-window-move! window x y width height)` 移动/缩放（z 不变）；`(float-window-close! window)` 关闭；`(float-window-rect window)` 返回 `(x y width height)`；`(float-window-z window)` 返回 z 或 `#f`；`(float-window? window)` 判断是否 floating。floating 窗口不出现在 `window-list`，不能被选中/删除，关闭不影响 tiled 布局；矩形必须落在 frame 内容区内，`%resize-frame!` 会将其 clamp 到新内容区。位置与锚定策略由 Scheme 决定。
 
 Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 provide）：`(window-modeline-text window)` 拼接 `" <buffer-name>  <mode-name>  L<line>:<col>  <*|->"`，其中行列为 1-based；有选区时追加 `"  R:<字符数>"`；若 buffer 有虚拟 span，当前 point 在虚拟 region 时追加 `"  [V<span-id>]"`，否则追加 `"  [R]"`。`window-modeline-selection` 与 `window-modeline-region` 分别构造这两段。目前只有一个 frame，没有多 frame API。
 
@@ -189,6 +191,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 - `(normalize-path path)`：按会话 cwd 转为绝对路径并词法去掉 `.`/`..`（不解析符号链接），返回规范化字符串。
 - `(path-join base child)`：解析 `base` 后拼接 `child`（绝对 `child` 替换 `base`）并返回规范化路径。
 - `(default-directory)`：会话 cwd 字符串。
+- 低层原语 `%workspace-root` 返回与 LSP 共用的工作区根（会话 cwd 或最近的含 `.git` 祖先）；详见[原语参考](reference-primitives.md)。
 - `(file-exists? path)` / `(file-directory? path)`：路径是否存在/是否为目录。
 - `(file-stat path)`：返回 `#(is-directory is-symlink size mtime mode)` 或路径不存在时的 `#()`；`mtime` 为 UTC `"YYYY-MM-DD HH:MM"`，`mode` 为 10 字符权限串；其他 IO 错误抛出。
 - `(directory-files path)`：列出目录项并排序；目录名带尾部 `/`；空 `path` 表示会话 cwd；IO 错误抛出。
@@ -197,6 +200,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 - `(rename-path source target)`：文件系统重命名；覆盖行为取决于平台，调用方通常先检查目标。
 - `(copy-path source target)`：复制文件或递归复制目录（跟随符号链接）；拒绝把目录复制进自身。
 - `(basename path)` / `(dirname path)`：返回文件名/父目录字符串；无法取得时返回 `""`。
+- `(file-path-completion-provider)` / `(file-path-candidates input)`：文件路径补全 provider；拆分输入的目录与基名后用 `expand-file-name`/`directory-files` 列出目录项，返回 item 列表，目录候选带尾部 `/`，目录不存在时返回空列表。
 
 ### 访问、保存与插入
 
@@ -233,7 +237,7 @@ Mode line 文本由 `window.scm` 生成（以下辅助是顶层，未列入 prov
 
 - `(undo-boundary)`：为当前 buffer 插入撤销组边界。
 - `(undo)` / `(redo)`：调用 `%buffer-undo!` / `%buffer-redo!`，成功回显 `Undo`/`Redo`，否则 `No further undo`/`No further redo`，返回回显字符串。
-- 撤销日志由原生 buffer 按 buffer 保存；`set-buffer-text!` 清空 undo。`run-command` 会在每条命令前插入边界（`yank-pop` 除外）；`self-insert` 连续输入共享一组；`query-replace` 每次替换前显式插入边界。
+- 撤销日志由原生 buffer 按 buffer 保存；`set-buffer-text!` 清空 undo。`run-command` 会在每条命令前插入边界（`yank-pop` 除外）；`self-insert` 连续输入共享一组；`query-replace` 一次替换会话只由 `run-command` 在启动时建立一个边界（循环内不插边界），因此一次 `undo` 回退整次会话。
 
 ### Scheme 模式编辑辅助
 
@@ -261,16 +265,34 @@ Kill ring 是所有 buffer 共享的字符串列表，最新项在前；默认�
 
 ## Minibuffer 与 echo
 
-- `(read-from-minibuffer prompt initial)`：用 `%set-minibuffer!` 激活小缓冲并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 调用无候选补全（`table` 为 `'()`，直接返回文本），`paste` 追加文本，`resize` 调整 frame。按键必须通过 `key-triggers-command?`（释放事件忽略）。Esc 在该循环中不取消，只被当作无字符键忽略。
-- `(completing-read prompt initial table)`：同上，但 `Tab` 用 `table` 补全。`table` 是字符串列表；不会限制用户最终提交不在表中的文本。
+- `(read-from-minibuffer prompt initial)`：把小缓冲的 `prompt + input` 经共享提示行绘制路径写入 minibuffer window 显示的 buffer（`minibuffer-prompt` face 标 prompt 前缀，提示行按下方共享换行规则处理）并循环 `next-event` 读取；`Enter` 返回文本，`C-g`/`Esc`/`quit` 关闭小缓冲并抛 `"Quit"`；`Backspace` 按字素删除末尾，`Tab` 在无候选来源时保持输入不变，`Up`/`Down`/`C-p`/`C-n`/`M-p`/`M-n` 浏览 prompt 历史，`paste` 追加文本，`resize` 调整 frame 并重新布局提示行。按键必须通过 `key-triggers-command?`（释放事件忽略）。
+- `(completing-read prompt initial table)`：同上，但使用通用补全框架；`table` 是字符串列表。不会限制用户最终提交不在表中的文本；`Up`/`Down`/`C-p`/`C-n` 在有候选时循环选择并预览，`Tab`/`S-Tab` 补全公共前缀或循环选择，`M-p`/`M-n` 浏览历史。
+- `(completing-read-provider prompt initial provider)`：同上，但候选来源是 provider 函数 `(lambda (input) candidates)`；适合动态候选（文件路径、LSP）。
 - `(minibuffer-complete text table)`：见上节命令参考的前缀补全规则；返回补全后的文本，不直接写回小缓冲。
-- `(minibuffer-finish)`：清空小缓冲状态（`%set-minibuffer! #f "" ""`）。
+- `(minibuffer-finish)`：清空 minibuffer buffer、取消激活并把 minibuffer 高度恢复 1；兼容原语 `(%set-minibuffer! #f "" "")` 只清空 buffer 并取消激活，**不**恢复高度（高度恢复由 Scheme 侧的 `minibuffer-finish` / `set-minibuffer!` 负责）。
+- 提示行换行（参照 Emacs vertico 规则 6，单一实现 `prompt-line-layout` / `prompt-line-draw!`）：所有交互路径的 minibuffer 提示行——普通 `read-from-minibuffer` / `completing-read`（候选列表打开前）、`below-prompt` 候选列表的提示行，以及 `above-minibuffer` / `at-point` 载体的提示行——都走同一条规则：point 按**显示列宽**计（`1 + prompt 显示宽 + input 显示宽`，宽字符按 2 列，候选计数前缀不计入 point）；当 `point >= 0.8 * minibuffer 窗宽` 且整行显示宽度超过窗宽时，Scheme 在 `*minibuffer*` buffer 中按显示列宽在字符边界显式插入 `\n` 模拟换行（不拆宽字符，point 位于最后换行片段末尾），minibuffer 高度增长到提示行数（受 frame 高度限制；提示行数超过高度时窗口显示最后几行，保证输入尾部可见）；低于阈值时保持单行截断。切换/输入时高度随提示行数增减，关闭（`minibuffer-finish` / 取消）恢复 1。`%minibuffer-state` 去掉插入的 `\n` 返回完整 prompt 与 input，光标跟随 point 所在行。**这是对 Emacs 的有意偏离**：Emacs vertico 的 `(point)` 是字符位置（每个字符计 1），zako 按显示列宽计算 0.8 阈值，因此 CJK 等宽字符长输入下两者不同——80 列帧、`Pick: ` 提示且无计数前缀时，zako 自 38 个中文字符起换行，而 Emacs 的 `(point)` 按字符计，要到 57 个字符才达到阈值（39 个字符时 Emacs 仍截断）；zako 选择显示列宽语义是为了让输入尾部始终可见。ASCII 输入下字符位置与显示列宽一致。
+- minibuffer window 包装：`(minibuffer-window)`、`(minibuffer-buffer)`、`(minibuffer-height)`、`(set-minibuffer-height! height)`、`(minibuffer-content)`、`(set-minibuffer-content! text)`、`(set-minibuffer-active! active)`，分别转发同名 `%` 原语；高度默认 1，设成 N 后 prompt 在最上一行、下方 N-1 行留给候选，tiled 区域相应收缩，floating 矩形被 clamp 在它上方。空 prompt/空输入需要保持激活时用 `set-minibuffer-active!`，不依赖 buffer 非空。
 - `(message text)`：把 `text` 前插到 `*messages*`，超过 `*message-limit*`（默认 200）时截断，设置普通 echo，返回 `text`。
-- `(error-message text)`：把 `text` 前插到 `*messages*` 并设置 error echo 标志，返回 `text`（不做 200 条截断）。
+- `(error-message text)`：与 `message` 共用同一条日志路径，把 `text` 前插到 `*messages*` 并遵循 `*message-limit*`（保留最新 200 条、丢弃最旧），设置 error echo 标志（错误仍会 echo），返回 `text`。
 - `(message* . parts)`：用 `value->string` 转换每个参数后直接 `string-append` 再 `message`。
 - `(clear-echo)`：清空 echo 区域（`%set-echo! "" #f`）。
 - `(current-message)`：返回 `*messages*` 最新一条，日志为空返回 `""`。
 - `(messages-list)`：返回最新在前的消息日志列表（`*messages*` 是顶层变量）。
+
+## 补全框架（`completion.scm`）
+
+补全框架把候选来源、过滤、公共前缀、交互状态与候选列表载体分开；`completing-read` / `completing-read-provider`、M-x、buffer、文本对象、手册节点、文件路径与 LSP 共用同一套逻辑。
+
+- 候选 item 是向量 `#(value label kind detail)`：`(completion-item value label kind detail)` 构造，`completion-item-value`/`-label`/`-kind`/`-detail` 读取，`completion-item-display` 拼接 label、kind、detail；`completion-items-from-strings` 把字符串表转为 item。两列渲染把 `kind` 作为左列括号注解（命令候选放首个全局键位，LSP 候选放 kind），把 `detail` 首行作为右列（命令候选放 docstring 首行）。`completion-first-line` 取首行。
+- provider 是 `(lambda (input) candidates)`，返回 item 或字符串列表；`completion-static-provider` 包装固定列表，`completion-provider-items` 归一化调用。
+- 过滤与合并：`completion-prefix-filter`、`completion-substring-filter`、`completion-filter`（空输入返回全部；有前缀匹配时返回前缀匹配，否则回退子串匹配）；`completion-common-prefix` 返回 item label 的公共前缀；`completion-dedupe-by-label` 按 label 保留首个 item。
+- 交互状态：`make-completion-state prompt provider input completing?` 创建；`completion-state-input`/`-items`/`-selected`/`-provider`/`-prompt`/`-history-index`/`-draft`/`-completing?` 读取；`completion-state-replace-input`、`completion-state-select`、`completion-state-cycle` 更新；`completion-accept-value`/`completion-accept-text` 返回接受结果，`completion-state-selected-item` 返回选中 item。`completion-handle-key state key` 返回 `#(status state message)`，status 为 `'continue`、`'show`、`'accept`、`'cancel` 或 `'message`，处理 Up/Down、C-n/C-p、Tab/S-Tab、Enter、C-g/Esc、M-p/M-n、Backspace 与可打印字符。
+- 历史：`minibuffer-history prompt` 返回该 prompt 的接受历史（最新在前）；`minibuffer-record-history! prompt text` 记录非空文本并去重相邻重复；`minibuffer-clear-history! prompt` 清空。`completion-state-history-older`/`newer` 导航并保留草稿。
+- 位置与上限配置：`*completion-popup-position*`（box，默认 `'below-prompt`）与 `(completion-popup-position)` / `(set-completion-popup-position! value)` 读取/设置候选位置；值可为 `below-prompt`、`above-minibuffer`、`at-point`，或 `(lambda (state) rect-or-#f)` 返回 0 起始 `(x y w h)`；未知值报错。`*completion-candidate-limit*`（box，默认 17）与 `(completion-candidate-limit)` / `(set-completion-candidate-limit! limit)` 读取/设置候选行上限（正整数，否则报错）。
+- 载体接口：`(make-completion-carrier open render update close)` 构造四元向量，`completion-carrier`/`set-completion-carrier!` 读取/替换当前载体；交互层只调用 `completion-carrier-open state`（返回 session）、`completion-carrier-render state session`、`completion-carrier-update state session`、`completion-carrier-close session`，不感知载体实现。默认载体 `completion-popup-carrier`（`init.scm` 用 `set-completion-carrier!` 选中）按位置分发：
+  - `below-prompt`（默认）：在 minibuffer window 的 `*minibuffer*` buffer 里渲染提示行与候选行；提示行 = 计数前缀 + prompt + input（计数为 `%-6s ` 的 1-based `cur/total`，prompt 选中时显示 `*/total` 或 `!/total`），候选紧贴其下每行一个。提示行布局与换行复用上节共享规则（`prompt-line-layout` / `prompt-line-draw!`，按显示列宽 0.8 阈值，有意偏离 Emacs `(point)` 字符位置语义），此时整行包含计数前缀 + prompt + input（计数前缀不计入 point）。行高 = 提示行数（换行后的行数）+ 候选上限（有候选时），clamp 到 frame 高度，会话内有候选时只增不减；0 候选时只保留提示行（收起到提示行数，可以多行），关闭恢复 1。候选可用行为 `height - 提示行数`，候选溢出时用 `completion-margin-scroll offset selected total visible`（margin=2，`scroll∈[0,total-visible]`）保证有可用行时选中项始终可见；可用行为 0 时不写候选行但保留选择状态，空间恢复后选中项回到视野。选中行整行高亮到窗口右边缘（`completion-selection` + padding）；左列宽取 ≥20 的 10 倍数且不少于可见候选最宽左列，会话只增不减，必要时限制到 `frame 宽 - 3`；分隔两空格；右列宽取 `min(80, 窗宽/2, 窗宽 - 左列宽 - 2)` 并截断加 `…`，保证省略号在屏内。overlay 由 Scheme 维护：`completion-count`、`minibuffer-prompt`（不含计数，可跨换行）、`minibuffer`（覆盖换行后的整段提示行）与 `completion-selection`（候选实际行 `提示行数 + 相对行`）。`completion-popup-rect` 对 `below-prompt` 返回候选区**当前真实几何**：会话渲染后以当前 minibuffer window 矩形推导 `(x 顶 + 提示行数 宽 高 - 提示行数)`，因此外部 `%set-minibuffer-height!` 或 frame 缩放后立即反映实际候选区（无候选行时返回 `#f`）；尚未渲染时按预测高度 `min(提示行数 + 候选上限, frame 高度)` 返回。0 候选始终返回 `#f`。
+  - `above-minibuffer` / `at-point` / 自定义函数：复用 `float.scm` 的 floating 窗口（z 为 100，共享 buffer `*Completions*`，宽 40 或 frame 宽，高最多 8 行），候选为单列每行一个；minibuffer 提示行同样按共享换行规则渲染（高度随提示行数增长，候选可用内容区相应收缩）；矩形由 `completion-popup-rect` 计算并保证完全落在 minibuffer window 之上；`above-minibuffer` 占满 frame 宽并贴 minibuffer 上方，`at-point` 锚定 point 附近。可用行 <1、clamp 越界或 `completion-popup-clamp` 区间为空（返回 `#f`）时 `completion-popup-rect` 返回 `#f`，载体不弹窗且不报错；update/render 重新计算并移动窗口。关闭时关闭 floating 窗口、恢复 buffer/point 并删除列表 buffer。minibuffer 处于激活状态时，这些位置也会把计数写到提示行。
+  - `completion-list-carrier` 仍可用 `(set-completion-carrier! completion-list-carrier)` 切回：它在选中窗口下方分屏显示，关闭时删除临时窗口并恢复选中窗口/buffer/point。
 
 ## Faces 与显示选项
 
@@ -281,7 +303,8 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - 语法高亮：`keyword`、`string`、`comment`、`number`、`constant`、`function`、`operator`、`delimiter`、`type`、`fold`、`virtual`；
 - 手册/帮助：`doc-header`、`doc-heading-1`、`doc-heading-2`、`doc-heading-3`、`doc-code`、`doc-link`、`doc-strong`、`doc-em`、`doc-quote`、`doc-table-header`、`doc-rule`；
 - 诊断：`error`、`warning`、`info`；
-- 搜索：`isearch`、`isearch-lazy`、`isearch-fail`。
+- 搜索：`isearch`、`isearch-lazy`、`isearch-fail`；
+- 补全：`completion.scm` 定义 `completion-selection`（候选列表选中行）与 `completion-count`（提示行计数前缀）。
 
 并通过 `%set-diagnostic-face!` 把严重级别 1/2/3 映射到 `error`/`warning`/`info`（Rust 渲染诊断时按此表取 face，而不是硬编码名字）。
 
@@ -290,11 +313,11 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(%define-face name fg bg bold italic underline dim)` → face id（用户 face 从 8 开始；`name` 已存在则重定义）。颜色接受颜色名（`black`、`red`、`green`、`yellow`、`blue`、`magenta`、`cyan`、`gray`/`grey`、`dark-gray`/`dark-grey`、`light-red`/`light-green`/`light-yellow`/`light-blue`/`light-magenta`/`light-cyan`、`white`）或 `#RRGGBB`；`""`、`default`、`none` 表示不设置（背景同理）。未知颜色名或畸形十六进制抛 `"invalid colour: ..."`。
 - `(%face-id name)` → id；未知 face 抛 `"unknown face: ..."`。
 - `(%overlay-add buffer start end face-name)` → overlay id；范围越界或未知 face 抛错。`(%overlay-remove buffer id)` → 是否移除（幂等，未知/已移除返回 `#f`）；`(%overlay-clear buffer)` 清空该 buffer 的 overlay。Overlay 是临时显示装饰，不改变文本；`set-buffer-text!` 会清空 overlay。
-- `(%buffer-diagnostics-count buffer)` 返回诊断数，`lsp-show-diagnostics` 使用它。
+- `(%buffer-diagnostics buffer)` 返回挂在 buffer 上的诊断行 `#(start end severity message source code)`（display 坐标，按 start/severity/source/message/end 排序）；`(%buffer-diagnostics-count buffer)` 返回诊断数。`diagnostics.scm` 把前者与 `%syntax-errors` 合并成统一诊断列表；`(%buffer-version buffer)` 用于列表跳转前的陈旧检查。
 
 ### 显示选项
 
-- `(%set-display-option! name value)`：`name` 为 `"tab-width"` 时设置制表符宽度（非负整数，值 0 会被夹到 1，负数抛错）；为 `"truncate-lines"` 时设置截断开关（非负整数，0 为假、非 0 为真，负数抛错）；未知选项抛 `"unknown display option: ..."`。默认 `tab_width = 8`、`truncate_lines = #t`。v1 不支持 soft wrap，长行由截断/水平滚动处理。
+- `(%set-display-option! name value)`：`name` 为 `"tab-width"` 时设置制表符宽度（非负整数，值 0 会被夹到 1，负数抛错）；为 `"truncate-lines"` 时设置截断开关（非负整数，0 为假、非 0 为真，负数抛错）；为 `"insert-spaces"` 时设置 LSP formatting 的 `insertSpaces`（非负整数，0 为假、非 0 为真，负数抛错）；未知选项抛 `"unknown display option: ..."`。默认 `tab_width = 8`、`truncate_lines = #t`、`insert_spaces = #t`。v1 不支持 soft wrap，长行由截断/水平滚动处理。
 
 `%redisplay`、`%frame-text`、`%frame-snapshot`、`%frame-row`、`%frame-face`、`%frame-cursor`、`%frame-size`、`%resize-frame!` 等是显示/快照原语，详见[原语参考](reference-primitives.md)。
 
@@ -376,33 +399,58 @@ Face 表由 Rust 持有；内置保留 face id 0–7，名字依次是 `default`
 - `(folds)`：返回折叠候选行列表。若 `lsp.scm` 安装了 `*lsp-folds-source*` 且它返回真值则用 LSP 结果，否则返回 tree-sitter `%folds` 的列表；每行是 `#(start-line end-line kind)`，行号为 0-based source 行号。
 - `(textobjects)`：返回当前 buffer 文本对象列表，每行 `#(object inner? start end kind)`（display 坐标），由 profile 的 `textobjects` query 生成。
 - `(textobject-names)`：返回 `textobjects` 中出现过的对象名列表（去重，按首次出现顺序）。
-- `(symbols)`：返回符号列表；每行 `#(name kind start end selection-start selection-end)`（无 selection 时后两项为 -1）；优先使用 `*lsp-symbols-source*`，否则 `%symbols`。
+- `(symbols)`：返回符号列表；优先使用 `*lsp-symbols-source*`，此时每行 `#(name kind start end selection-start selection-end depth parent)`（depth 顶层为 0，parent 为父行下标或 -1）；否则回退 `%symbols`，每行 `#(name kind start end selection-start selection-end)`（tree-sitter 行形状尚未带 depth/parent）。无 selection 时 selection 两项为 -1。
 - `(symbol-at position)`：返回 point/位置处最小符号向量 `#(name kind start end)`，无则返回空向量 `#()`；优先使用 `*lsp-symbol-at-source*`，否则 `%symbol-at`。
 - `(set-lsp-folds-source! source)`、`(set-lsp-symbols-source! source)`、`(set-lsp-symbol-at-source! source)`：安装 LSP 优先的源函数；源函数返回 `#f` 时回退到 tree-sitter。`lsp.scm` 加载时自动安装三个源。
 - 命令：`language-health`、`check-syntax`、`mark-textobject`、`mark-textobject-inner`、`mark-symbol`、`show-folds`、`show-symbols`（见命令参考）。`check-syntax` 使用 `%syntax-errors` 的 `#(start end severity message source)` 行向量，跳到首个错误并回显 `Syntax: <message> at line N`。
 
 底层查询入口 `%query-run` 对当前 buffer 执行任意命名 query，返回 `#(pattern captures metadata)` 行，capture 行是 `#(name kind start end)`；其它 `%language-*`、`%tree-*`、`%parse-partial-sexp`、`%scan-sexps`、`%defun-bounds` 等原语详见[原语参考](reference-primitives.md)。`scm-mode` 用 `%set-buffer-language!` 把 buffer 绑定到 `"scheme"`；`*lsp-*` 源由 LSP host 管理。
 
+## 诊断
+
+`diagnostics.scm` 提供语言无关的诊断列表与跳转（不按语言分支）：
+
+- `(diagnostics-for-buffer buffer)`：合并 `(%buffer-diagnostics buffer)` 与 `(%syntax-errors buffer)`（语法错误 source 为 `"tree-sitter"`），返回按 start、severity、source、message、end 排序的条目列表；内部条目形状为 `(buffer version start end severity message source code)`。`%syntax-errors` 失败时不丢弃已有诊断，错误文本由 `diagnostics-list` 附带回显。
+- `(diagnostics-list)`：打开或刷新只读 `*Diagnostics*`（`diagnostics-list-mode`），每行一条诊断，格式 `<buffer>:<line>:<col>: <severity>: <message>[ [source code]]`（消息内换行替换为空格），回显 `Diagnostics: N`；空列表显示 `No diagnostics`。从源 buffer 打开时记录返回 buffer/point；从列表调用时刷新原来源 buffer；来源 buffer 消失时回显 `Diagnostics source buffer is gone`。
+- `(next-error)` / `(previous-error)`：源 buffer 中按 point 前后跳到最近诊断并环绕；在 `*Diagnostics*` 中按当前行跳到下一条/上一条；跳转前校验来源 buffer 存在且 `(%buffer-version buffer)` 与列表记录一致（否则回显 `Diagnostics are stale; run diagnostics-list again` 并留在原处），成功后回显 `Diagnostic: <severity>: <message>`；无诊断回显 `No diagnostics`。
+- `(diagnostics-goto)`：跳到列表当前行对应诊断；无对应条目回显 `No diagnostic here`；非列表 buffer 回显 `Not in diagnostics list`。
+- `(diagnostics-quit)`：回到打开列表前的 buffer/point（不存在则回退 `*scratch*`），回显 `Quit`。
+- 严重级别名称：1 `error`、2 `warning`、3 `info`、4 `hint`，其余 `diagnostic`。
+
+## imenu
+
+`imenu.scm` 提供只读 `*Imenu*` 大纲；符号只来自 LSP `textDocument/documentSymbol`，不回退 tree-sitter：
+
+- `(imenu)`（默认绑定 `M-g i`）：对当前 buffer（或 `*Imenu*` 的原来源 buffer）请求 documentSymbol。它调用 `*imenu-symbols-source*`（由 `lsp.scm` 通过 `set-imenu-symbols-source!` 安装；源返回 `#("task" task-id)` 或 `#("error" message)`，畸形返回值回显 `Imenu: invalid symbol list`），用 `%task-await` 等待后台 `symbols` 任务（C-g 可中断），并在请求前后校验 `%buffer-version`：版本变化时丢弃过期结果并回显 `Imenu: buffer changed; stale symbols discarded`。无会话、无能力、空结果、取消和请求错误分别回显 `Imenu: no language server`、`Imenu: server does not support textDocument/documentSymbol`、`Imenu: no symbols`、`Imenu: cancelled` 或 `Imenu: <error>`（超时/请求错误保留原文），不打开空列表。成功时在选中 window 中打开/刷新 locked 的 `*Imenu*`（模式 `imenu-mode`，mode line `Imenu`），每行是 `(两个空格 × depth)name  kind`，回显 `Imenu: N symbol(s)`。多个 server 绑定到 buffer 时沿用会话解析规则取第一个绑定。
+- `*Imenu*` 局部键位：`Enter` → `imenu-goto`（回到来源 buffer 并定位到 `selectionRange` 起点，缺失时用 `range` 起点；目标 clamp 到 `[0, point-max]`，回显 `Imenu: <name>`）；`n`/`Down` → `imenu-next`，`p`/`Up` → `imenu-previous`（移动到相邻符号行首，越界回显 `No next symbol` / `No previous symbol`）；`g` → `imenu-refresh`（保持当前行刷新）；`q` → `imenu-quit`（恢复打开前的来源 buffer、point、选中 window 与 window-start，回显 `Quit`；不改动分屏布局）。
+- 辅助 API：`(imenu-buffer?)`、`(imenu-line-text row)`、`(imenu-row-target row)`、`(imenu-error-message text)`、`(imenu-accept-result buffer version result)`、`(set-imenu-symbols-source! source)` / `(imenu-symbols-source)`、`document-symbol-unsupported`（能力不支持错误原文，`lsp.scm` 与 `imenu.scm` 共用）；`row` 是 `%lsp-symbols` 的 8 列形状。
+
 ## LSP
 
-`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）：
+`lsp.scm` 由 `LspExtension` 在 core 之后加载，提供以下函数（同时注册同名命令）。默认情况下，共享且带文件的 buffer 在事件边界会被后台自动启动 `auto_start` 的 ServerSpec（profile 的 `servers` 为空时使用兜底 server）；顶层 box 变量 `*lsp-auto-start*`（默认 `(box #t)`，用 `unbox` 读取）控制总开关，在用户 init 中写 `(set-box! *lsp-auto-start* #f)` 可关闭自动启动，不停止已启动的会话；同一 `(server, root)` 只自动尝试一次。`didOpen`/`didSave`/`didClose` 立即发送，`didChange` 在最后一次编辑后等待 250 ms 再以最新版本发送；空闲 tick 会轮询扩展并在模型变化时提交新帧，因此无需额外输入即可看到新诊断。
 
-- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
-- `(lsp-stop)`：停止会话并回显 `"LSP: <status>"`。
+- `(lsp-start)`：为当前 buffer 的 profile/server 启动或复用会话（会等待同 key 的自动启动结束并标记为已尝试）；捕获错误并回显 `"LSP: <status>"` 或 `"LSP: error: ..."`，返回回显文本。
+- `(lsp-stop)`：停止所有会话、清空共享诊断并回显 `"LSP: <status>"`；不会触发后续自动重启。
 - `(lsp-status)`：回显 `"LSP: <status>"`；会话退出原因会保留到下一次 start/stop。
-- `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... folding=..."`；出错时回显错误文本。
+- `(lsp-capabilities)`：回显 `"LSP: encoding=... save=... hover=... definition=... symbols=... references=... folding=... completion=... rename=... formatting=... range-formatting=... code-actions=... signature-help=... inlay-hints=... semantic-tokens=... workspace-symbols=... document-links=..."`（布尔值显示为 yes/no）；出错时回显错误文本。
 - `(lsp-configuration section)`：向 server 查询 `workspace/configuration` 的指定 section（支持点路径，如 `"steel.diagnostics"`）；返回 JSON 字符串；捕获错误时回显 `"LSP: ..."` 并返回 `#f`。
 - `(lsp-request method params)`：发送通用 LSP 请求并阻塞等待任务结果；返回任务结果向量（`#(kind status payload...)`，出错时状态为 `"error"`）；同时把结果或 `"LSP error: ..."` 回显。`method` 是字符串，`params` 是 JSON 字符串。
 - `(lsp-goto-definition)`：等待 definition 任务结果；`"ok"` 时切换结果 buffer、`set-auto-mode`、跳到起点并回显 `"Definition"`；`"none"` → `"No definition"`；`"cancelled"` → `"Definition cancelled"`；否则 `"LSP error: ..."`。
 - `(lsp-hover)`：等待 hover 任务；`"ok"` 时回显文本（空文本为 `"No hover information"`），取消/错误有对应消息。
-- `(lsp-show-diagnostics)`：回显 `"Diagnostics: N"`。
-- 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!` 安装 LSP 优先的 fold/symbol 消费源。
-- LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
+- `(lsp-completion-candidates)`：等待 completion 任务，成功返回候选行列表，每行 `#(label kind detail documentation insert-text replace-start replace-end)`（display 坐标）；取消/错误回显后返回 `#f`。`(lsp-completion-items rows)` 把行转为按 label 去重的候选 item（value 为原始行索引，显示 kind/detail）；`(lsp-completion-select rows choice)` 在 choice 为数字时按行索引选择（重复 label 不塌缩），为字符串时按 label 回退；`(lsp-completion-apply row)` 用 `%buffer-apply-edits!` 应用一行的替换范围并回显 `Inserted <label>`。`(lsp-completion)` 命令（默认绑定 `C-c C-j`）：无候选回显 `No completions`；去重后单候选直接应用；多候选经 `completing-read-provider` 选择后按保存的行索引应用。
+- `(lsp-references)`：等待 references 任务；无结果回显 `No references`；否则打开/刷新只读 `*References*`（`lsp-references-mode`），每行 `<path>:<start>-<end>`（display 坐标），回显 `References: N` 并返回行列表。`(lsp-references-goto)` 在列表中打开目标文件、设置 auto-mode 并跳到 start；`(lsp-references-next)`/`(lsp-references-previous)` 移动一行；`(lsp-references-quit)` 回到打开列表前的 buffer/point。
+- `(lsp-prepare-rename)`：调用 `%lsp-prepare-rename`，返回 `#(start end placeholder)` 或 `#()`，错误时回显 `LSP error: ...` 并返回 `#()`。`(lsp-rename new-name)`：调用 `%lsp-rename` 应用 workspace edit，回显 `Renamed: <edits> edit(s) in <files> file(s)` 并返回 `#(files edits)`；错误回显并返回 `#f`。`(lsp-rename-interactive)` 用 placeholder 作为初始值读取 `"Rename to: "`，空输入回显 `Rename cancelled`。
+- `(lsp-format)`：请求 `%lsp-format` 并把编辑行列表经 `%buffer-apply-edits!` 原子应用，回显 `Already formatted` 或 `Formatted: N edit(s)`；错误回显 `LSP error: ...` 并返回 `#f`。`(lsp-format-range start end)` 对 display 区间 [start, end) 做同样的事；交互包装 `lsp-format-range-interactive` 使用当前 `region`，无选区回显 `No region`。
+- `(lsp-show-diagnostics)`：兼容入口，调用 `(diagnostics-list)` 打开当前 buffer 的诊断列表。
+- `(lsp-imenu-symbols-source buffer)`：imenu 专用符号源；用 `%lsp-capabilities` 的 index 4（document-symbols）区分无能力，返回 `#("task" task-id)`（`%task-spawn-lsp "symbols"`）或 `#("error" message)`；不经过 `lsp-supports?` 的 `#f` 折叠，也不走 `languages.scm` 的 tree-sitter 回退。
+- 文件加载末尾调用 `set-lsp-folds-source!`、`set-lsp-symbols-source!`、`set-lsp-symbol-at-source!`，并调用 `set-imenu-symbols-source!` 安装 LSP 的 imenu 符号源。
+- LSP 原语（`%lsp-start`、`%lsp-stop`、`%lsp-status`、`%lsp-definition`、`%lsp-hover`、`%lsp-completion`、`%lsp-references`、`%lsp-prepare-rename`、`%lsp-rename`、`%lsp-format`、`%lsp-format-range`、`%lsp-request` 等）由 host 扩展在 `Extension::register` 中注册，详见[原语参考](reference-primitives.md)。
 
 ## 任务与异步事件
 
 - `(task-list)`：返回当前可见任务的列表，每项向量 `#(id kind status)`；`status` 字符串为 `"running"`、`"done"` 或 `"cancelled"`。`tasks.scm` 为 `zako-task/done` 注册了处理函数：若任务仍在表中则回显 `"Task <kind>: <status>"`；已被 await 取走结果的任务不在表中，回调为空操作。
-- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`。
+- 低层任务原语（见原语参考）：`%task-spawn-sleep`、`%task-spawn-lsp`、`%task-spawn-process`、`%task-await`、`%task-take-result`、`%task-cancel`、`%task-list`。`%task-await` 只等待目标任务且可被 C-g 中断（错误 `"Interrupted by user"`）；等待结果移除任务；`%task-take-result` 对仍在运行的任务返回 `#()`，未知任务抛错。任务结果向量统一为 `#(kind status payload...)`；`%task-spawn-lsp` 的 `"completion"`/`"references"`/`"symbols"` 任务返回 `Rows` 结果，payload 是行向量（`"symbols"` 为含 depth/parent 的 8 列符号行）；`%task-spawn-process` 返回 `#("process" "ok" exit-code stdout stderr)`（stdout/stderr 各最多 1 MiB）。
+- 低层进程原语（见原语参考）：`%process-start`、`%process-write`、`%process-kill`、`%process-list`。句柄按发起 viewer 隔离；stdout/stderr/exit 通过 `zako-process/stdout`、`zako-process/stderr`、`zako-process/exit` 异步事件投递，payload 为 `"<id>\t<text>"` 或 `"<id>\t<exit-code>"`。
 - `(on-async topic handler)`：注册主题处理函数 `(lambda (payload) ...)`；`topic` 可为字符串或 symbol，内部统一为 symbol；同一 topic 只保留一个 handler（覆盖旧的）；返回 symbol。
 - `(off-async topic)`：移除处理函数，返回 symbol。
 - `(dispatch-async! topic payload)`：调用该 topic 的 handler（在动态作用域内进入/离开 async scope 并结束 async 事件）；无 handler 时回显 `"Unhandled async event: <topic>"`。
@@ -505,7 +553,7 @@ pub trait Extension: Send + Sync {
     fn name(&self) -> &'static str;
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
     fn load(&self, _engine: &mut Engine, _core_dir: &Path) -> Result<(), String> { Ok(()) }
-    fn poll(&self, _editor: &mut Editor) {}
+    fn poll(&self, _editor: &mut Editor) -> bool { false }
     fn status(&self) -> Option<String> { None }
 }
 
@@ -515,7 +563,7 @@ pub type Extensions = Arc<[Arc<dyn Extension>]>;
 - `name`：稳定扩展名，用于 `%extension-status` 与 `zako-state` 的 `lsp.status` 查询，也用于 `load` 失败时的错误前缀。
 - `register`：在 core 加载前调用，向 Steel `Engine` 注册本扩展的原语（此时 `native::register` 已注册完编辑器原语）；可保存 `Arc<Runtime>` 的弱引用供 `poll` 使用。当前 `LspExtension` 在此注册 `%lsp-*` 与 `%task-spawn-lsp`。
 - `load`：在 core 加载之后调用，用 `core_dir` 找到并加载扩展自己的 Scheme 层（`LspExtension` 加载 `core_dir/lsp.scm`）；返回 `Err(message)` 时运行时把 `"extension <name>: <message>"` 写入 echo 与 stderr 但继续启动。
-- `poll`：在事件边界被调用（`%next-event` 阻塞前以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、状态更新）；绝不在绘制/纯 view 阶段做 I/O。
+- `poll`：在事件边界被调用（`%next-event` 阻塞前、`%next-event` 等待循环的空闲 tick 以及 `Runtime::redisplay` 时），负责 I/O 泵入与模型更新（如 LSP 通知、诊断、workspace edit、文档同步、自动启动、状态更新）；返回 `#t` 表示可见模型变化，空闲 tick 据此提交新帧；绝不在绘制/纯 view 阶段做 I/O。
 - `status`：返回扩展状态字符串，`None` 表示无状态；`%extension-status name` 把它暴露给 Scheme（无状态返回 `#f`）。
 
 ### Host 扩展接线
@@ -528,7 +576,7 @@ pub(crate) fn extensions() -> zako_lisp::Extensions {
 }
 ```
 
-该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)`。
+该列表传给 `OwnerOptions` / `HeadlessOptions` / daemon 的 `Runtime`。顺序上：`Runtime` 保存 `Extensions`，`engine::create_engine` 先调用 `native::register`，再按 slice 顺序调用 `extension.register`；`engine::bootstrap` 在 `load_core_from` 之后按同一顺序调用 `extension.load`。`LspExtension::register` 保存运行时弱引用并注册 `crates/zako-lsp-host/src/native.rs` 中的原语；`load` 调用 `zako_lisp::engine::load_file(engine, &path)`；`poll` 在事件边界与空闲 tick 调用；`status` 返回会话/日志状态文本。`Runtime::poll_extensions` 遍历所有扩展调用 `poll(&mut editor)` 并返回是否有扩展报告可见变化。
 
 ### 添加原生原语
 

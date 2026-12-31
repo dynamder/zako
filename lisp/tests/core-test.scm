@@ -1,6 +1,9 @@
 ;;; core-test.scm --- headless smoke tests for the Scheme core.
 ;;; Run with: target/debug/zako.exe --batch lisp/tests/core-test.scm
 
+(set-box! *lsp-auto-start* #f)
+(run-hooks 'after-init-hook)
+
 (define *checks* 0)
 
 (define (check name expected actual)
@@ -77,6 +80,12 @@
 ;; --- keymap --------------------------------------------------------------
 
 (check "keymap lookup" 'save-buffer (lookup-key-exact "C-x C-s"))
+(check "undo key" 'undo (lookup-key-exact "C-x u"))
+(check "redo key" 'redo (lookup-key-exact "C-x U"))
+(check "undo and redo chords differ" #t
+       (not (equal? (kbd "C-x u") (kbd "C-x U"))))
+(check "C-/ stays unbound" #f (lookup-key-exact "C-/"))
+(check "C-_ stays unbound" #f (lookup-key-exact "C-_"))
 
 ;; Every default binding must point at a registered command.
 (for-each
@@ -305,7 +314,7 @@
   (check-true "textobject names" (> (length (textobject-names)) 0))
   (check-true "symbol consumer" (> (vector-length (%symbols buffer)) 0))
   (let ((symbol (%symbol-at buffer 1)))
-    (check "symbol at point" "define" (vector-ref symbol 0)))
+    (check "symbol at point" "f" (vector-ref symbol 0)))
   (let ((range (%textobject-at buffer 1 "list" #f)))
     (check "text object range" 2 (vector-length range)))
   (let ((range (%textobject-at buffer 1 "list" #t)))

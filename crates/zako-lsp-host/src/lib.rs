@@ -4,6 +4,7 @@
 //! `%lsp-*` primitives, owns the session and pumps it at event boundaries.
 
 mod extension;
+mod facts;
 mod native;
 mod session;
 mod workspace_edit;

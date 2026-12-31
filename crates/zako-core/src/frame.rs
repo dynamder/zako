@@ -161,6 +161,8 @@ fn remove_rec(node: &Layout, target: WindowId) -> Option<Layout> {
 pub struct Frame {
     pub(crate) root: Layout,
     pub(crate) selected: WindowId,
+    pub(crate) floating: Vec<WindowId>,
+    pub(crate) minibuffer: Option<WindowId>,
 }
 
 impl Frame {
@@ -168,7 +170,21 @@ impl Frame {
         Self {
             root: Layout::leaf(window),
             selected: window,
+            floating: Vec::new(),
+            minibuffer: None,
         }
+    }
+
+    pub fn floating(&self) -> &[WindowId] {
+        &self.floating
+    }
+
+    pub fn minibuffer(&self) -> Option<WindowId> {
+        self.minibuffer
+    }
+
+    pub(crate) fn set_minibuffer(&mut self, window: WindowId) {
+        self.minibuffer = Some(window);
     }
 
     pub fn leaves(&self) -> Vec<WindowId> {

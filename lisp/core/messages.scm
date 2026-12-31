@@ -8,18 +8,19 @@
 (define (clear-echo)
   (%set-echo! "" #f))
 
-(define (message text)
+(define (record-message text is-error)
   (set! *messages* (cons text *messages*))
   (if (> (length *messages*) *message-limit*)
       (set! *messages* (list-take *messages* *message-limit*))
       #f)
-  (%set-echo! text #f)
+  (%set-echo! text is-error)
   text)
 
+(define (message text)
+  (record-message text #f))
+
 (define (error-message text)
-  (set! *messages* (cons text *messages*))
-  (%set-echo! text #t)
-  text)
+  (record-message text #t))
 
 (define (message* . parts)
   (message (apply string-append (map value->string parts))))

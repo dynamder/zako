@@ -1,14 +1,26 @@
-;;; minibuffer.scm --- a small Scheme event loop for prompts.
+;;; minibuffer.scm --- the prompt event loop and completion entry points.
 
 (require "util.scm")
 (require "messages.scm")
 (require "events.scm")
+(require "completion.scm")
+
+(define (minibuffer-show! prompt input)
+  (let* ((layout (prompt-line-layout "" prompt input #t))
+         (rows (prompt-line-layout-rows layout))
+         (height (max 1 (min rows (vector-ref (%frame-size) 1)))))
+    (prompt-line-draw! layout (prompt-line-layout-text layout) height)))
 
 (define (set-minibuffer! active prompt input)
-  (%set-minibuffer! active prompt input))
+  (if active
+      (minibuffer-show! prompt input)
+      (begin
+        (%set-minibuffer-content! "")
+        (%set-minibuffer-height! 1))))
 
 (define (minibuffer-finish)
-  (%set-minibuffer! #f "" ""))
+  (%set-minibuffer-content! "")
+  (%set-minibuffer-height! 1))
 
 (define (minibuffer-completion-candidates text table)
   (filter (lambda (candidate) (string-prefix? text candidate)) table))
@@ -26,55 +38,111 @@
                   (begin (message "Incomplete") text)
                   prefix)))))))
 
-(define (minibuffer-loop prompt initial table)
+(define (minibuffer-loop prompt initial provider completing?)
   (set-minibuffer! #t prompt initial)
-  (let loop ((text initial))
-    (let* ((event (next-event))
-           (kind (vector-ref event 0)))
-      (cond
-        ((string=? kind "key")
-         (if (key-triggers-command? event)
-             (let ((key (vector-ref event 1)))
-               (cond
-                 ((string=? key "C-g")
-                  (minibuffer-finish)
-                  (error "Quit"))
-                 ((string=? key "Enter")
-                  (minibuffer-finish)
-                  text)
-                 ((string=? key "Tab")
-                  (let ((completed (minibuffer-complete text table)))
-                    (set-minibuffer! #t prompt completed)
-                    (loop completed)))
-                 ((string=? key "Backspace")
-                  (let ((next (%string-drop-last text)))
-                    (set-minibuffer! #t prompt next)
-                    (loop next)))
-                 (else
-                   (let ((character (%key-char key)))
-                     (if (string=? character "")
-                         (loop text)
-                         (let ((next (string-append text character)))
-                           (set-minibuffer! #t prompt next)
-                           (loop next)))))))
-             (loop text)))
-        ((string=? kind "paste")
-         (let ((next (string-append text (vector-ref event 1))))
-           (set-minibuffer! #t prompt next)
-           (loop next)))
-        ((string=? kind "resize")
-         (%resize-frame! (vector-ref event 1) (vector-ref event 2))
-         (loop text))
-        ((string=? kind "quit")
-         (minibuffer-finish)
-         (error "Quit"))
-        (else (loop text))))))
+  (let ((carrier (completion-carrier))
+        (session-box (box #f))
+        (state-box (box #f)))
+    (let* ((refresh!
+            (lambda (next-state)
+             (set-box! state-box next-state)
+             (set-minibuffer! #t prompt (completion-state-input next-state))
+             (let ((session (unbox session-box)))
+               (if session
+                   (completion-carrier-update carrier next-state session)
+                   #f))))
+          (show!
+           (lambda (next-state)
+             (set-box! state-box next-state)
+             (set-minibuffer! #t prompt (completion-state-input next-state))
+             (let ((session (unbox session-box)))
+               (if session
+                   (completion-carrier-update carrier next-state session)
+                   (let ((created (completion-carrier-open carrier next-state)))
+                     (set-box! session-box created)
+                     (completion-carrier-render carrier next-state created))))))
+          (close!
+           (lambda ()
+             (let ((session (unbox session-box)))
+               (if session
+                   (begin
+                     (set-box! session-box #f)
+                     (completion-carrier-close carrier session))
+                   #f))))
+          (finish!
+           (lambda ()
+             (close!)
+             (minibuffer-finish)))
+          (outcome
+           (with-handler
+             (lambda (error) (cons 'error error))
+             (begin
+               (set-box! state-box
+                         (make-completion-state prompt provider initial completing?))
+               (cons 'value
+                     (let loop ((state (unbox state-box)))
+                       (let* ((event (next-event))
+                              (kind (vector-ref event 0)))
+                         (cond
+                           ((string=? kind "key")
+                            (if (key-triggers-command? event)
+                                (let* ((key (vector-ref event 1))
+                                       (result (completion-handle-key state key))
+                                       (status (completion-result-status result))
+                                       (next (completion-result-state result))
+                                       (note (completion-result-message result)))
+                                  (cond
+                                    ((eq? status 'cancel) (error "Quit"))
+                                    ((eq? status 'accept)
+                                     (let ((value (completion-accept-value next))
+                                           (text (completion-accept-text next)))
+                                       (minibuffer-record-history! prompt text)
+                                       value))
+                                    (else
+                                     (if (string=? note "") #f (message note))
+                                     (if (eq? status 'show)
+                                         (show! next)
+                                         (refresh! next))
+                                     (loop next))))
+                                (loop state)))
+                           ((string=? kind "paste")
+                            (let* ((text (string-append (completion-state-input state)
+                                                        (vector-ref event 1)))
+                                   (next (completion-state-replace-input state text -1 text)))
+                              (refresh! next)
+                              (loop next)))
+                           ((string=? kind "resize")
+                            (%resize-frame! (vector-ref event 1) (vector-ref event 2))
+                            (refresh! state)
+                            (loop state))
+                           ((string=? kind "quit") (error "Quit"))
+                           (else (loop state))))))))))
+      (finish!)
+      (if (eq? (car outcome) 'error)
+          (raise-error (cdr outcome))
+          (cdr outcome)))))
 
 (define (read-from-minibuffer prompt initial)
-  (minibuffer-loop prompt initial '()))
+  (minibuffer-loop prompt initial (completion-static-provider '()) #f))
 
 (define (completing-read prompt initial table)
-  (minibuffer-loop prompt initial table))
+  (minibuffer-loop prompt initial
+                   (completion-static-provider (completion-items-from-strings table))
+                   #t))
+
+(define (completing-read-provider prompt initial provider)
+  (minibuffer-loop prompt initial provider #t))
+
+(define (minibuffer-window) (%minibuffer-window))
+(define (minibuffer-buffer) (%minibuffer-buffer))
+(define (minibuffer-height) (%minibuffer-height))
+(define (set-minibuffer-height! height) (%set-minibuffer-height! height))
+(define (minibuffer-content) (%minibuffer-content))
+(define (set-minibuffer-content! text) (%set-minibuffer-content! text))
+(define (set-minibuffer-active! active) (%set-minibuffer-active! active))
 
 (provide
-  completing-read minibuffer-complete minibuffer-finish read-from-minibuffer)
+  completing-read completing-read-provider minibuffer-buffer minibuffer-complete
+  minibuffer-content minibuffer-finish minibuffer-height minibuffer-window
+  read-from-minibuffer set-minibuffer-active! set-minibuffer-content!
+  set-minibuffer-height!)

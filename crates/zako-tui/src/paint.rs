@@ -20,69 +20,32 @@ pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Opti
     {
         let buffer = frame.buffer_mut();
         for window in &display.windows {
-            let rect = to_rect(window.rect);
-            if rect.width == 0 || rect.height == 0 {
-                continue;
-            }
-            for line in &window.lines {
-                paint_line(
-                    buffer,
-                    rect.x,
-                    line.row,
-                    rect.width,
-                    &line.text,
-                    FaceId::DEFAULT,
-                    &line.faces,
-                    line.region,
-                    &display.faces,
-                );
-            }
-            if let Some(modeline) = &window.modeline {
-                let modeline_rect = Rect::new(
-                    rect.x,
-                    rect.y + rect.height.saturating_sub(1),
-                    rect.width,
-                    1,
-                );
-                let style = to_style(display.faces.get(modeline.face));
-                buffer.set_style(modeline_rect, style);
-                paint_text_line(
-                    buffer,
-                    modeline_rect.x,
-                    modeline_rect.y,
-                    modeline_rect.width,
-                    modeline,
-                    &display.faces,
-                );
-            }
+            paint_window(buffer, area, window, &display.faces, false);
+        }
+        for window in &display.floating {
+            paint_window(buffer, area, window, &display.faces, true);
         }
 
-        if let Some(minibuffer) = &display.minibuffer {
-            paint_text_line(
-                buffer,
-                area.x,
-                area.height.saturating_sub(1),
-                area.width,
-                minibuffer,
-                &display.faces,
-            );
+        if let Some(minibuffer) = &display.minibuffer_window {
+            paint_window(buffer, area, minibuffer, &display.faces, true);
         }
+        let chrome_row = display
+            .minibuffer_window
+            .as_ref()
+            .map(|window| window.rect.y)
+            .unwrap_or_else(|| area.height.saturating_sub(1))
+            .min(area.height.saturating_sub(1));
         if let Some(echo) = &display.echo {
-            paint_text_line(
-                buffer,
-                area.x,
-                area.height.saturating_sub(1),
-                area.width,
-                echo,
-                &display.faces,
-            );
+            clear_row(buffer, area.x, chrome_row, area.width);
+            paint_text_line(buffer, area.x, chrome_row, area.width, echo, &display.faces);
         }
         if let Some(text) = notice {
+            clear_row(buffer, area.x, chrome_row, area.width);
             let line = TextLine::new(text, FaceId::DEFAULT);
             paint_text_line(
                 buffer,
                 area.x,
-                area.height.saturating_sub(1),
+                chrome_row,
                 area.width,
                 &line,
                 &display.faces,
@@ -96,6 +59,78 @@ pub fn paint_with_notice(frame: &mut Frame, display: &FrameDisplay, notice: Opti
     {
         frame.set_cursor_position(Position::new(x, y));
     }
+}
+
+fn paint_window(
+    buffer: &mut Buffer,
+    area: Rect,
+    window: &zako_render::WindowDisplay,
+    table: &FaceTable,
+    opaque: bool,
+) {
+    let rect = to_rect(window.rect);
+    let visible = clip_rect(rect, area);
+    if visible.width == 0 || visible.height == 0 {
+        return;
+    }
+    if opaque {
+        let blank = " ".repeat(visible.width as usize);
+        for y in visible.y..visible.y + visible.height {
+            buffer.set_stringn(
+                visible.x,
+                y,
+                &blank,
+                visible.width as usize,
+                Style::default(),
+            );
+        }
+    }
+    for line in &window.lines {
+        if line.row < visible.y || line.row >= visible.y + visible.height {
+            continue;
+        }
+        paint_line(
+            buffer,
+            visible.x,
+            line.row,
+            visible.width,
+            &line.text,
+            FaceId::DEFAULT,
+            &line.faces,
+            line.region,
+            table,
+        );
+    }
+    if let Some(modeline) = &window.modeline {
+        let bottom = rect.y + rect.height.saturating_sub(1);
+        if bottom >= visible.y && bottom < visible.y + visible.height {
+            let style = to_style(table.get(modeline.face));
+            buffer.set_style(Rect::new(visible.x, bottom, visible.width, 1), style);
+            paint_text_line(buffer, visible.x, bottom, visible.width, modeline, table);
+        }
+    }
+}
+
+fn clear_row(buffer: &mut Buffer, x: u16, y: u16, width: u16) {
+    if width == 0 {
+        return;
+    }
+    let blank = " ".repeat(width as usize);
+    buffer.set_stringn(x, y, &blank, width as usize, Style::default());
+}
+
+fn clip_rect(rect: Rect, area: Rect) -> Rect {
+    let x = rect.x.max(area.x);
+    let y = rect.y.max(area.y);
+    let right = rect
+        .x
+        .saturating_add(rect.width)
+        .min(area.x.saturating_add(area.width));
+    let bottom = rect
+        .y
+        .saturating_add(rect.height)
+        .min(area.y.saturating_add(area.height));
+    Rect::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -302,5 +337,117 @@ mod tests {
         let buffer = terminal.backend().buffer();
         assert_eq!(buffer[(0, 0)].symbol(), "你");
         assert_eq!(buffer[(2, 0)].symbol(), "好");
+    }
+
+    #[test]
+    fn floating_layers_paint_in_z_order() {
+        use zako_core::Rect as CoreRect;
+
+        let mut editor = Editor::new((12, 5));
+        let background = editor.current_buffer_id();
+        editor
+            .buffer_mut(background)
+            .unwrap()
+            .set_text("012345678901\nabcdefghijkl\n")
+            .unwrap();
+        let low_buffer = editor.create_buffer("low");
+        editor
+            .buffer_mut(low_buffer)
+            .unwrap()
+            .set_text("LLLLLLLL\nMMMMMMMM\n")
+            .unwrap();
+        let high_buffer = editor.create_buffer("high");
+        editor
+            .buffer_mut(high_buffer)
+            .unwrap()
+            .set_text("HHHHHH\n")
+            .unwrap();
+        let _low = editor
+            .open_float_window(low_buffer, CoreRect::new(1, 0, 8, 2), 1)
+            .unwrap();
+        let _high = editor
+            .open_float_window(high_buffer, CoreRect::new(3, 0, 6, 1), 5)
+            .unwrap();
+        let display = zako_render::build_frame(&editor);
+        let mut terminal = Terminal::new(TestBackend::new(12, 5)).unwrap();
+        terminal.draw(|frame| paint(frame, &display)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        assert_eq!(buffer[(0, 0)].symbol(), "0");
+        assert_eq!(buffer[(1, 0)].symbol(), "L");
+        assert_eq!(buffer[(2, 0)].symbol(), "L");
+        assert_eq!(buffer[(3, 0)].symbol(), "H");
+        assert_eq!(buffer[(8, 0)].symbol(), "H");
+        assert_eq!(buffer[(9, 0)].symbol(), "9");
+        assert_eq!(buffer[(1, 1)].symbol(), "M");
+        assert_eq!(buffer[(9, 1)].symbol(), "j");
+    }
+
+    #[test]
+    fn floating_layer_clips_to_frame_and_sits_under_chrome() {
+        use zako_render::{LineDisplay, WindowDisplay};
+
+        let mut display = FrameDisplay::empty((10, 4));
+        display.windows.push(WindowDisplay {
+            rect: zako_render::Rect::new(0, 0, 10, 4),
+            buffer: 1,
+            version: 0,
+            lines: vec![LineDisplay {
+                row: 0,
+                text: "0000000000".to_string(),
+                faces: Vec::new(),
+                region: None,
+            }],
+            modeline: None,
+            selected: true,
+            z: None,
+        });
+        display.floating.push(WindowDisplay {
+            rect: zako_render::Rect::new(8, 0, 5, 4),
+            buffer: 2,
+            version: 0,
+            lines: vec![
+                LineDisplay {
+                    row: 0,
+                    text: "ABCDE".to_string(),
+                    faces: Vec::new(),
+                    region: None,
+                },
+                LineDisplay {
+                    row: 3,
+                    text: "ZZZZ".to_string(),
+                    faces: Vec::new(),
+                    region: None,
+                },
+            ],
+            modeline: None,
+            selected: false,
+            z: Some(7),
+        });
+        display.minibuffer_window = Some(WindowDisplay {
+            rect: zako_render::Rect::new(0, 3, 10, 1),
+            buffer: 3,
+            version: 0,
+            lines: vec![LineDisplay {
+                row: 3,
+                text: "prompt".to_string(),
+                faces: Vec::new(),
+                region: None,
+            }],
+            modeline: None,
+            selected: false,
+            z: None,
+        });
+        let mut terminal = Terminal::new(TestBackend::new(10, 4)).unwrap();
+        terminal.draw(|frame| paint(frame, &display)).unwrap();
+        let buffer = terminal.backend().buffer();
+
+        assert_eq!(buffer[(8, 0)].symbol(), "A");
+        assert_eq!(buffer[(9, 0)].symbol(), "B");
+        let mut bottom = String::new();
+        for x in 0..10 {
+            bottom.push_str(buffer[(x, 3)].symbol());
+        }
+        assert_eq!(bottom, "prompt    ");
     }
 }

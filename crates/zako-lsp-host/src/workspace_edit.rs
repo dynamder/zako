@@ -100,6 +100,21 @@ pub fn apply(
     let edit = params
         .get("edit")
         .ok_or_else(|| "workspace/applyEdit has no edit".to_string())?;
+    Ok(apply_edit(editor, encoding, root, edit)?.files)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub files: usize,
+    pub edits: usize,
+}
+
+pub fn apply_edit(
+    editor: &mut Editor,
+    encoding: PositionEncoding,
+    root: &Path,
+    edit: &Value,
+) -> Result<Summary, String> {
     let has_changes = edit.get("changes").is_some_and(|value| !value.is_null());
     let has_document_changes = edit
         .get("documentChanges")
@@ -125,7 +140,9 @@ pub fn apply(
             &entries,
             VersionPolicy::Sequential,
         )?;
-        commit(editor, &workspace, &steps)
+        let edits = steps.iter().map(|step| step.edits.len()).sum();
+        let files = commit(editor, &workspace, &steps)?;
+        Ok(Summary { files, edits })
     } else if has_changes {
         let changes = edit
             .get("changes")
@@ -158,9 +175,11 @@ pub fn apply(
             &pending,
             VersionPolicy::Exact,
         )?;
-        commit(editor, &workspace, &steps)
+        let edits = steps.iter().map(|step| step.edits.len()).sum();
+        let files = commit(editor, &workspace, &steps)?;
+        Ok(Summary { files, edits })
     } else {
-        Ok(0)
+        Ok(Summary { files: 0, edits: 0 })
     }
 }
 

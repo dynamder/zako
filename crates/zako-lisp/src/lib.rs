@@ -6,6 +6,7 @@ pub mod frame_text;
 pub mod lang;
 pub mod native;
 pub mod owner;
+pub mod process;
 pub mod runtime;
 pub mod search;
 pub mod task;

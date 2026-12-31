@@ -33,6 +33,7 @@
 | `(%set-mode-name! id name) => void` | 直接设置 buffer 的 `mode_name` 字符串；不校验名字、不发 hook、不触发 redisplay。 |
 | `(%set-buffer-language! id language) => void` | 设置 buffer 的 language profile ID；`""` 表示清除。同时清掉缓存的 `highlight` 与 `diagnostics`。不校验 profile 是否存在（解析时按显式 ID 或路径推断）。 |
 | `(%buffer-modified? id) => bool` | 返回 `modified` 标志。 |
+| `(%buffer-version id) => integer` | 返回 buffer 的 display 版本号；source 编辑、virtual 变更与保存都会递增。 |
 | `(%set-buffer-modified! id flag) => void` | 直接设置 `modified`；不改 `version`、不记 undo。 |
 | `(%buffer-read-only? id) => bool` | source 是否不可写；`read-only` 和 `locked` 模式都返回 `#t`。 |
 | `(%buffer-edit-mode id) => string` | 返回 `"writable"`、`"read-only"` 或 `"locked"`。 |
@@ -68,6 +69,7 @@
 |---|---|
 | `(%buffer-insert! id pos text) => char-index` | 在 display 位置 pos 插入文本，返回插入后的位置（`pos + char 数`；空文本返回 pos 且无修改）。pos 严格落在 span 内时按该 span 的 region 处理：只读 span 报错，可编辑 span 写入 virtual；否则写入 source 并在 span 边界取 `Real`。point 在插入位置或其右侧时右移。记 undo；source 插入置 `modified`，virtual 插入不置。 |
 | `(%buffer-delete! id start end) => string` | 按 display 区间删除并返回被删文本拼接。区间可跨真实文本与 virtual span：触及 source 的部分要求 source 可写，触及 virtual 的部分要求非 locked。`start > end` 或越界报 `BadRange`；空区间返回 `""`。记 undo，point/marker/overlay/span 随删除调整。 |
+| `(%buffer-apply-edits! id edits) => #t` | 批量应用 display 坐标编辑。`edits` 是列表/向量，每项为 `#(start end replacement)`（半开区间，`replacement` 为字符串，start 不得大于 end）；所有编辑先整体校验（参数、越界、重叠、不得触碰/跨入/插入到 virtual span 内部），任一失败则不修改 buffer。要求 source 可写（read-only/locked 报错）；同位置插入保持原有顺序；整批作为一个 undo group 逆序应用，递增 version/source_version 并置 modified。 |
 | `(%buffer-insert-file! id path) => char-index` | 要求 source 可写；读入 `path`（按编码层解码）并插入 point 处，返回插入后的 point。文件 IO/编码错误抛出；插入走普通编辑路径，记 undo 并置 `modified`。 |
 | `(%buffer-delete-backward! id) => bool` | 删除当前 region 内 point 前的一个 grapheme cluster；成功返回 `#t`，在 region 边界无物可删返回 `#f`。只读/locked/只读 virtual 会报错。 |
 | `(%buffer-delete-forward! id) => bool` | 删除当前 region 内 point 的一个 grapheme cluster；返回值与约束同上。 |
@@ -136,46 +138,59 @@
 
 ## 窗口
 
-`window` 参数必须是当前选中 frame 中的有效窗口 ID（多数操作也会接受同一 frame 的任意 leaf；不存在或不在 frame 中报 `no such window`）。帧内窗口是二分树布局，`%window-list` 按从左到右/从上到下的 leaf 顺序返回。
+`window` 参数必须是当前选中 frame 中的有效窗口 ID（多数操作也会接受同一 frame 的任意 leaf、floating 或 minibuffer window；不存在报 `no such window`）。帧内窗口分三类：参与二分树布局的 tiled leaf、独立的 floating 窗口，以及固定在 frame 底部的 minibuffer window。minibuffer window 是真正的 window，显示内部 `*minibuffer*` buffer，不进 split tree、不参与 `assign_rects`，不能选中、删除或更换 buffer，必须用 `%set-minibuffer-height!` 调整高度；它不出现在 `%window-list`，也不计入 `%delete-window` 的 last-window 判断。`%window-list` 只按从左到右/从上到下返回 tiled leaf；floating 窗口不在树中，不参与 `assign_rects`，不能被选中，也不计入 `%delete-window` 的 last-window 判断，必须用 `%float-window-close!` 关闭。floating 窗口没有 mode-line，矩形只能覆盖 frame 内容区（不含底部 minibuffer window 占用的行），显示在 tiled 窗口之上、minibuffer window 之下；`%window-rect`、`%window-buffer`、`%window-start`/`%set-window-start!`、`%window-body-height`、`%window-width` 同时适用于三类窗口；`%set-window-modeline!` 对 floating 与 minibuffer 窗口无效（二者固定无 mode-line）。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
 | `(%selected-window) => window-id` | 当前选中窗口的 ID。 |
 | `(%window-list) => vector` | 当前选中 frame 的所有 leaf 窗口 ID 向量。 |
 | `(%window-buffer window) => buffer-id` | 窗口正在显示的 buffer ID。 |
-| `(%set-window-buffer! window buffer) => void` | 让窗口显示 buffer；buffer 必须对当前 viewer 可见且为共享 buffer（私有 context 报错）；重置该窗口的 start/hscroll。 |
+| `(%set-window-buffer! window buffer) => void` | 让窗口显示 buffer；buffer 必须对当前 viewer 可见且为共享 buffer（私有 context 报错）；重置该窗口的 start/hscroll；minibuffer 窗口报 `the minibuffer window cannot change buffers`。 |
 | `(%window-modeline window) => string` | 窗口 mode-line 文本。 |
 | `(%set-window-modeline! window text) => void` | 直接设置窗口 mode-line 文本；不触发重绘或格式化。 |
 | `(%window-start window) => char-index` | 把窗口起始 marker 物化到当前编辑位置并返回该 display char 位置。 |
 | `(%set-window-start! window start) => void` | 设置窗口起始位置（clamp 到 buffer 末尾），用 marker 跟踪之后在该位置之前的编辑。 |
-| `(%window-rect window) => #(x y w h)` | 窗口在 frame 中的 0 起始屏幕矩形（包含 mode-line 行；frame 高度不含底部 minibuffer/echo 行）。 |
+| `(%window-rect window) => #(x y w h)` | 窗口在 frame 中的 0 起始屏幕矩形（tiled 窗口包含 mode-line 行并占据减去 minibuffer 高度后的内容区；floating 窗口即显式矩形；minibuffer 窗口固定贴底、高度可配）。 |
 | `(%window-body-height window) => integer` | 文本区行数（窗口高度减去启用的 mode-line 行）。 |
 | `(%window-width window) => integer` | 窗口宽度（格列）。 |
 | `(%window-visible-range window) => #(start end)` | 窗口当前可见的按行对齐 display 范围，包含最后一行末尾换行；高度为 0 时返回空的 `(start, start)`。 |
 | `(%split-window window side-by-side) => window-id 或 0` | 拆分窗口并选中新窗口，新窗口继承 buffer、起始位置和 hscroll，布局按 50% 比例；`side-by-side` 为 `#t` 左右分，`#f` 上下分。窗口放不下两行文本时返回 `0` 而不抛错；源窗口不存在报错。 |
-| `(%delete-window window) => void` | 删除窗口并重排布局；最后一个窗口报 `cannot delete the last window`。删掉选中窗口时改选剩余的第一个 leaf。 |
+| `(%delete-window window) => void` | 删除 tiled 窗口并重排布局；最后一个 tiled 窗口报 `cannot delete the last window`（即使有 floating/minibuffer 窗口）。删掉选中窗口时改选剩余的第一个 leaf；floating 窗口用 `%float-window-close!`；minibuffer 窗口报 `the minibuffer window cannot be deleted`。 |
 | `(%other-window) => window-id` | 循环选择下一个 leaf 窗口并返回其 ID。 |
-| `(%select-window! window) => void` | 选中当前 frame 中的窗口。 |
+| `(%select-window! window) => void` | 选中当前 frame 中的 tiled 窗口；floating 窗口报 `floating windows cannot be selected`，minibuffer 窗口报 `the minibuffer window cannot be selected`，焦点不会被抢占。 |
 | `(%window-recenter! window) => void` | 把 buffer point 所在行放到窗口垂直中央（文本区 0 行时无操作）。 |
-| `(%scroll-window! window direction) => bool` | 按 `direction` 符号滚动约一屏（保留 2 行重叠，最小 1 行）；返回是否真的滚动了（只有一行或没有文本行时返回 `#f`）。point 只在新视图不再包含它时移到新起始行。 |
+| `(%scroll-window! window direction) => bool` | 按 `direction` 符号滚动约一屏（保留 2 行重叠，最小 1 行）；返回是否真的滚动了（只有一行或没有文本行时返回 `#f`）。point 只在新视图不再包含它时移到新起始行，并保留原 grapheme 列（clamp 到行尾）。 |
+| `(%float-window-open! buffer x y width height z) => window-id` | 新建 floating 窗口显示共享 buffer（私有 context 报错）；矩形为 0 起始屏幕格，必须非空且完全落在 frame 内容区，否则报 `floating window rectangle ...`；`z` 为 `u16`（大的层在上）。新窗口无 mode-line，不进入 split tree，不可被选中。 |
+| `(%float-window-move! window x y width height) => void` | 移动/缩放 floating 窗口；目标必须是 floating 窗口（否则报 `window is not floating`），矩形约束同 open；z 不变。 |
+| `(%float-window-close! window) => void` | 关闭 floating 窗口；目标必须是 floating 窗口。不重排 tiled 布局，不改变选中窗口。 |
+| `(%float-window-z window) => integer 或 #f` | floating 窗口的 z 值；tiled 或 minibuffer 窗口返回 `#f`。 |
+| `(%minibuffer-window) => window-id` | 当前 frame 底部 minibuffer window 的 ID。 |
+| `(%minibuffer-buffer) => buffer-id` | minibuffer window 显示的内部 buffer ID（名字 `*minibuffer*`，不出现在 `buffer-list`/`find-buffer`，可用 `%overlay-add` 等按 ID 操作）。 |
+| `(%minibuffer-height) => integer` | minibuffer window 当前占用的行数（默认 1，受 frame 高度限制；配置值在 frame 变高后恢复）。 |
+| `(%set-minibuffer-height! height) => void` | 设置 minibuffer window 高度（整数，必须在 `1..=frame 高度`，否则报 `minibuffer height out of range`）；立即 relayout，使 tiled 区域收缩并把 floating 矩形 clamp 到新的内容区。不触发 redisplay。 |
+| `(%minibuffer-content) => string` | 读取 minibuffer buffer 的全文。 |
+| `(%set-minibuffer-content! text) => void` | 用 `text` 重写 minibuffer buffer，point 移到末尾并清空 overlay；非空时激活 minibuffer window，空串时清除激活状态。不触发 redisplay。 |
+| `(%set-minibuffer-active! active) => void` | 显式设置 minibuffer window 的激活标志；用于空 prompt/空输入仍要保持激活的场景。不触发 redisplay。 |
 
 ## 显示、face 与 frame
+
+`FrameDisplay` 由 tiled 窗口、floating 层与 minibuffer window 组成：paint 与快照都先画 tiled 窗口，再按 z 升序画不透明的 floating 层（裁剪到 frame 内容区），然后画不透明的 minibuffer window（提示行在其最上一行，下方各行留给候选），最后把 echo/notice 画在 minibuffer window 最上一行；floating 矩形被 clamp 在 minibuffer window 之上，minibuffer 矩形与各层裁剪由渲染层保证。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
 | `(%define-face name fg bg bold italic underline dim) => face-id` | 定义或重定义 face 并返回其 ID；同名重定义保持原 ID。颜色为 `#RRGGBB`、颜色名或空/`default`/`none`（表示不设置）；支持 black/red/green/yellow/blue/magenta/cyan/gray/dark-gray/light-*/white，非法颜色报错。内置 ID 0–7 依次为 default、mode-line、mode-line-inactive、minibuffer、minibuffer-prompt、echo、echo-error、region。 |
 | `(%face-id name) => face-id` | 按名字查 face ID；未知 face 报错。 |
 | `(%set-diagnostic-face! severity face-id) => void` | 设置 severity（只接受 1–3）到 face 的显示映射；face-id 必须能放进 `u16` 且已存在于 face 表，否则报错。 |
-| `(%set-display-option! name value) => void` | 设置显示选项：`"tab-width"`（整数，非负，0 会被钳为 1）、`"truncate-lines"`（整数，非零为 #t，负值报错）；未知名字报错。 |
-| `(%resize-frame! width height) => void` | 设置 canonical frame 尺寸（0–1024 的整数，否则报 `frame width/height out of range`），并重新布局所有窗口、同步选中窗口起始位置。 |
+| `(%set-display-option! name value) => void` | 设置显示选项：`"tab-width"`（整数，非负，0 会被钳为 1）、`"truncate-lines"`（整数，非零为 #t，负值报错）、`"insert-spaces"`（整数，非零为 #t，负值报错，默认 #t，供 LSP formatting 的 `insertSpaces` 使用）；未知名字报错。 |
+| `(%resize-frame! width height) => void` | 设置 canonical frame 尺寸（0–1024 的整数，否则报 `frame width/height out of range`），重排 tiled 窗口、同步选中窗口起始位置，并把 floating 矩形 clamp 进减去 minibuffer window 高度后的内容区（宽高先减到内容区内，再裁 x/y 使右/下边不越界；变大时保留已 clamp 的矩形）；minibuffer 高度按新 frame 高度 clamp。`assign_rects` 只写 tiled leaf，不会覆盖 floating 与 minibuffer 矩形。 |
 | `(%frame-size) => #(width height)` | 当前 editor frame 尺寸。 |
-| `(%frame-cursor) => #(col row) 或 #f` | 当前视图光标位置，1 起始 `(col, row)`；不可见时返回 `#f`。 |
+| `(%frame-cursor) => #(col row) 或 #f` | 当前视图光标位置，1 起始 `(col, row)`；minibuffer 激活时跟随 point 所在提示行（支持换行后的多行提示）；不可见时返回 `#f`。 |
 | `(%frame-text) => string` | 从当前模型构建视图并把所有屏幕行用 `\n` 连接成纯文本；不传播/提交版本。 |
-| `(%frame-snapshot) => string` | 生成供测试/观测使用的稳定文本快照（`# zako frame snapshot v1` 格式，含尺寸、光标、窗口、行文本与 face run）；从当前模型构建，不提交版本。 |
-| `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；不存在的行返回 `""`。 |
-| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；没有则返回 `""`。 |
-| `(%set-minibuffer! active prompt input) => void` | 镜像 minibuffer 状态：`active` 为 `#t` 时设为 `(prompt, input)`，为 `#f` 时清除。不触发 redisplay。 |
-| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 投影；未激活返回 `#f`。 |
+| `(%frame-snapshot) => string` | 生成供测试/观测使用的稳定文本快照（`# zako frame snapshot v1` 格式，含尺寸、光标、window 行、每个 floating 层的 `float <n> x:y WxH z <z> "buffer"` 行、`minibuffer x:y WxH "buffer"` 行、合成后的行文本与 face run）；从当前模型构建，不提交版本。 |
+| `(%frame-row row) => string` | 当前视图第 `row` 行的纯文本（1 起始，小于 1 按第 1 行处理）；按 tiled → floating（按 z 升序，不透明）→ minibuffer window → echo/notice 的顺序合成，不存在的行返回 `""`。 |
+| `(%frame-face row col) => string` | 当前视图 1 起始屏幕格 `(row, col)` 的 face 名；按同一层序取最上层 face（minibuffer window 与其上的 echo 最后覆盖，minibuffer 内未铺 overlay 的格返回 `default`，不存在 Rust 侧 minibuffer face 回退）；没有则返回 `""`。 |
+| `(%set-minibuffer! active prompt input) => void` | 兼容路径：`active` 为 `#t` 时把 `prompt + input` 写入 minibuffer buffer（`minibuffer` face 铺全文、`minibuffer-prompt` face 铺 prompt 前缀）并激活窗口；为 `#f` 时清空 buffer 并取消激活。不触发 redisplay。 |
+| `(%minibuffer-state) => #(prompt input) 或 #f` | 读取当前 minibuffer 状态；未激活返回 `#f`。`prompt` 是 `minibuffer-prompt` overlay 覆盖的文本（可在提示行计数前缀之后，也可位于多行提示换行后的任意一行，不要求从 0 或首行开始）；`input` 是 prompt 之后到 `minibuffer` face overlay 末尾的文本（没有该 overlay 时到第一行行尾），后续候选行不计入。多行换行提示（Scheme 在提示行内插入的 `\n`）读取时去掉换行符，返回完整 prompt 与完整 input。 |
 | `(%set-echo! message error) => void` | 设置 echo 区文本与错误标志；`message` 为空串时清除 echo。不触发 redisplay。 |
 | `(%redisplay) => void` | 边界操作：轮询所有扩展的 `poll`，执行 finalize（保证 point 可见、刷新高亮），构建并发布当前帧，递增 `committed_version`。 |
 
@@ -185,7 +200,7 @@
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
-| `(%next-event) => vector` | 阻塞边界操作。返回事件向量：`#("key" key-name "press"/"repeat"/"release")`、`#("resize" width height)`、`#("paste" text)`、`#("focus" "in"/"out")`、`#("mouse" x y kind)`（`kind` 为 down/up/drag/scroll-up/scroll-down/scroll-left/scroll-right/move，坐标是后端 0 起始终端格）、`#("quit")`、`#("async" topic payload)`。退出请求会把下一次返回归一成 `#("quit")`；任务完成事件返回时临时把任务可见 viewer 设为发起者，由随后的 `%end-async-event!` 清除。 |
+| `(%next-event) => vector` | 阻塞边界操作。返回事件向量：`#("key" key-name "press"/"repeat"/"release")`、`#("resize" width height)`、`#("paste" text)`、`#("focus" "in"/"out")`、`#("mouse" x y kind)`（`kind` 为 down/up/drag/scroll-up/scroll-down/scroll-left/scroll-right/move，坐标是后端 0 起始终端格）、`#("quit")`、`#("async" topic payload)`。退出请求会把下一次返回归一成 `#("quit")`；任务完成与进程输出/退出事件返回时临时把任务可见 viewer 设为发起者，由随后的 `%end-async-event!` 清除。 |
 | `(%post-async topic payload) => void` | 向事件流投递一个不带任务 owner 的异步事件；下次 `%next-event` 优先返回它。可从任意线程调用，返回 void。 |
 | `(%end-async-event! ) => void` | 清除异步任务完成事件设置的临时 task viewer。加载后全局绑定被置为 `#<void>`，仅由 `lisp/core` 闭包使用。 |
 | `(%async-scope-enter! ) => void` | 非 TUI 作用域计数加一（>0 时 TUI-only 模式下的 `%quit!` 会被拒绝，用于异步处理和加载期间）。加载后全局绑定被置为 `#<void>`。 |
@@ -197,7 +212,7 @@
 
 ## 文件与路径
 
-相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开；`%find-file` 与 `%expand-file-name` 用简单的 cwd join，而 `%normalize-path`、`%path-join` 及新的路径操作原语会做词法规范化（去掉 `.`/`..`，不解析符号链接）。
+相对路径在这些原语中通常按 **会话 cwd**（`Runtime.cwd`）拼接，不读取进程 cwd，也不做 `~` 展开；`%find-file` 与 `%expand-file-name` 用简单的 cwd join，不做 `..` 规范化，而 `%normalize-path`、`%path-join`、`%file-stat`、`%delete-path`、`%rename-path`、`%copy-path` 会按会话 cwd 解析并做词法规范化（去掉 `.`/`..`，不解析符号链接）。`%workspace-root` 与 LSP 会话根共用 `zako_platform::workspace_root`，供项目工具和扩展查询。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
@@ -206,6 +221,7 @@
 | `(%load-path-leave! ) => void` | 弹出 load path 栈顶（空栈无操作）。加载后全局绑定被置为 `#<void>`。 |
 | `(%expand-file-name path) => string` | 绝对路径返回原字符串；相对路径拼接会话 cwd。不做规范化或 `~` 展开。 |
 | `(%getcwd) => string` | 会话 cwd 字符串。 |
+| `(%workspace-root) => string` | 工作区根：会话 cwd 或其最近的包含 `.git`（文件或目录均可）的祖先；没有这样的祖先时返回会话 cwd。与 LSP 的 workspace root 是同一实现。 |
 | `(%file-exists? path) => bool` | 路径存在（跟随符号链接）返回 `#t`；不抛错。 |
 | `(%read-file path) => string` | 以 UTF-8 读取整个文件为字符串；IO 或无效 UTF-8 报 `io: ...`。不进行编码探测，也不做路径展开。 |
 | `(%file-directory? path) => bool` | 路径是目录返回 `#t`；不抛错。 |
@@ -283,6 +299,7 @@
 | `(%symbols buffer) => vector` | 运行 `symbols` query，返回 `#(name kind start end selection-start selection-end)` 的向量（display 范围；没有 name capture 时 selection 两项为 `-1`）。 |
 | `(%symbol-at buffer position) => #(name kind start end) 或 #()` | 在包含 display 位置 position 的 symbol 中选 source 范围最小者，返回其 `#(name kind start end)`（display 范围）；没有返回 `#()`；position 必须位于 real 文本。 |
 | `(%syntax-errors buffer) => vector` | 把 tree-sitter 的 ERROR/MISSING 节点转成 `#(start end severity message source)` 的向量；范围为 display 坐标，severity 为 `1`，source 为 `"tree-sitter"`。没有 profile 返回空。 |
+| `(%buffer-diagnostics buffer) => vector` | 返回挂在 buffer 上的 diagnostics 行 `#(start end severity message source code)` 的向量；范围为 display 坐标，空 source/code 为 `""`；按 start、severity、source、message、end 排序。落在 Replace 隐藏文本内的位置按 `display_of_source_clamped` 映射到替身起点。要求共享可见 buffer。 |
 | `(%buffer-diagnostics-count buffer) => integer` | 返回挂在 buffer 上的 diagnostics 数量（由 LSP 等写入；`%set-buffer-language!` 会清空；tree-sitter 语法错误不存入该列表）。 |
 | `(%language-health) => vector` | 返回按 key 排序的 `#(key message)` 错误列表（language:consumer → message），包含解析、查询、注入和高亮 consumer 的错误。 |
 | `(%language-profiles) => vector` | 返回所有已注册 profile 的 ID 字符串向量（含内置 `scheme`，同 ID 注册会替换原位）。 |
@@ -296,10 +313,24 @@
 | 签名 | 语义、返回值与约束 |
 |---|---|
 | `(%task-spawn-sleep ms) => task-id` | 启动后台线程睡眠 `ms` 毫秒（非负整数，否则报错），任务 kind 为 `"sleep"`，完成后结果为 Done；返回任务 ID。 |
-| `(%task-await id) => vector` | 等待目标任务完成，不读取输入队列；用户中断（C-g）会取消任务并报 `Interrupted by user`。完成后移除任务并返回结果向量 `#(kind status ...)`：`Done` → `#(kind "ok")`；`Text` → `#(kind "ok" text)`；`Definition(None)` → `#(kind "none")`；`Definition(Some target)` 会打开/复用 `target.path` 的共享 buffer 并返回 `#(kind "ok" buffer-id start end)`；`Error` → `#(kind "error" message)`；`Cancelled` → `#(kind "cancelled")`。不存在、非本 viewer 或已消费的任务报 `no such task`。 |
+| `(%task-await id) => vector` | 等待目标任务完成，不读取输入队列；用户中断（C-g）会取消任务并报 `Interrupted by user`。完成后移除任务并返回结果向量 `#(kind status ...)`：`Done` → `#(kind "ok")`；`Text` → `#(kind "ok" text)`；`Rows` → `#(kind "ok" rows)`（`rows` 是每行字符串/整数/布尔单元格组成的向量）；`Definition(None)` → `#(kind "none")`；`Definition(Some target)` 会打开/复用 `target.path` 的共享 buffer 并返回 `#(kind "ok" buffer-id start end)`；`Process` → `#(kind "ok" exit-code stdout stderr)`；`Error` → `#(kind "error" message)`；`Cancelled` → `#(kind "cancelled")`。不存在、非本 viewer 或已消费的任务报 `no such task`。 |
 | `(%task-take-result id) => vector 或 #()` | 非阻塞取结果：任务已结束则取走并移除，返回与 `%task-await` 相同的结果向量；仍在运行返回 `#()`；不存在/非本 viewer/已被取走报 `no such task`。 |
 | `(%task-cancel id) => void` | 取消任务：运行中则结果为 `cancelled`（不再投递完成事件）；对已结束或已取消任务再次取消是幂等的，保留已有结果。任务不存在/非本 viewer 报 `no such task`。 |
 | `(%task-list) => vector` | 返回当前 viewer 的任务列表，按 ID 排序；每项 `#(id kind status)`，status 为 `"running"`、`"done"` 或 `"cancelled"`。 |
+
+## 进程
+
+进程句柄和任务一样是整数 ID，记录发起时的 viewer（当前 eval client，否则异步事件上下文）；不同 viewer 看不到、不能写入、终止或列出彼此的进程，未知/非本 viewer 的 ID 报 `no such process: <id>`。启动不经过 shell；`command` 不能为空，`args` 是字符串（或 symbol）列表/向量，`cwd` 为空时用会话 cwd、相对路径按会话 cwd 解析且必须是目录，`env` 是 `(name . value)` 对组成的列表/向量（空名字报错），在继承的进程环境上覆盖这些变量。启动失败报 `cannot start process <command>: ...`。
+
+`%process-start` 的子进程带 piped stdin/stdout/stderr，stdout/stderr 以 UTF-8（非法字节替换为 U+FFFD）分块投递异步事件 `zako-process/stdout` 与 `zako-process/stderr`，payload 为 `"<id>\t<text>"`（只按第一个 tab 分隔）；读到 EOF 并回收子进程后投递 `zako-process/exit`，payload 为 `"<id>\t<exit-code>"`（没有数值退出码时为 `-1`）。这些事件带发起 viewer 的可见范围。每个流最多投递 1 MiB 输出（1,048,576 字节），超出部分继续读取排空但丢弃。子进程在 Unix 放在自己的进程组，在 Windows 用 `taskkill /T` 终止进程树；会话退出时所有仍存活的进程会被终止。
+
+| 签名 | 语义、返回值与约束 |
+|---|---|
+| `(%process-start command args cwd env) => process-id` | 异步启动子进程并返回 process ID；stdin/stdout/stderr 均为管道。成功后输出与退出通过上面三个异步事件投递。 |
+| `(%process-write id text) => void` | 把 `text` 写入进程 stdin 并 flush；进程已退出或 stdin 已关闭时报 `process stdin is closed`，写入失败报 `process write failed: ...`（并关闭 stdin）。 |
+| `(%process-kill id) => void` | 终止进程树；对已退出的进程是幂等的空操作，对已存活的子进程调用进程树终止；失败报 `cannot kill process: ...`。等待线程稍后回收并投递 `zako-process/exit`。 |
+| `(%process-list) => vector` | 返回当前 viewer 的进程列表，按 ID 排序；每项 `#(id command status exit-code)`，status 为 `"running"` 或 `"exited"`，exit-code 在运行中或没有数值退出码时为 `-1`。进程表在达到 64 项时会在启动新进程前清理最早的已退出项。 |
+| `(%task-spawn-process command args cwd env) => task-id` | 以 stdin 为 null 异步启动有限输出命令，任务 kind 为 `"process"`；后台线程读取并保留 stdout/stderr 各最多 1 MiB（超出部分排空丢弃，非法 UTF-8 替换），进程结束后任务结果为 `#("process" "ok" exit-code stdout stderr)`。启动失败立即报错；取消任务（或 `%task-await` 被 C-g 中断）会终止进程树。 |
 
 ## 系统与工具
 
@@ -325,31 +356,41 @@
 
 ## LSP 扩展原语
 
-LSP 原语由 `LspExtension::register`（`crates/zako-lsp-host/src/extension.rs`）调用 `crates/zako-lsp-host/src/native.rs`，在 core 加载前通过 `zako_lisp::native::prim` 注册；`LspExtension::load` 在 core 之后加载 `lisp/core/lsp.scm`，把这些原语包装成命令（`lsp-start`、`lsp-stop`、`lsp-status`、`lsp-capabilities`、`lsp-configuration`、`lsp-request`、`lsp-goto-definition`、`lsp-hover`、`lsp-show-diagnostics` 以及 LSP 优先的折叠/符号来源）。
+LSP 原语由 `LspExtension::register`（`crates/zako-lsp-host/src/extension.rs`）调用 `crates/zako-lsp-host/src/native.rs`，在 core 加载前通过 `zako_lisp::native::prim` 注册；`LspExtension::load` 在 core 之后加载 `lisp/core/lsp.scm`，把这些原语包装成命令（`lsp-start`、`lsp-stop`、`lsp-status`、`lsp-capabilities`、`lsp-configuration`、`lsp-request`、`lsp-goto-definition`、`lsp-hover`、`lsp-completion`、`lsp-references`、`lsp-rename`、`lsp-format`、`lsp-format-range`、`lsp-show-diagnostics` 以及 LSP 优先的折叠/符号来源）。
 
 - 带 `buffer` 参数的 `%lsp-*` 原语要求该 buffer 对当前 viewer 可见且是共享 buffer，否则报 `no such buffer`；私有 context buffer 对它们一律不可见。`%lsp-stop` 和 `%lsp-status` 不接受 buffer，作用于整个扩展状态。
 - 除 `%lsp-start`、`%lsp-stop`、`%lsp-status` 外，每个 `%lsp-*` 原语都要求该 buffer 已绑定到活动的 LSP 会话，否则报 `no language server`。`%lsp-start` 建立绑定；`LspExtension::poll` 会在事件边界把同语言的其他共享 buffer 绑定到已有会话，并负责文档同步、写入诊断和处理 `workspace/applyEdit`。
+- 自动启动：默认开启，顶层 Scheme box 变量 `*lsp-auto-start*` 控制总开关，`lsp.scm` 在 `after-init-hook`、`before-event-hook`、`after-change-major-mode-hook` 中把 `(unbox *lsp-auto-start*)` 同步给 `%lsp-set-auto-start!`。`LspExtension::poll` 会扫描共享、带文件且能解析出 profile 的 buffer，在后台线程为 `auto_start` 为真的 ServerSpec 启动会话；profile 的 `servers` 为空时使用兜底 `default` server。同一 `(server, root)` 只尝试一次，手动 `%lsp-start`/`%lsp-stop` 后不会自动重试或重启，失败在 echo 与 `%lsp-status` 中可见。
+- 空转与诊断延迟：`%next-event` 每 100 ms 的空闲 tick 会轮询扩展，扩展报告可见模型变化时提交新帧，因此空闲时也能收到并显示 LSP 通知。`didOpen`/`didSave`/`didClose` 立即发送；`didChange` 在最后一次编辑后等待 250 ms 静默窗口再发送，并把同一 URI 的连续更新合并为最新版本。
+- client capabilities：`initialize` 声明 hover/documentSymbol/references/foldingRange、declaration/definition/typeDefinition/implementation（`linkSupport`）、completion（不支持 snippet，documentation 为 plaintext/markdown）、signatureHelp、rename（`prepareSupport: true`）、documentFormatting/documentRangeFormatting、codeAction（literal quickfix/refactor/source 等 kind）、documentLink、semanticTokens（range/full，不含 delta）、inlayHint、workspace.workspaceEdit（`documentChanges: true`）、workspace.symbol、workspaceFolders 与 configuration；服务端返回的 capability 按 17 元能力向量缓存，并从 `renameProvider.prepareProvider` 单独记录 `prepareRename` 能力。
 - 位置参数是 display char 索引，发请求前会按协商的 position encoding（`utf-8`、`utf-16` 或 `utf-32`，默认 `utf-16`）从 source 投影转换；带位置请求要求 buffer 有关联文件（否则 `buffer has no file`）且位置位于 real 文本（否则 `point is not in real text`）。返回的范围会通过 `display_of_source_clamped` 转回 display 坐标。同步请求可能阻塞到会话请求超时（`ServerSpec.timeout-ms`，默认 3000ms），请求错误和超时作为 Scheme 错误抛出。
 
 | 签名 | 语义、返回值与约束 |
 |---|---|
-| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根是会话 cwd 向上最近的含 `.git`（文件或目录均可）的祖先，否则为 cwd。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
-| `(%lsp-stop) => string` | 停止所有 LSP 会话：对每个会话发送已打开文档的 `didClose`，清空会话与 buffer 绑定、清除上次退出信息并把状态置为 `"off"`；同时清空所有共享 buffer 上的 diagnostics（私有 context 不动）。返回 `"off"`。 |
+| `(%lsp-start buffer) => string` | 为 buffer 启动或复用语言服务器并返回状态字符串。要求 buffer 有关联文件（否则 `buffer has no file`），且能解析出 language profile（否则 `no language profile for this buffer`）。使用 profile 的 `servers`；若为空则使用 `"default"` fallback server（命令取 `ZAKO_LSP_COMMAND`，默认 `steel-language-server`；参数取 `ZAKO_LSP_ARGS` 按空白切分；languageId 取 profile 的 `lsp_language_id`）。工作区根由共享的 `%workspace-root` 逻辑给出（会话 cwd 向上最近的含 `.git` 祖先，否则 cwd）。按 `(server-name, root)` 复用已有会话或启动新会话（需完成 initialize 握手）；若同一 key 的后台自动启动仍在进行会先等待其结束，并记录该 key 为已尝试（之后 `%lsp-stop` 不会触发自动重启）。每个 server 独立尝试并汇总状态：全部成功且仅一个为 `"running"`，多个成功为 `"running: a, b"`，全部失败为 `"error: ..."`，部分成功为 `"running: ...; failed: ..."`。`started` 为空时以该状态字符串报错，否则返回该字符串；同时更新扩展状态。 |
+| `(%lsp-stop) => string` | 停止所有 LSP 会话：对每个会话发送已打开文档的 `didClose`，清空会话与 buffer 绑定、清除上次退出信息并把状态置为 `"off"`；同时清空所有共享 buffer 上的 diagnostics（私有 context 不动），并使进行中的后台自动启动在完成后丢弃。已尝试的自动启动 key 保持记录，不会在后续 poll 中自动重启。返回 `"off"`。 |
 | `(%lsp-status) => string` | 返回扩展状态文本。没有活动会话时返回上次退出消息（若有）或当前状态（初始为 `"off"`）；有活动会话时返回状态字符串，并在末尾以 `\n  ` 前缀附加每个会话最近的 server stderr 日志。不需要 buffer 参数。 |
+| `(%lsp-set-auto-start! flag) => bool` | 设置是否启用自动启动 LSP 会话并返回设置后的值；`#f` 只阻止后续 poll 自动启动，不停止已运行的会话。不需要 buffer 参数。通常由 `lsp.scm` 根据 `*lsp-auto-start*` 同步调用。 |
 | `(%lsp-hover buffer position) => string` | 要求共享可见 buffer、活动会话、关联文件，且 display 位置 position 位于 real 文本。同步发送 `textDocument/hover` 请求；把结果 `contents` 解析为文本（字符串；或对象的 `value`；或数组各项递归拼接并用换行连接），无法解析或没有内容时返回 `""`。忽略本地 hover capability 检查，由服务器响应；请求失败或超时抛错。 |
 | `(%lsp-definition buffer position) => #(buffer-id start end) 或 #()` | 要求共享可见 buffer、活动会话、关联文件，且 position 位于 real 文本。同步发送 `textDocument/definition`；从响应的第一个 Location、Location[] 或 LocationLink[] 取得目标。目标 URI 必须解析为工作区根内已存在的普通文件，否则返回 `#()`。找到目标时，优先复用正在访问该文件的共享 buffer（并切换选中 window 显示它），否则打开并聚焦该文件；把目标 source 位置按协商编码转回并 clamp 到 display，返回目标 buffer 的 `#(buffer-id start end)`（display char 范围）。请求或打开文件出错抛错；没有结果返回 `#()`。 |
-| `(%lsp-capabilities buffer) => vector` | 要求共享可见 buffer 与活动会话。返回初始化时协商并缓存的 7 元向量 `#(encoding save hover definition document-symbols references folding-ranges)`：`encoding` 为 `"utf-8"`、`"utf-16"` 或 `"utf-32"`，其余为布尔能力；不向服务器发请求。 |
+| `(%lsp-completion buffer position) => vector` | 要求共享可见 buffer、活动会话、关联文件、completion 能力且 position 位于 real 文本。同步发送 `textDocument/completion`；响应支持 CompletionItem[] 与 CompletionList（读取 `items`，无缓存因此每次请求都重新查询，不依赖 `isIncomplete` 缓存决策），`null` 返回空向量，其他形状报错。每项返回 `#(label kind detail documentation insert-text replace-start replace-end)`：kind 按 LSP CompletionItemKind 1–25 映射为 `text`/`method`/`function`/.../`typeParameter`（未知为 `item`）；documentation 取字符串或 MarkupContent 的 `value`；`insert-text` 取 textEdit.newText，否则 insertText，否则 label；替换范围优先取 textEdit 的 `range`（InsertReplaceEdit 依次接受 `replace`/`insert`），否则把 point 前的 alphanumeric/underscore 词前缀作为替换范围；缺失 label 的条目跳过。范围均为 display 坐标。 |
+| `(%lsp-references buffer position) => vector` | 要求共享可见 buffer、活动会话、关联文件、references 能力且 position 位于 real 文本。同步发送 `textDocument/references`（`context.includeDeclaration: true`）；`null` 返回空向量，非数组报错；跳过不在工作区根内/不存在的目标与畸形 Location。返回 `#(path start end)` 向量：`path` 为规范化绝对路径，range 按协商编码转换并 clamp 到 display；已打开的共享 buffer 优先用其当前文本，未打开的文件只按编码读取磁盘计算坐标，不创建/聚焦 buffer。 |
+| `(%lsp-prepare-rename buffer position) => #(start end placeholder) 或 #()` | 要求共享可见 buffer、活动会话、关联文件且 position 位于 real 文本。同步发送 `textDocument/prepareRename`；请求失败（服务器不支持/transport 错误）或返回 null/无范围（如 `defaultBehavior`）时降级返回 `#()`，不抛错；支持直接 Range 或 `{range, placeholder}`，placeholder 缺失为 `""`，范围转为 display 坐标。 |
+| `(%lsp-rename buffer position new-name) => #(files edits)` | 要求共享可见 buffer、活动会话、关联文件、rename 能力且 position 位于 real 文本。同步发送 `textDocument/rename`（附带 `newName`）；null 返回 `#(0 0)`，否则把返回的 WorkspaceEdit 交给 `workspace_edit::apply_edit` 统一做工作区/版本/重叠/只读校验并应用（跨文件先整体规划后提交，与 `workspace/applyEdit` 共用单一路径）；返回实际触及文件数与编辑数。失败抛错且不部分修改 buffer。 |
+| `(%lsp-format buffer) => vector` | 要求共享可见 buffer、活动会话、关联文件与 formatting 能力。同步发送 `textDocument/formatting`，options 取编辑器显示选项 `tabSize = tab-width`、`insertSpaces = insert-spaces`；响应 `null` 返回空向量，非数组或无效编辑报错。返回 display 坐标的归一化编辑行 `#(start end replacement)`，由 Scheme 经 `%buffer-apply-edits!` 原子应用（不直接修改 buffer）。 |
+| `(%lsp-format-range buffer start end) => vector` | 同 `%lsp-format`，但要求 rangeFormatting 能力并发送 `textDocument/rangeFormatting`。start/end 是 display 位置且须位于 real 文本、start ≤ end（否则报错）；转为 source/LSP range 放进参数，返回 display 编辑行 `#(start end replacement)`。 |
+| `(%lsp-capabilities buffer) => vector` | 要求共享可见 buffer 与活动会话。返回初始化时协商并缓存的 17 元向量 `#(encoding save hover definition document-symbols references folding-ranges completion rename formatting range-formatting code-actions signature-help inlay-hints semantic-tokens workspace-symbols document-links)`：`encoding` 为 `"utf-8"`、`"utf-16"` 或 `"utf-32"`，其余为布尔能力；前 7 项顺序保持不变；不向服务器发请求。 |
 | `(%lsp-configuration buffer section) => string` | 要求共享可见 buffer 与活动会话。从该会话保存的 server settings（`ServerSpec.settings`）按 section 取值并以 JSON 字符串返回：空 section 返回全部 settings；否则先找顶层同名 key，再按点分路径查找，缺失返回 `null`。不向服务器发请求。 |
-| `(%lsp-supports? buffer method) => bool` | 要求共享可见 buffer 与活动会话。按缓存 capabilities 判断是否支持 method：`textDocument/hover` 对应 hover；`textDocument/definition`、`textDocument/declaration`、`textDocument/typeDefinition`、`textDocument/implementation` 对应 definition；`textDocument/documentSymbol` 对应 document symbols；`textDocument/references` 对应 references；`textDocument/foldingRange` 对应 folding ranges；其他 method 一律返回 `#t`。不向服务器发请求。 |
+| `(%lsp-supports? buffer method) => bool` | 要求共享可见 buffer 与活动会话。按缓存 capabilities 判断是否支持 method：`textDocument/hover` 对应 hover；`textDocument/definition`、`textDocument/declaration`、`textDocument/typeDefinition`、`textDocument/implementation` 对应 definition；`textDocument/documentSymbol` 对应 document symbols；`textDocument/references` 对应 references；`textDocument/foldingRange` 对应 folding ranges；`textDocument/completion` 对应 completion；`textDocument/rename` 对应 rename；`textDocument/prepareRename` 对应 renameProvider 的 `prepareProvider`；`textDocument/formatting` 对应 formatting；`textDocument/rangeFormatting` 对应 range-formatting；`textDocument/codeAction` 对应 code-actions；`textDocument/signatureHelp` 对应 signature-help；`textDocument/inlayHint` 对应 inlay-hints；`textDocument/semanticTokens/full` 与 `textDocument/semanticTokens/range` 对应 semantic-tokens；`workspace/symbol` 对应 workspace-symbols；`textDocument/documentLink` 对应 document-links。未列出的 method 返回 `#t`，保留 `%lsp-request` 作为任意扩展 method 的逃生口。不向服务器发请求。 |
 | `(%lsp-folds buffer) => vector` | 要求共享可见 buffer、活动会话和关联文件；若服务器未声明 foldingRange 能力则报 `server does not support textDocument/foldingRange`。同步请求 `textDocument/foldingRange`：响应为 `null` 返回空向量，非数组报 `textDocument/foldingRange result is not an array`；只保留有数值 `startLine`/`endLine`、`startLine < 源码行数` 且 `endLine > startLine` 的条目（`endLine` clamp 到末行，源码行数为 `source_text()` 换行数加 1），`kind` 取字符串字段，缺失为 `"region"`。返回 `#(start-line end-line kind)` 向量（0 起始 source 行号）。 |
-| `(%lsp-symbols buffer) => vector` | 要求共享可见 buffer、活动会话和关联文件；若服务器未声明 documentSymbol 能力则报 `server does not support textDocument/documentSymbol`。同步请求 `textDocument/documentSymbol`：响应为 `null` 返回空向量，非数组报 `textDocument/documentSymbol result is not an array`；递归展开 `children`，跳过缺少字符串 `name` 或有效 `range`（也接受 `location.range`）的条目，`selectionRange` 可选；LSP 数字 SymbolKind 1–26 映射为 `file`、`module`、…、`typeParameter`，未知/缺失映射为 `symbol`。各 range 经协商编码转换为 source 并 clamp 到 display，返回 `#(name kind start end selection-start selection-end)` 向量；无 `selectionRange` 时后两项为 `-1`。 |
-| `(%lsp-symbol-at buffer position) => #(name kind start end) 或 #()` | 要求共享可见 buffer、活动会话、关联文件及 documentSymbol 能力。同步请求 `textDocument/documentSymbol` 并按 `%lsp-symbols` 的规则解析符号；把 position 直接作为 display char 位置与符号的 display 范围比较（两端包含 `start <= position <= end`），选范围最小者返回 `#(name kind start end)`；没有返回 `#()`。不要求 position 位于 real 文本。 |
+| `(%lsp-symbols buffer) => vector` | 要求共享可见 buffer、活动会话和关联文件；若服务器未声明 documentSymbol 能力则报 `server does not support textDocument/documentSymbol`。同步请求 `textDocument/documentSymbol`：响应为 `null` 返回空向量，非数组报 `textDocument/documentSymbol result is not an array`；递归展开 `children`，跳过缺少字符串 `name` 或有效 `range`（也接受扁平 `location.range`）的条目，`selectionRange` 可选；LSP 数字 SymbolKind 1–26 映射为 `file`、`module`、…、`typeParameter`，未知/缺失映射为 `symbol`。各 range 经协商编码转换为 source 并 clamp 到 display，返回 `#(name kind start end selection-start selection-end depth parent)` 向量：`depth` 顶层为 `0`，每层嵌套加 `1`；`parent` 为展平后父行的 0 起始下标，顶层为 `-1`；无 `selectionRange` 时 selection 两项为 `-1`。 |
+| `(%lsp-symbol-at buffer position) => #(name kind start end) 或 #()` | 要求共享可见 buffer、活动会话、关联文件及 documentSymbol 能力。同步请求 `textDocument/documentSymbol` 并按 `%lsp-symbols` 的规则解析符号（忽略 depth/parent 列）；把 position 直接作为 display char 位置与符号的 display 范围比较（两端包含 `start <= position <= end`），选范围最小者返回 `#(name kind start end)`；没有返回 `#()`。不要求 position 位于 real 文本。 |
 | `(%lsp-request buffer method params-json) => task-id` | 要求共享可见 buffer 与活动会话。`params-json` 必须是合法 JSON 字符串（否则报 `invalid params JSON: ...`）；按 `%lsp-supports?` 的规则检查 method，若缓存能力不支持则报 `server does not support <method>`。创建当前 viewer 拥有的后台任务（kind 为 `lsp:<method>`）并返回 task ID；线程中同步发送请求，成功结果为 `TaskResult::Text(响应 JSON 字符串)`，失败或超时为 `TaskResult::Error(message)`，完成后投递 `zako-task/done`。可用 `%task-await` 或 `%task-take-result` 取得结果向量 `#(kind "ok" json-text)` 或 `#(kind "error" message)`。创建线程失败时取消任务并报 `cannot spawn LSP request`。 |
-| `(%task-spawn-lsp kind buffer position) => task-id` | 要求共享可见 buffer 与活动会话；`kind` 只能是 `"hover"` 或 `"definition"`，否则报 `unknown LSP task: <kind>`；要求关联文件且 position 位于 real 文本。创建当前 viewer 拥有的后台任务（kind 为 `"hover"` 或 `"definition"`）并返回 task ID：`"hover"` 请求 `textDocument/hover`，结果为文本（无内容为 `""`，即 `#("hover" "ok" text)`）；`"definition"` 请求 `textDocument/definition`，把第一个目标解析为工作区根内存在的文件，得到 `Definition(Some target)`（取结果时会打开并聚焦该文件，结果为 `#("definition" "ok" buffer-id start end)`；目标已在 buffer 中时 start/end 为其 display 坐标，否则为解码文件文本中的坐标），无目标或工作区外为 `Definition(None)`（`#("definition" "none")`），请求失败为 `TaskResult::Error`（`#(kind "error" message)`）。完成后投递 `zako-task/done`；创建线程失败时取消任务并报 `cannot spawn LSP task`。 |
+| `(%task-spawn-lsp kind buffer position) => task-id` | 要求共享可见 buffer 与活动会话；`kind` 为 `"hover"`、`"definition"`、`"completion"`、`"references"` 或 `"symbols"`，否则报 `unknown LSP task: <kind>`；要求关联文件，位置类 kind 还要求 position 位于 real 文本（`"symbols"` 忽略 position 并只用 buffer URI，不要求 real 文本）。创建当前 viewer 拥有的后台任务并返回 task ID：`"hover"` 请求 `textDocument/hover`，结果为文本（无内容为 `""`，即 `#("hover" "ok" text)`）；`"definition"` 请求 `textDocument/definition`，把第一个目标解析为工作区根内存在的文件，得到 `Definition(Some target)`（取结果时会打开并聚焦该文件，结果为 `#("definition" "ok" buffer-id start end)`；目标已在 buffer 中时 start/end 为其 display 坐标，否则为解码文件文本中的坐标），无目标或工作区外为 `Definition(None)`（`#("definition" "none")`）；`"completion"`/`"references"` 分别请求对应方法并按 `%lsp-completion`/`%lsp-references` 的规则解析；`"symbols"` 要求 documentSymbol 能力（否则报 `server does not support textDocument/documentSymbol`），请求 `textDocument/documentSymbol` 并按 `%lsp-symbols` 规则解析为 8 列 `Rows`（含 depth/parent）；`"completion"`/`"references"`/`"symbols"` 的结果为 `Rows`（`#(kind "ok" rows)`）；请求失败为 `TaskResult::Error`（`#(kind "error" message)`）。完成后投递 `zako-task/done`；创建线程失败时取消任务并报 `cannot spawn LSP task`。 |
 
 ## 注册原生原语
 
-原语在 `crates/zako-lisp/src/native/` 中按模块实现，每个模块暴露 `pub fn register(engine: &mut Engine, rt: Arc<Runtime>)`。`crates/zako-lisp/src/native.rs` 的 `native::register` 依次调用这些模块：`buffer`、`virtuals`、`syntax`、`window`、`display`、`events`、`files`、`tree`、`language`、`system`、`search`、`tasks`；`engine::create_engine` 先调用 `native::register`，再调用每个 `Extension` 的 `register`。
+原语在 `crates/zako-lisp/src/native/` 中按模块实现，每个模块暴露 `pub fn register(engine: &mut Engine, rt: Arc<Runtime>)`。`crates/zako-lisp/src/native.rs` 的 `native::register` 依次调用这些模块：`buffer`、`virtuals`、`syntax`、`window`、`display`、`events`、`files`、`tree`、`language`、`system`、`search`、`process`、`tasks`；`engine::create_engine` 先调用 `native::register`，再调用每个 `Extension` 的 `register`。
 
 需要 `Runtime` 的原语用 `native::register::prim` 注册：
 
@@ -372,9 +413,9 @@ pub trait Extension: Send + Sync {
     fn name(&self) -> &'static str;
     fn register(&self, engine: &mut Engine, runtime: Arc<Runtime>);
     fn load(&self, engine: &mut Engine, core_dir: &Path) -> Result<(), String>;
-    fn poll(&self, editor: &mut Editor);
+    fn poll(&self, editor: &mut Editor) -> bool;
     fn status(&self) -> Option<String>;
 }
 ```
 
-`register` 在 core 之前注册扩展自己的 native；`load` 在 core 之后加载扩展的 Scheme 层，失败只写入 echo 区；`poll` 只在 `%next-event` 和 `%redisplay` 的事件边界调用，不应在视图构建中执行 I/O；`status` 供 `%extension-status` 查询。当前随核心发布的扩展是 `LspExtension`：它在 `register` 中注册上一节列出的 13 个 LSP 原语，并在 `load` 中加载 `lisp/core/lsp.scm`。
+`register` 在 core 之前注册扩展自己的 native；`load` 在 core 之后加载扩展的 Scheme 层，失败只写入 echo 区；`poll` 只在 `%next-event`、`%next-event` 空闲 tick 和 `%redisplay` 的事件边界调用，返回真表示可见模型变化（空闲 tick 会提交新帧），不应在视图构建中执行 I/O；`status` 供 `%extension-status` 查询。当前随核心发布的扩展是 `LspExtension`：它在 `register` 中注册上一节列出的 LSP 原语，并在 `load` 中加载 `lisp/core/lsp.scm`。
