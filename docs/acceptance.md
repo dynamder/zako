@@ -741,6 +741,17 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
   - 实测：2026-12-12，输出 `42`，退出码 0。
   - 结论：通过；颜色变化同理由副本 core 决定
 
+## N. Dish 目录编辑器（自动化覆盖）
+
+目录列表、标记、排序、导航、批量复制/重命名/删除与 `C-x d` 提示补全由
+`lisp/tests/dish/*.scm` 断言（`cargo xtask test` 覆盖）。真终端只需确认两件事：
+
+- 在项目根运行 `target\debug\zako.exe --batch lisp\demo\dish.scm --dump-frame=text`，
+  首帧是当前目录的 Dish 列表，首条目带 `*` 标记、摘要行为 `Sort: time`，回显
+  `Dish demo: first entry marked, sorted by time`。
+- 交互按 `C-x d`，输入目录前缀后按 `Tab` 看到候选列表与计数，`Enter` 打开后
+  `m`/`d`/`s`/`q` 的标记、排序与返回在当前主题下可读。
+
 ## M. 汇总
 
 | 组                           | ✅   | ⚠️  | ❌   | 备注  |
@@ -757,6 +768,7 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 | J 高亮与 face                  |     |     |     |     |
 | K LSP                       |     |     |     |     |
 | L 发布布局                      |     |     |     |     |
+| N Dish 目录编辑器                |     |     |     | 自动化覆盖，见 N 组 |
 | **总计**                      |     |     |     |     |
 
 ### 偏差与阻塞记录
@@ -764,14 +776,3 @@ GitHub 上出现坏图。自动化能覆盖到哪、为什么这样切，见 [`t
 | 编号  | 现象  | 复现步骤 | 终端  | 严重度 |
 | --- | --- | ---- | --- | --- |
 |     |     |      |     |     |
-
-## N. Dish 目录编辑器（自动化覆盖）
-
-目录列表、标记、排序、导航、批量复制/重命名/删除与 `C-x d` 提示补全由
-`lisp/tests/dish/*.scm` 断言（`cargo xtask test` 覆盖）。真终端只需确认两件事：
-
-- 在项目根运行 `target\debug\zako.exe --batch lisp\demo\dish.scm --dump-frame=text`，
-  首帧是当前目录的 Dish 列表，首条目带 `*` 标记、摘要行为 `Sort: time`，回显
-  `Dish demo: first entry marked, sorted by time`。
-- 交互按 `C-x d`，输入目录前缀后按 `Tab` 看到候选列表与计数，`Enter` 打开后
-  `m`/`d`/`s`/`q` 的标记、排序与返回在当前主题下可读。
